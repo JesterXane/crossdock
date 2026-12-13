@@ -197,7 +197,7 @@ struct State {
     hand: usize,
     /// Bytes of resident frames, plus the room reserved by loads in progress and by query memory grants.
     used: u64,
-    /// Bytes reserved for query memory ([`BufferPool::reserve`], DB 41 decision 8), counted in `used` too.
+    /// Bytes reserved for query memory ([`PoolCore::reserve`], DB 41 decision 8), counted in `used` too.
     reserved: u64,
     dirty: u64,
     spilled: u64,
@@ -214,7 +214,25 @@ struct Signal {
 }
 
 /// The pages of one data directory in memory under a byte budget.
+///
+/// A handle on the pool's [`PoolCore`], whose methods it derefs to. The background threads (the writer and the
+/// prefetcher) hold only a weak reference to the core, never to this handle, so the handle's last reference is always
+/// dropped on an owner's thread: its `Drop` stops and joins them there, and the core, its page store and the data
+/// directory's lock are released before that drop returns.
 pub struct BufferPool {
+    core: Arc<PoolCore>,
+}
+
+impl std::ops::Deref for BufferPool {
+    type Target = PoolCore;
+
+    fn deref(&self) -> &PoolCore {
+        &self.core
+    }
+}
+
+/// What a [`BufferPool`] holds: its pages, budget and statistics. Reached through the handle.
+pub struct PoolCore {
     store: Arc<PageStore>,
     options: BufferOptions,
     state: Mutex<State>,
@@ -310,17 +328,72 @@ impl BufferPool {
             t.metrics().add_source(move |out| stats.points(out));
         }
         Ok(Arc::new(BufferPool {
-            store,
-            options,
-            state: Mutex::new(State::default()),
-            loaded: Condvar::new(),
-            stats,
-            signal: Arc::new(Signal::default()),
-            writer: Mutex::new(None),
-            prefetcher: Mutex::new(None),
+            core: Arc::new(PoolCore {
+                store,
+                options,
+                state: Mutex::new(State::default()),
+                loaded: Condvar::new(),
+                stats,
+                signal: Arc::new(Signal::default()),
+                writer: Mutex::new(None),
+                prefetcher: Mutex::new(None),
+            }),
         }))
     }
 
+    /// Starts the prefetch thread: see [`crate::prefetch`]. Until it runs, [`PoolCore::prefetch`] does nothing.
+    pub fn start_prefetcher(&self, options: PrefetchOptions) -> Result<(), BufferError> {
+        let mut p = lock(&self.core.prefetcher);
+        if p.is_none() {
+            *p = Some(Prefetcher::start(&self.core, options)?);
+        }
+        Ok(())
+    }
+
+    /// Starts the background writer thread (decision 12). It stops when [`PoolCore::stop_writer`] is called or the
+    /// pool is dropped.
+    pub fn start_writer(&self) -> Result<(), BufferError> {
+        let core = &self.core;
+        let mut w = lock(&core.writer);
+        if w.is_some() {
+            return Ok(());
+        }
+        lock(&core.signal.state).1 = false;
+        let pool: Weak<PoolCore> = Arc::downgrade(core);
+        let signal = Arc::clone(&core.signal);
+        let period = core.options.writer_period;
+        let handle = std::thread::Builder::new()
+            .name("crossdb-bgwriter".to_string())
+            .spawn(move || {
+                loop {
+                    {
+                        let mut s = lock(&signal.state);
+                        if !s.0 && !s.1 {
+                            s = signal
+                                .cv
+                                .wait_timeout(s, period)
+                                .unwrap_or_else(|p| p.into_inner())
+                                .0;
+                        }
+                        if s.1 {
+                            return;
+                        }
+                        s.0 = false;
+                    }
+                    let Some(pool) = pool.upgrade() else {
+                        return;
+                    };
+                    // A failed write leaves its pages dirty: eviction or the next flush meets the error again.
+                    let _ = pool.write_down();
+                }
+            })
+            .map_err(BufferError::from)?;
+        *w = Some(handle);
+        Ok(())
+    }
+}
+
+impl PoolCore {
     pub fn store(&self) -> &Arc<PageStore> {
         &self.store
     }
@@ -673,7 +746,7 @@ impl BufferPool {
     }
 
     /// Reserves `bytes` of the budget for query memory (DB 41 decision 8): unpinned frames are evicted as a load
-    /// evicts them, then the bytes count as used until [`BufferPool::release`] returns them, so pages and query
+    /// evicts them, then the bytes count as used until [`PoolCore::release`] returns them, so pages and query
     /// memory share one budget. `OutOfMemory` when pinned pages leave no room; the operator then spills instead.
     pub fn reserve(&self, bytes: u64) -> Result<(), BufferError> {
         if bytes == 0 {
@@ -687,7 +760,7 @@ impl BufferPool {
         Ok(())
     }
 
-    /// Returns `bytes` that [`BufferPool::reserve`] reserved. Returning more than is reserved is a caller bug; the
+    /// Returns `bytes` that [`PoolCore::reserve`] reserved. Returning more than is reserved is a caller bug; the
     /// count stops at zero.
     pub fn release(&self, bytes: u64) {
         let mut st = lock(&self.state);
@@ -1000,15 +1073,6 @@ impl BufferPool {
 
     // Prefetch (DB 18 decisions 30 and 74).
 
-    /// Starts the prefetch thread: see [`crate::prefetch`]. Until it runs, [`BufferPool::prefetch`] does nothing.
-    pub fn start_prefetcher(self: &Arc<Self>, options: PrefetchOptions) -> Result<(), BufferError> {
-        let mut p = lock(&self.prefetcher);
-        if p.is_none() {
-            *p = Some(Prefetcher::start(self, options)?);
-        }
-        Ok(())
-    }
-
     /// Stops the prefetch thread and waits for it; reads still in flight are cancelled.
     pub fn stop_prefetcher(&self) {
         let p = lock(&self.prefetcher).take();
@@ -1083,47 +1147,6 @@ impl BufferPool {
         self.gauges(&st);
     }
 
-    /// Starts the background writer thread (decision 12). It stops when [`BufferPool::stop_writer`] is called or the
-    /// pool is dropped.
-    pub fn start_writer(self: &Arc<Self>) -> Result<(), BufferError> {
-        let mut w = lock(&self.writer);
-        if w.is_some() {
-            return Ok(());
-        }
-        lock(&self.signal.state).1 = false;
-        let pool: Weak<BufferPool> = Arc::downgrade(self);
-        let signal = Arc::clone(&self.signal);
-        let period = self.options.writer_period;
-        let handle = std::thread::Builder::new()
-            .name("crossdb-bgwriter".to_string())
-            .spawn(move || {
-                loop {
-                    {
-                        let mut s = lock(&signal.state);
-                        if !s.0 && !s.1 {
-                            s = signal
-                                .cv
-                                .wait_timeout(s, period)
-                                .unwrap_or_else(|p| p.into_inner())
-                                .0;
-                        }
-                        if s.1 {
-                            return;
-                        }
-                        s.0 = false;
-                    }
-                    let Some(pool) = pool.upgrade() else {
-                        return;
-                    };
-                    // A failed write leaves its pages dirty: eviction or the next flush meets the error again.
-                    let _ = pool.write_down();
-                }
-            })
-            .map_err(BufferError::from)?;
-        *w = Some(handle);
-        Ok(())
-    }
-
     /// Stops the background writer and waits for it.
     pub fn stop_writer(&self) {
         {
@@ -1151,8 +1174,9 @@ impl BufferPool {
 }
 
 impl Drop for BufferPool {
+    /// Runs on an owner's thread (the background threads never hold the handle), so it can wait for them.
     fn drop(&mut self) {
-        self.stop_prefetcher();
-        self.stop_writer();
+        self.core.stop_prefetcher();
+        self.core.stop_writer();
     }
 }

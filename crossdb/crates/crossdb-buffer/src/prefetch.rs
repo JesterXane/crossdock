@@ -1,7 +1,7 @@
 //! Prefetch (DB 18 decision 30 and decision 74): reads pages into the pool ahead of a scan without making the scan
 //! wait.
 //!
-//! [`BufferPool::prefetch`] marks each frame as loading, reserves its room in the budget and queues it, then returns.
+//! [`PoolCore::prefetch`] marks each frame as loading, reserves its room in the budget and queues it, then returns.
 //! A thread named `crossdb-prefetch` runs a one-core `crossdb-rt` runtime (DB 3): io_uring on Linux, I/O completion
 //! ports on Windows, or the runtime's blocking fallback. It keeps every queued read in flight at once, checks each
 //! page as a normal read does, and installs it as an unpinned frame. A reader that asks for the page meanwhile
@@ -27,7 +27,7 @@ use crossdb_rt::{Buf, OpenOptions, ReactorChoice, RealRuntime, Runtime, RuntimeC
 type RealFile = <RealRuntime as Runtime>::File;
 
 use crate::error::BufferError;
-use crate::pool::{BufferPool, Key, lock};
+use crate::pool::{Key, PoolCore, lock};
 
 /// How the prefetcher runs.
 #[derive(Debug, Clone, Copy)]
@@ -134,7 +134,7 @@ pub(crate) struct Prefetcher {
 impl Prefetcher {
     /// Starts the prefetch thread for `pool`. Returns once the runtime is up, or with its error.
     pub(crate) fn start(
-        pool: &Arc<BufferPool>,
+        pool: &Arc<PoolCore>,
         options: PrefetchOptions,
     ) -> Result<Prefetcher, BufferError> {
         let inbox = Arc::new(Inbox::default());
@@ -262,7 +262,7 @@ async fn read_one(rt: RealRuntime, file: Rc<RealFile>, mut guard: Loading) {
 /// A frame this prefetcher marked as loading. Dropped without a page (a failed read, or a cancelled one when the
 /// prefetcher stops), it gives the frame back so the next normal read loads it.
 struct Loading {
-    pool: Weak<BufferPool>,
+    pool: Weak<PoolCore>,
     key: Key,
     done: bool,
 }
