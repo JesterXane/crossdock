@@ -263,8 +263,10 @@ impl<'e> OnlineBuild<'e> {
     fn apply(&self, p: &mut Writer<'_>, diff: &TreeDiff) -> Result<(), TableError> {
         let entries = |rows: &[Pair]| -> Result<BTreeSet<Pair>, TableError> {
             let mut out = BTreeSet::new();
-            for (_, v) in rows {
-                let row = self.table.decode(v)?;
+            for (k, v) in rows {
+                let Some(row) = self.table.decode_entry(k, v)? else {
+                    continue;
+                };
                 if let Some(e) = self.index.entry_if(self.position, row.uid, &row.values)? {
                     out.insert(e);
                 }

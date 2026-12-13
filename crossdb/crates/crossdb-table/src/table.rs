@@ -9,12 +9,18 @@
 //! first, and every entry's size, then changes the primary tree and each index (decision 88), so a refused write
 //! changes nothing. NULLs in a unique index count as values: two NULL keys collide (decision 89). An update may
 //! change the primary key: the row moves and keeps its UID (decision 90).
+//!
+//! **Placed tables** (decisions 55 and 141 to 152). A table in a [`PlacementGroup`] keeps its rows in the group's
+//! co-access tree instead of a primary tree of its own, and a hidden unique index on its primary key (key → UID)
+//! whose object ID is the table's ID. A lookup by key goes key → UID → Locator → coordinate; an insert places the
+//! row after its parent's last descendant ([`crate::placement`]). An update keeps the row's coordinate, even when its
+//! parent columns change.
 
 use std::ops::Bound;
 
 use crossdb_access::tree::entry_size;
 use crossdb_access::{
-    Btree, Direction, Locator, ObjectDirectory, ObjectKind, Pages, PagesMut, Scan,
+    Btree, Direction, Locator, ObjectDirectory, ObjectKind, Pages, PagesMut, Record, Scan,
 };
 use crossdb_txn::WriteTxn;
 use crossdb_types::key;
@@ -24,6 +30,7 @@ use crossdb_types::value::Value;
 
 use crate::def::{IndexDef, KeyPart, TableDef};
 use crate::error::TableError;
+use crate::placement::{Member, PlacementGroup, PlacementParent};
 
 pub mod online;
 
@@ -233,8 +240,18 @@ pub struct Table {
     def: TableDef,
     types: Vec<Type>,
     key_columns: Vec<key::KeyColumn>,
+    /// The tree that holds the rows: the primary tree, or for a placed table its group's co-access tree.
     tree: Btree,
     indexes: Vec<SecondaryIndex>,
+    placement: Option<Placement>,
+}
+
+/// A placed table's group, hidden primary-key index and declared parent.
+#[derive(Debug, Clone)]
+struct Placement {
+    group: PlacementGroup,
+    pk: SecondaryIndex,
+    parent: Option<PlacementParent>,
 }
 
 impl Table {
@@ -256,7 +273,7 @@ impl Table {
             let (iid, o) = ObjectDirectory::create(&mut p, ObjectKind::Secondary, i.node_class)?;
             made.push(SecondaryIndex::new(&def, iid, i, o.tree()));
         }
-        Ok(Table::with(id, def, object.tree(), made))
+        Ok(Table::with(id, def, object.tree(), made, None))
     }
 
     /// Opens table `id` with its definition and its indexes' object IDs and definitions. Refused when the object
@@ -275,10 +292,109 @@ impl Table {
             let t = object(p, iid, ObjectKind::Secondary)?;
             made.push(SecondaryIndex::new(&def, iid, i, t));
         }
-        Ok(Table::with(id, def, tree, made))
+        Ok(Table::with(id, def, tree, made, None))
     }
 
-    fn with(id: u64, def: TableDef, tree: Btree, indexes: Vec<SecondaryIndex>) -> Table {
+    /// Creates an empty table in placement group `group` (decisions 55, 141, 150 and 152), with its secondary
+    /// indexes and, optionally, its placement parent (decision 142), in the writer's transaction. Its rows go in the
+    /// group's co-access tree; a hidden unique index on the primary key is created, and its object ID is the table's
+    /// ID. The parent must already be a member of the group, and the columns must match its primary key's types.
+    pub fn create_placed(
+        w: &mut WriteTxn<'_>,
+        group: &PlacementGroup,
+        def: TableDef,
+        indexes: Vec<IndexDef>,
+        parent: Option<PlacementParent>,
+    ) -> Result<Table, TableError> {
+        def.check()?;
+        for i in &indexes {
+            def.check_index(i)?;
+        }
+        let link = match &parent {
+            Some(pp) => Some((group.check_parent(&def.types(), pp)?, pp.columns.clone())),
+            None => None,
+        };
+        let mut p = w.pages();
+        let pk_def = pk_index(&def);
+        let (id, o) = ObjectDirectory::create(&mut p, ObjectKind::Secondary, pk_def.node_class)?;
+        let pk = SecondaryIndex::new(&def, id, pk_def, o.tree());
+        let mut made = Vec::with_capacity(indexes.len());
+        for i in indexes {
+            let (iid, o) = ObjectDirectory::create(&mut p, ObjectKind::Secondary, i.node_class)?;
+            made.push(SecondaryIndex::new(&def, iid, i, o.tree()));
+        }
+        Ok(Table::placed(id, def, group, pk, made, parent, link))
+    }
+
+    /// Opens placed table `id` (its hidden primary-key index's object ID) in `group`, with its definition, its
+    /// placement parent and its indexes' object IDs and definitions. A parent must be opened first.
+    pub fn open_placed<P: Pages>(
+        p: &P,
+        group: &PlacementGroup,
+        id: u64,
+        def: TableDef,
+        parent: Option<PlacementParent>,
+        indexes: Vec<(u64, IndexDef)>,
+    ) -> Result<Table, TableError> {
+        def.check()?;
+        let link = match &parent {
+            Some(pp) => Some((group.check_parent(&def.types(), pp)?, pp.columns.clone())),
+            None => None,
+        };
+        let pk = SecondaryIndex::new(
+            &def,
+            id,
+            pk_index(&def),
+            object(p, id, ObjectKind::Secondary)?,
+        );
+        let mut made = Vec::with_capacity(indexes.len());
+        for (iid, i) in indexes {
+            def.check_index(&i)?;
+            let t = object(p, iid, ObjectKind::Secondary)?;
+            made.push(SecondaryIndex::new(&def, iid, i, t));
+        }
+        Ok(Table::placed(id, def, group, pk, made, parent, link))
+    }
+
+    fn placed(
+        id: u64,
+        def: TableDef,
+        group: &PlacementGroup,
+        pk: SecondaryIndex,
+        indexes: Vec<SecondaryIndex>,
+        parent: Option<PlacementParent>,
+        link: Option<(u32, Vec<usize>)>,
+    ) -> Table {
+        group.join(
+            id as u32,
+            Member {
+                types: def.types(),
+                key_columns: def.key_columns(&def.primary_key),
+                pk: pk.tree,
+                parent: link,
+            },
+        );
+        let tree = group.tree().tree();
+        Table::with(
+            id,
+            def,
+            tree,
+            indexes,
+            Some(Placement {
+                group: group.clone(),
+                pk,
+                parent,
+            }),
+        )
+    }
+
+    fn with(
+        id: u64,
+        def: TableDef,
+        tree: Btree,
+        indexes: Vec<SecondaryIndex>,
+        placement: Option<Placement>,
+    ) -> Table {
         Table {
             id,
             types: def.types(),
@@ -286,6 +402,7 @@ impl Table {
             def,
             tree,
             indexes,
+            placement,
         }
     }
 
@@ -317,16 +434,32 @@ impl Table {
         Ok(position)
     }
 
-    /// The table's object ID (its primary tree's).
+    /// The table's object ID: its primary tree's, or for a placed table its hidden primary-key index's (decision
+    /// 150).
     pub fn id(&self) -> u64 {
         self.id
+    }
+
+    /// The placement group of a placed table.
+    pub fn group(&self) -> Option<&PlacementGroup> {
+        self.placement.as_ref().map(|pl| &pl.group)
+    }
+
+    /// The declared placement parent of a placed table.
+    pub fn parent(&self) -> Option<&PlacementParent> {
+        self.placement.as_ref().and_then(|pl| pl.parent.as_ref())
+    }
+
+    /// A placed table's hidden primary-key index (decision 141).
+    pub fn primary_index(&self) -> Option<&SecondaryIndex> {
+        self.placement.as_ref().map(|pl| &pl.pk)
     }
 
     pub fn def(&self) -> &TableDef {
         &self.def
     }
 
-    /// The primary tree.
+    /// The tree that holds the rows: the primary tree, or for a placed table its group's co-access tree.
     pub fn tree(&self) -> Btree {
         self.tree
     }
@@ -400,6 +533,252 @@ impl Table {
     }
 }
 
+// Placed tables (decisions 141 to 152).
+impl Table {
+    /// Inserts a row into placed table `self` after the last descendant of the record with UID `near` (decision 147),
+    /// or with `None` of its declared parent (decision 142); appended when there is neither, or that record is absent
+    /// (decision 144). Refused for a table that is not placed.
+    pub fn insert_near(
+        &self,
+        w: &mut WriteTxn<'_>,
+        row: &[Option<Value>],
+        near: u64,
+    ) -> Result<u64, TableError> {
+        match &self.placement {
+            Some(pl) => self.insert_placed(pl, w, row, Some(near)),
+            None => Err(TableError::definition(
+                "only a table in a placement group places a row near another",
+            )),
+        }
+    }
+
+    /// A placed row's body in the group's tree: its `row-record/1` encoding.
+    fn body(&self, row: &[Option<Value>]) -> Result<Vec<u8>, TableError> {
+        Ok(record::encode(&self.types, row, self.def.schema_version)?)
+    }
+
+    /// Each secondary index's entry of a row (`None` where a filtered index leaves it out), sizes checked.
+    fn index_entries(
+        &self,
+        uid: u64,
+        row: &[Option<Value>],
+    ) -> Result<Vec<Option<Pair>>, TableError> {
+        let mut out = Vec::with_capacity(self.indexes.len());
+        for (n, i) in self.indexes.iter().enumerate() {
+            let e = i.entry_if(n, uid, row)?;
+            if let Some((k, v)) = &e {
+                check_size(&i.tree, k, v)?;
+            }
+            out.push(e);
+        }
+        Ok(out)
+    }
+
+    /// The co-access entry's size, with the table's 16 fixed bytes, against the group tree's limit.
+    fn check_placed_size(&self, body: &[u8]) -> Result<(), TableError> {
+        check_size(&self.tree, &[0; 8], &vec![0; 16 + body.len()])
+    }
+
+    fn insert_placed(
+        &self,
+        pl: &Placement,
+        w: &mut WriteTxn<'_>,
+        row: &[Option<Value>],
+        near: Option<u64>,
+    ) -> Result<u64, TableError> {
+        self.check_row(row)?;
+        let body = self.body(row)?;
+        self.check_placed_size(&body)?;
+        let (pk_key, _) = pl.pk.entry(0, row)?;
+        let probe = self.index_entries(0, row)?;
+        let anchor = {
+            let p = w.pages();
+            if pl.pk.tree.get(&p, &pk_key)?.is_some() {
+                return Err(TableError::Unique { index: None });
+            }
+            for (n, (i, e)) in self.indexes.iter().zip(&probe).enumerate() {
+                if let Some((k, _)) = e
+                    && i.def.unique
+                    && i.tree.get(&p, k)?.is_some()
+                {
+                    return Err(TableError::Unique { index: Some(n) });
+                }
+            }
+            let anchor = match near {
+                Some(u) => Some(u),
+                None => pl.group.parent_of_row(&p, self.id as u32, row)?,
+            };
+            match anchor {
+                Some(a) => pl.group.after(&p, a)?,
+                None => None,
+            }
+        };
+        let uid = w.new_uid()?;
+        let (pk_key, pk_value) = pl.pk.entry(uid, row)?;
+        let indexes = self.index_entries(uid, row)?;
+        let mut p = w.pages();
+        pl.group
+            .tree()
+            .insert_after(&mut p, anchor, self.id as u32, uid, &body)?;
+        pl.pk.tree.insert(&mut p, &pk_key, &pk_value)?;
+        for (i, e) in self.indexes.iter().zip(&indexes) {
+            if let Some((k, v)) = e {
+                i.tree.insert(&mut p, k, v)?;
+            }
+        }
+        Ok(uid)
+    }
+
+    /// The stored record of row `uid`, when it is this table's.
+    fn record<P: Pages>(
+        &self,
+        pl: &Placement,
+        p: &P,
+        uid: u64,
+    ) -> Result<Option<Record>, TableError> {
+        Ok(pl
+            .group
+            .tree()
+            .get(p, uid)?
+            .filter(|r| u64::from(r.table) == self.id))
+    }
+
+    fn row_of(&self, r: &Record) -> Result<Row, TableError> {
+        let (_, values) = record::decode(&self.types, &r.body)?;
+        if values.len() != self.types.len() {
+            return Err(TableError::row(
+                "a stored row has the wrong number of values",
+            ));
+        }
+        Ok(Row { uid: r.uid, values })
+    }
+
+    fn get_placed<P: Pages>(
+        &self,
+        pl: &Placement,
+        p: &P,
+        uid: u64,
+    ) -> Result<Option<Row>, TableError> {
+        self.record(pl, p, uid)?
+            .map(|r| self.row_of(&r))
+            .transpose()
+    }
+
+    fn update_placed(
+        &self,
+        pl: &Placement,
+        w: &mut WriteTxn<'_>,
+        uid: u64,
+        row: &[Option<Value>],
+    ) -> Result<bool, TableError> {
+        self.check_row(row)?;
+        let body = self.body(row)?;
+        self.check_placed_size(&body)?;
+        let mut p = w.pages();
+        let Some(r) = self.record(pl, &p, uid)? else {
+            return Ok(false);
+        };
+        let old = self.row_of(&r)?;
+        let (pk_before, pk_after) = (pl.pk.entry(uid, &old.values)?, pl.pk.entry(uid, row)?);
+        let before = self.index_entries(uid, &old.values)?;
+        let after = self.index_entries(uid, row)?;
+        if pk_after.0 != pk_before.0 && pl.pk.tree.get(&p, &pk_after.0)?.is_some() {
+            return Err(TableError::Unique { index: None });
+        }
+        for (n, i) in self.indexes.iter().enumerate() {
+            if let Some(a) = &after[n]
+                && i.def.unique
+                && before[n].as_ref().is_none_or(|b| b.0 != a.0)
+                && i.tree.get(&p, &a.0)?.is_some()
+            {
+                return Err(TableError::Unique { index: Some(n) });
+            }
+        }
+        pl.group.tree().update(&mut p, uid, &body)?;
+        put(&pl.pk.tree, &mut p, &pk_before, &pk_after)?;
+        for (n, i) in self.indexes.iter().enumerate() {
+            match (&before[n], &after[n]) {
+                (Some(b), Some(a)) => put(&i.tree, &mut p, b, a)?,
+                (Some(b), None) => {
+                    i.tree.delete(&mut p, &b.0)?;
+                }
+                (None, Some(a)) => {
+                    i.tree.insert(&mut p, &a.0, &a.1)?;
+                }
+                (None, None) => {}
+            }
+        }
+        Ok(true)
+    }
+
+    fn delete_placed(
+        &self,
+        pl: &Placement,
+        w: &mut WriteTxn<'_>,
+        uid: u64,
+    ) -> Result<bool, TableError> {
+        let mut p = w.pages();
+        let Some(r) = self.record(pl, &p, uid)? else {
+            return Ok(false);
+        };
+        let old = self.row_of(&r)?;
+        let (pk_key, _) = pl.pk.entry(uid, &old.values)?;
+        let mut keys = Vec::with_capacity(self.indexes.len());
+        for (n, i) in self.indexes.iter().enumerate() {
+            keys.push(i.entry_if(n, uid, &old.values)?.map(|(k, _)| k));
+        }
+        // Clears the Locator entry too.
+        pl.group.tree().delete(&mut p, uid)?;
+        pl.pk.tree.delete(&mut p, &pk_key)?;
+        for (i, k) in self.indexes.iter().zip(&keys) {
+            if let Some(k) = k {
+                i.tree.delete(&mut p, k)?;
+            }
+        }
+        Ok(true)
+    }
+
+    /// The row an entry of the rows tree holds, as an online build's difference gives it: `None` for a record of
+    /// another table in a placed table's group.
+    pub(crate) fn decode_entry(&self, key: &[u8], value: &[u8]) -> Result<Option<Row>, TableError> {
+        match &self.placement {
+            None => self.decode(value).map(Some),
+            Some(_) => {
+                if value.len() < 16 {
+                    return Err(TableError::row(
+                        "a co-access value is shorter than its fixed part",
+                    ));
+                }
+                let table = u32::from_le_bytes(value[..4].try_into().expect("4 bytes"));
+                if u64::from(table) != self.id {
+                    return Ok(None);
+                }
+                let r = Record {
+                    coordinate: u64::from_be_bytes(key.try_into().map_err(|_| {
+                        TableError::row("a co-access key is not an 8-byte coordinate")
+                    })?),
+                    table,
+                    uid: uid_at(&value[8..])?,
+                    body: value[16..].to_vec(),
+                };
+                self.row_of(&r).map(Some)
+            }
+        }
+    }
+}
+
+/// The hidden primary-key index of a placed table (decision 141): unique, on the primary key, with the table's node
+/// size.
+fn pk_index(def: &TableDef) -> IndexDef {
+    IndexDef {
+        key: def.primary_key.clone(),
+        unique: true,
+        include: Vec::new(),
+        node_class: def.node_class,
+        filter: None,
+    }
+}
+
 /// A row's entries: the primary tree's, then each secondary index's, `None` where a filtered index leaves the row
 /// out.
 struct Entries {
@@ -409,6 +788,9 @@ struct Entries {
 
 impl TableStore for Table {
     fn insert(&self, w: &mut WriteTxn<'_>, row: &[Option<Value>]) -> Result<u64, TableError> {
+        if let Some(pl) = &self.placement {
+            return self.insert_placed(pl, w, row, None);
+        }
         self.check_row(row)?;
         // Encode with a placeholder UID first so a refused row takes no UID.
         let probe = self.entries(0, row)?;
@@ -445,6 +827,9 @@ impl TableStore for Table {
         uid: u64,
         row: &[Option<Value>],
     ) -> Result<bool, TableError> {
+        if let Some(pl) = &self.placement {
+            return self.update_placed(pl, w, uid, row);
+        }
         self.check_row(row)?;
         let mut p = w.pages();
         let Some((_, old_value)) = self.tree.get_by_uid(&p, uid)? else {
@@ -482,6 +867,9 @@ impl TableStore for Table {
     }
 
     fn delete(&self, w: &mut WriteTxn<'_>, uid: u64) -> Result<bool, TableError> {
+        if let Some(pl) = &self.placement {
+            return self.delete_placed(pl, w, uid);
+        }
         let mut p = w.pages();
         let Some((key, value)) = self.tree.get_by_uid(&p, uid)? else {
             return Ok(false);
@@ -503,6 +891,9 @@ impl TableStore for Table {
     }
 
     fn get<P: Pages>(&self, p: &P, uid: u64) -> Result<Option<Row>, TableError> {
+        if let Some(pl) = &self.placement {
+            return self.get_placed(pl, p, uid);
+        }
         match self.tree.get_by_uid(p, uid)? {
             Some((_, v)) => Ok(Some(self.decode(&v)?)),
             None => Ok(None),
@@ -522,6 +913,12 @@ impl TableStore for Table {
             )));
         }
         let k = key::encode(&self.key_columns, key)?;
+        if let Some(pl) = &self.placement {
+            return match pl.pk.tree.get(p, &k)? {
+                Some(v) => self.get_placed(pl, p, uid_at(&v)?),
+                None => Ok(None),
+            };
+        }
         match self.tree.get(p, &k)? {
             Some(v) => Ok(Some(self.decode(&v)?)),
             None => Ok(None),
@@ -536,9 +933,12 @@ impl TableStore for Table {
         dir: Direction,
     ) -> Result<RowScan<'p, P>, TableError> {
         let (lo, hi) = byte_bounds(&self.key_columns, low, high)?;
+        // A placed table scans its primary-key index and reads each row by UID (decision 141).
+        let tree = self.placement.as_ref().map_or(self.tree, |pl| pl.pk.tree);
         Ok(RowScan {
             table: self.clone(),
-            inner: self.tree.scan(p, as_ref(&lo), as_ref(&hi), dir)?,
+            pages: p,
+            inner: tree.scan(p, as_ref(&lo), as_ref(&hi), dir)?,
         })
     }
 }
@@ -546,6 +946,7 @@ impl TableStore for Table {
 /// Rows in primary key order.
 pub struct RowScan<'p, P: Pages> {
     table: Table,
+    pages: &'p P,
     inner: Scan<'p, P>,
 }
 
@@ -556,7 +957,17 @@ impl<P: Pages> Iterator for RowScan<'_, P> {
         let item = self.inner.next()?;
         Some(
             item.map_err(TableError::from)
-                .and_then(|(_, v)| self.table.decode(&v)),
+                .and_then(|(_, v)| match &self.table.placement {
+                    None => self.table.decode(&v),
+                    Some(pl) => {
+                        let uid = uid_at(&v)?;
+                        self.table.get_placed(pl, self.pages, uid)?.ok_or_else(|| {
+                            TableError::row(format!(
+                                "the primary-key index names UID {uid}, whose row is missing"
+                            ))
+                        })
+                    }
+                }),
         )
     }
 }

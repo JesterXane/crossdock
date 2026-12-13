@@ -8,6 +8,7 @@
 //! - [`tree`]: the B+tree: search, insert with splits, delete with merges, replacement and checks.
 //! - [`scan`]: forward and backward range scans.
 //! - [`bulk`]: sorted bulk load, bottom-up.
+//! - [`coaccess`]: co-access trees, sorted by coordinate, with placement and relabeling (decisions 141 to 149).
 //! - [`anchor`]: the anchor page `12:1`, created with the database, and object IDs (decisions 76 and 81).
 //! - [`locator`]: the Locator, each record's UID to its coordinate (decisions 31 to 34 and 75).
 //! - [`uid`]: record UIDs, handed out from blocks of 4,096 (decision 31).
@@ -17,6 +18,7 @@
 pub mod alloc;
 pub mod anchor;
 pub mod bulk;
+pub mod coaccess;
 pub mod diff;
 pub mod directory;
 mod error;
@@ -28,6 +30,7 @@ pub mod tree;
 pub mod uid;
 
 pub use bulk::{BulkLoader, BulkOptions};
+pub use coaccess::{CoAccessTree, Placed, Record};
 pub use diff::TreeDiff;
 pub use directory::{Object, ObjectDirectory, ObjectKind};
 pub use error::AccessError;

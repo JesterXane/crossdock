@@ -25,6 +25,8 @@
 //! delete is merged with an adjacent sibling under the same parent, or entries are redistributed when both do not
 //! fit in one node.
 
+use std::ops::Bound;
+
 use crossdb_buffer::PageRef;
 use crossdb_page::btree::{CODEC_LZ4, Delta, SLOT_LEN, SLOTS_AT, entry_len};
 use crossdb_page::{BtreePage, LeafKind, NodeKind, NodeSpec, PageId};
@@ -34,6 +36,7 @@ use crate::alloc::{allocate, free};
 use crate::error::AccessError;
 use crate::locator::Locator;
 use crate::pages::{Pages, PagesMut};
+use crate::scan::Direction;
 use crossdb_wal::{PageChange, PageOp};
 
 /// A writer that, when `on`, keeps the Locator entries of a primary tree's rows on the leaf that holds them
@@ -1378,6 +1381,209 @@ impl Btree {
         })
     }
 
+    // Relabeling (decisions 32, 145, 146 and 149).
+
+    /// Gives the keys in `[lo, hi)` new values, in place (decision 149): `keys` lists every key the tree holds in
+    /// that range, in order, each with its new value; the new values are strictly increasing and inside the range too.
+    /// `hi` of `None` is the end of the key space. One map is applied to every copy of a value: each node whose key
+    /// range meets the range is rewritten with its keys, separators and fences mapped, top level first, so records
+    /// keep their leaves. A separator or fence that still lies between its neighbouring keys' new values keeps its
+    /// bytes; one that does not becomes the shortest separator between them. A node that no longer fits (a shorter
+    /// common fence prefix lengthens every stored suffix) is split as on an insert. Compressed leaves in the range are
+    /// expanded first (decision 136).
+    pub fn rekey<W: PagesMut>(
+        &self,
+        w: &mut W,
+        lo: &[u8],
+        hi: Option<&[u8]>,
+        keys: &[(Vec<u8>, Vec<u8>)],
+    ) -> Result<(), AccessError> {
+        let inside = |k: &[u8]| k >= lo && hi.is_none_or(|h| k < h);
+        for pair in keys.windows(2) {
+            if pair[0].0 >= pair[1].0 || pair[0].1 >= pair[1].1 {
+                return Err(AccessError::Invalid {
+                    what: "a rekey's old and new keys must both be strictly increasing".into(),
+                });
+            }
+        }
+        if keys.iter().any(|(o, n)| !inside(o) || !inside(n)) {
+            return Err(AccessError::Invalid {
+                what: "a rekey's old and new keys must lie in its range".into(),
+            });
+        }
+        let w = &mut Located::new(w, self.kind);
+        // The keys just outside the range bound the separators next to it.
+        let below = self
+            .scan(
+                &*w,
+                Bound::Unbounded,
+                Bound::Excluded(lo),
+                Direction::Backward,
+            )?
+            .next()
+            .transpose()?
+            .map(|(k, _)| k);
+        let above = match hi {
+            Some(h) => self
+                .scan(
+                    &*w,
+                    Bound::Included(h),
+                    Bound::Unbounded,
+                    Direction::Forward,
+                )?
+                .next()
+                .transpose()?
+                .map(|(k, _)| k),
+            None => None,
+        };
+        let held = self
+            .scan(
+                &*w,
+                Bound::Included(lo),
+                hi.map_or(Bound::Unbounded, Bound::Excluded),
+                Direction::Forward,
+            )?
+            .map(|e| e.map(|(k, _)| k))
+            .collect::<Result<Vec<_>, _>>()?;
+        if held.len() != keys.len() || held.iter().zip(keys).any(|(h, (o, _))| h != o) {
+            return Err(AccessError::Invalid {
+                what: "a rekey must list exactly the keys the tree holds in its range".into(),
+            });
+        }
+        let map = Rekey {
+            lo,
+            hi,
+            keys,
+            below,
+            above,
+        };
+        // Compressed leaves are expanded while their keys are still the old ones.
+        while let Some(path) = self.compressed_in(w, lo, hi)? {
+            self.expand(w, &path)?;
+        }
+        let top = node(&self.read(w, self.root)?).level();
+        for level in (0..=top).rev() {
+            for id in self.nodes_at(w, level, lo, hi)? {
+                self.rekey_node(w, id, &map)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The path to the first compressed leaf whose range meets `[lo, hi)`.
+    fn compressed_in<P: Pages>(
+        &self,
+        p: &P,
+        lo: &[u8],
+        hi: Option<&[u8]>,
+    ) -> Result<Option<Vec<Step>>, AccessError> {
+        for id in self.nodes_at(p, 0, lo, hi)? {
+            let bytes = self.read(p, id)?;
+            if compressed(&bytes) {
+                let low = node(&bytes)
+                    .low_fence()
+                    .map(<[u8]>::to_vec)
+                    .unwrap_or_default();
+                drop(bytes);
+                return Ok(Some(self.path_to(p, id, &low)?));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The nodes at `level` whose key ranges meet `[lo, hi)`, left to right.
+    fn nodes_at<P: Pages>(
+        &self,
+        p: &P,
+        level: u8,
+        lo: &[u8],
+        hi: Option<&[u8]>,
+    ) -> Result<Vec<PageId>, AccessError> {
+        let mut out = Vec::new();
+        let mut todo = vec![self.root];
+        while let Some(id) = todo.pop() {
+            let bytes = self.read(p, id)?;
+            let n = node(&bytes);
+            if n.level() == level {
+                out.push(id);
+                continue;
+            }
+            if n.level() < level || n.is_leaf() {
+                return Err(AccessError::corrupt(
+                    id,
+                    "a node below the level it should be at",
+                ));
+            }
+            let count = n.entry_count();
+            let mut children = Vec::new();
+            for pos in 0..=count {
+                let low = if pos == 0 {
+                    n.low_fence().map(<[u8]>::to_vec)
+                } else {
+                    Some(n.key(pos - 1))
+                };
+                let high = if pos == count {
+                    n.high_fence().map(<[u8]>::to_vec)
+                } else {
+                    Some(n.key(pos))
+                };
+                let starts_before_hi = match (&low, hi) {
+                    (Some(l), Some(h)) => l.as_slice() < h,
+                    _ => true,
+                };
+                let ends_after_lo = high.as_ref().is_none_or(|h| h.as_slice() > lo);
+                if starts_before_hi && ends_after_lo {
+                    children.push(child_at(&n, pos));
+                }
+            }
+            // Popped from the end: push right to left so the walk goes left to right.
+            todo.extend(children.into_iter().rev());
+        }
+        Ok(out)
+    }
+
+    /// The path from the root to node `id`, found by descending with `probe`, a key the node's range holds.
+    fn path_to<P: Pages>(&self, p: &P, id: PageId, probe: &[u8]) -> Result<Vec<Step>, AccessError> {
+        let mut path = self.descend(p, probe)?;
+        let at = path.iter().position(|s| s.id == id).ok_or_else(|| {
+            AccessError::corrupt(id, "a node is not on the path to a key it holds")
+        })?;
+        path.truncate(at + 1);
+        Ok(path)
+    }
+
+    /// Rewrites node `id` with `map` applied to its fences and keys, splitting it when it no longer fits.
+    fn rekey_node<W: PagesMut>(
+        &self,
+        w: &mut W,
+        id: PageId,
+        map: &Rekey<'_>,
+    ) -> Result<(), AccessError> {
+        let bytes = self.read(w, id)?;
+        let n = node(&bytes);
+        let spec = spec_of(&n);
+        let entries = entries_of(&n);
+        drop(bytes);
+        let new_spec = NodeSpec {
+            low: spec.low.as_deref().map(|k| map.apply(k)),
+            high: spec.high.as_deref().map(|k| map.apply(k)),
+            ..spec.clone()
+        };
+        let new_entries: Vec<Entry> = entries
+            .iter()
+            .map(|(k, v)| (map.apply(k), v.clone()))
+            .collect();
+        if new_spec == spec && new_entries == entries {
+            return Ok(());
+        }
+        if build(id, &new_spec, &new_entries).is_some() {
+            return self.put(w, id, &new_spec, &new_entries);
+        }
+        let probe = new_spec.low.clone().unwrap_or_default();
+        let path = self.path_to(w, id, &probe)?;
+        self.split(w, &path, path.len() - 1, new_spec, new_entries)
+    }
+
     // Checks.
 
     /// Every page of the tree: each node reached from the root through its children, and each leaf reached through
@@ -1529,5 +1735,53 @@ impl Btree {
             self.check_node(p, *child, below, lo, hi, shape, leaves)?;
         }
         Ok(())
+    }
+}
+
+/// The map a rekey applies to every key, separator and fence (decision 149).
+struct Rekey<'a> {
+    lo: &'a [u8],
+    hi: Option<&'a [u8]>,
+    /// Every key in `[lo, hi)`, in order, with its new value.
+    keys: &'a [(Vec<u8>, Vec<u8>)],
+    /// The largest key below `lo` and the smallest at or above `hi`, which keep their values.
+    below: Option<Vec<u8>>,
+    above: Option<Vec<u8>>,
+}
+
+impl Rekey<'_> {
+    fn apply(&self, x: &[u8]) -> Vec<u8> {
+        if x < self.lo || self.hi.is_some_and(|h| x >= h) {
+            return x.to_vec();
+        }
+        let at = self.keys.partition_point(|(o, _)| o.as_slice() < x);
+        if let Some((o, n)) = self.keys.get(at)
+            && o.as_slice() == x
+        {
+            return n.clone();
+        }
+        // A separator or fence: it must stay above its lower neighbour's new value and at most its upper one's.
+        let a = if at == 0 {
+            self.below.as_deref()
+        } else {
+            Some(self.keys[at - 1].1.as_slice())
+        };
+        let b = self
+            .keys
+            .get(at)
+            .map(|(_, n)| n.as_slice())
+            .or(self.above.as_deref());
+        let ok = a.is_none_or(|a| a < x) && b.is_none_or(|b| x <= b);
+        match (ok, a, b) {
+            (true, _, _) => x.to_vec(),
+            (false, Some(a), Some(b)) => shortest_separator(a, b),
+            (false, None, Some(b)) => b.to_vec(),
+            (false, Some(a), None) => {
+                let mut s = a.to_vec();
+                s.push(0);
+                s
+            }
+            (false, None, None) => x.to_vec(),
+        }
     }
 }

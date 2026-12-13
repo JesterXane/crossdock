@@ -692,6 +692,53 @@ DB 18 (JAM-745, in progress) compresses cold B+tree leaves. The page layout is o
 | The tree: reads, writes, expansion, `compress_leaves` | `crates/crossdb-access/src/tree.rs` (`Contents`, `expand`, `drop_empty_leaf`, `compress_leaves`), `src/scan.rs`, `src/diff.rs`, `src/stats.rs` (`IndexStats::compressed_leaves`) |
 | Tests | `crates/crossdb-page/src/btree/compressed.rs` (every page rule, deltas and their undo); `crates/crossdb-access/tests/compressed.rs` (reads and scans, a random mix of writes against a reference map, the empty-leaf rule, a primary tree's Locator, rollback, crash recovery) |
 
+## Co-access trees and placement groups (DB 18)
+
+DB 18 (JAM-745, in progress) lets related tables share one primary tree, so a record is stored beside the record it belongs with, whatever table each is in. The entry layout is leaf kind 3 on [CrossDB Storage Format, "Leaf kinds"](CrossDB-Storage-Format#leaf-kinds): an 8-byte coordinate as the key, then the table ID, the UID and the row's `row-record/1` body (decision 35). The coordinates are the tree's own: they are not values in the data.
+
+**Coordinates** (decisions 143 and 144). `CoAccessTree::insert_after(w, after, table, uid, body)` places a record:
+
+- **With `after` given:** the record takes the midpoint of the gap after the record at `after`.
+- **With no `after`:** the record goes 2^32 after the tree's last coordinate.
+- **Near the end of the space:** a record after the last one halves the gap to the end. `u64::MAX` is the Locator's hole and is never a coordinate.
+
+Every write keeps the record's Locator entry equal to its coordinate.
+
+**Relabeling** (decisions 32, 145 and 146). When the gap after a record is used up, the engine relabels:
+
+- It looks at aligned blocks of 2^i coordinates around the record, for i from 1 to 64.
+- It takes the smallest block whose density, counting the new record, is at most τ_i = (128 − i) / 128. That threshold is 1 for the smallest block and 1/2 for the whole space, linear between.
+- It spreads the block's records evenly, leaving a free coordinate right after the record. This follows Bender et al., ESA 2002.
+- A relabel caused by a user's insert is logged in that writer's transaction and rolls back with it.
+
+**Rekey** (decision 149). `Btree::rekey(w, lo, hi, keys)` gives the keys in `[lo, hi)` new, still increasing values in place. One map is applied to every copy of a value: each node whose range meets `[lo, hi)` is rewritten, top level first, with its keys, separators and fences mapped. A separator or fence that still lies between its neighbouring keys' new values keeps its bytes; any other one becomes the shortest separator between them. So records keep their leaves. Two cases need more work:
+
+- **A node that no longer fits** is split as on an insert. This happens because a shorter common fence prefix lengthens every stored suffix. It never happens in a co-access tree, whose 8-byte keys take 8 bytes in a node whatever prefix they share.
+- **Compressed leaves in the range** are expanded first.
+
+**Placement groups** (decisions 55, 141, 142 and 150 to 152). `PlacementGroup::create(w, node_class)` registers a co-access tree (object kind 3). Tables join through `Table::create_placed` or `Table::open_placed`.
+
+- **The hidden primary-key index:** a placed table has no primary tree of its own. It has a hidden unique index on its primary key, key → UID, and that index's object ID is the table's ID, the `u32` its records carry. Lookups and scans by key go key → UID → Locator → coordinate.
+- **The placement parent:** a table may declare one: the columns that hold the primary key of a row of another member, checked against that key's types.
+- **The member map:** the group keeps its members' row layouts and parent links in a shared, locked map, so a member opened again joins again. Parents are opened first.
+- **Updates** keep a row's coordinate, even when its parent columns change.
+
+**Where a new row goes** (decisions 143, 147 and 151).
+
+- **After its parent's last descendant.** The walk from the parent's coordinate goes forward past every record whose own parent is the parent, or a record already walked past, at any depth. So an order, its lines and each line's notes stay contiguous, in insert order.
+- **After a hinted record.** `Table::insert_near(w, row, uid)` places the row after the last descendant of record `uid` instead.
+- **At the end.** A row with no parent, a NULL parent column, or a parent or hint that names no record is appended.
+
+The CrossQL syntax is planned: `CREATE PLACEMENT GROUP` and `WITH (PLACEMENT = g, PLACEMENT PARENT = t (columns))` (decision 148) come once DB 18's query-language part is built on Lane B's code (decision 10).
+
+| Piece | Where |
+| -- | -- |
+| Rekey | `crates/crossdb-access/src/tree.rs` (`Btree::rekey`, `Rekey`) |
+| Coordinates, relabeling, the Locator | `crates/crossdb-access/src/coaccess.rs` (`CoAccessTree`) |
+| Groups, members, the walk | `crates/crossdb-table/src/placement.rs` |
+| Placed tables | `crates/crossdb-table/src/table.rs` (`create_placed`, `open_placed`, `insert_near`, the `*_placed` methods) |
+| Tests | `crates/crossdb-access/tests/coaccess.rs` (strides and midpoints, the end of the space, repeated inserts that relabel, records keeping their leaves, splits on overflow, refused rekeys, a random reference order, rollback, crash recovery); `crates/crossdb-table/tests/placement.rs` (three-level layout, reads by UID and key, hints and appends, updates and deletes, rollback, many children, restart, refused parents, an online index build) |
+
 ## Embedded mode: the C ABI (DB 27)
 
 CrossDB runs inside a host process through one shared library built from `crates/crossdb-ffi`: `libcrossdb.so` on Linux and `crossdb.dll` on Windows. Its interface is `c-abi/1`, specified in full on [CrossDB-C-ABI](CrossDB-C-ABI). This section shows how the code is laid out.
