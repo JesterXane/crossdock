@@ -420,6 +420,24 @@ pub enum Event {
     /// DB 18: the online build of index object `index` did not finish, and its `pages` pages were freed: on open
     /// after a crash, or when the build failed (decision 124).
     OnlineBuildAbandoned { index: u64, pages: u64 },
+    /// DB 18: a scheduler decision, its undo, or the scheduler being switched off or on (decisions 40 and 176 to
+    /// 180). `kind` is the job (`presplit`, `merge_deltas`, `compress`, `replace`, `undo`, `switch`); `pages` the
+    /// pages it changed; `records` the records it moved; `reason` a short code; `urgency_milli` the job's urgency in
+    /// thousandths of a period (`None` for the fixed low priority); `rate_milli` and `error_milli` the forecast rate
+    /// and error that triggered it, in thousandths; `lsn` its system transaction's commit LSN (0 when it changed
+    /// nothing); `undoes` the decision an undo reverses.
+    Decision {
+        id: u64,
+        kind: &'static str,
+        pages: Vec<u64>,
+        records: u64,
+        reason: &'static str,
+        urgency_milli: Option<u64>,
+        rate_milli: i64,
+        error_milli: u64,
+        lsn: u64,
+        undoes: Option<u64>,
+    },
 }
 
 impl Event {
@@ -468,6 +486,7 @@ impl Event {
             Event::MvccPruned { .. } => "mvcc.pruned",
             Event::OnlineBuildDone { .. } => "btree.online_build_done",
             Event::OnlineBuildAbandoned { .. } => "btree.online_build_abandoned",
+            Event::Decision { .. } => "crossdb.decisions",
         }
     }
 
@@ -885,6 +904,42 @@ impl Event {
             Event::OnlineBuildAbandoned { index, pages } => {
                 f.push(("index", index.to_string()));
                 f.push(("pages", pages.to_string()));
+            }
+            Event::Decision {
+                id,
+                kind,
+                pages,
+                records,
+                reason,
+                urgency_milli,
+                rate_milli,
+                error_milli,
+                lsn,
+                undoes,
+            } => {
+                f.push(("id", id.to_string()));
+                f.push(("kind", kind.to_string()));
+                f.push((
+                    "pages",
+                    pages
+                        .iter()
+                        .map(u64::to_string)
+                        .collect::<Vec<_>>()
+                        .join(","),
+                ));
+                f.push(("records", records.to_string()));
+                f.push(("reason", reason.to_string()));
+                f.push((
+                    "urgency_milli",
+                    urgency_milli.map_or_else(|| "none".to_string(), |u| u.to_string()),
+                ));
+                f.push(("rate_milli", rate_milli.to_string()));
+                f.push(("error_milli", error_milli.to_string()));
+                f.push(("lsn", lsn.to_string()));
+                f.push((
+                    "undoes",
+                    undoes.map_or_else(|| "none".to_string(), |u| u.to_string()),
+                ));
             }
         }
         f

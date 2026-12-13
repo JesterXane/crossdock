@@ -129,7 +129,8 @@ impl Event {
             | Event::TxnRollback { .. }
             | Event::BufferSpill { .. }
             | Event::MvccPruned { .. }
-            | Event::OnlineBuildDone { .. } => Severity::Info,
+            | Event::OnlineBuildDone { .. }
+            | Event::Decision { .. } => Severity::Info,
             Event::OnlineBuildAbandoned { .. } => Severity::Warn,
         }
     }
@@ -395,6 +396,18 @@ mod tests {
             Event::OnlineBuildAbandoned {
                 index: 9,
                 pages: 12,
+            },
+            Event::Decision {
+                id: 3,
+                kind: "presplit",
+                pages: vec![4103, 4110],
+                records: 0,
+                reason: "presplit-forecast",
+                urgency_milli: Some(1_250),
+                rate_milli: 840_000,
+                error_milli: 12_500,
+                lsn: 9_001,
+                undoes: None,
             },
         ]
     }

@@ -849,6 +849,32 @@ The scheduler turns the forecasts and the tracker into physical changes (decisio
 | Uncounted transactions, period waits | `crates/crossdb-txn/src/engine.rs` (`WriteTxn::uncounted`); `crates/crossdb-table/src/forecast.rs` (`wait_period`, `wake`) |
 | Tests | `crates/crossdb-table/src/schedule.rs` (the bucket's refill, debt and cap); `crates/crossdb-table/tests/schedule.rs` (a pre-split, a merge, the sweep skipping forecast leaves, an empty bucket, a re-placement and its forgetting, the thread's idle wakeup and stop) |
 
+### The decision journal (DB 18)
+
+Every change the scheduler makes is journaled and can be undone, as rule 16 asks (decisions 40 and 176 to 180). `Journal` (`crates/crossdb-table/src/journal.rs`) is a ring of the last `capacity` entries (default 4,096) held in memory by the `Scheduler`. IDs count up from 1 and are never reused; when the ring is full, the oldest entry drops out.
+
+**Entries.** A step that changed something records an entry; a step that changed nothing records none. Each entry holds its ID, its kind (`presplit`, `merge_deltas`, `compress`, `replace`, `undo` or `switch`), the pages it changed, the records it moved, a reason code, the job's urgency, the rate that made it due and that rate's error, its commit LSN, the entry an undo reverses, and the entry's inverse. Each entry is emitted as a `crossdb.decisions` event (`Event::Decision`, `crates/crossdb-sys/src/events.rs`) through the storage's event sink.
+
+**Undo.** `Scheduler::undo(id)` runs the entry's inverse in a system transaction of its own (`WriteTxn::uncounted`), records an `undo` entry naming it, and marks it undone.
+
+| Kind | Inverse |
+| -- | -- |
+| Pre-split | Merge the leaf with its right sibling (`Btree::merge_with_right`): both under the same parent, both uncompressed, and the two fit in one leaf. |
+| Compress | Expand each leaf the step compressed (`Btree::expand_leaf`). |
+| Change-buffer merge | Nothing: the merge keeps the same entries in the same page. |
+| Re-place | Put each record back at its old coordinate (`CoAccessTree::restore`): the records must all still exist, hold their range alone, and their old coordinates must fit between the range's neighbours. Leaves are packed at 90% fill. |
+
+The outcome is `Undone`, `NothingToUndo`, `AlreadyUndone`, `NoLongerApplies` (the layout has changed since, so nothing was changed) or `NotUndoable` (the entry has left the ring, or is an undo or a switch).
+
+**The switch.** `EngineOptions::scheduler` (default true) sets whether a scheduler starts switched on. `Scheduler::set_enabled` switches it off or on at run time and journals the change. While it is off, `run_due` plans and runs nothing.
+
+| Piece | Where |
+| -- | -- |
+| Ring, entries, event | `crates/crossdb-table/src/journal.rs` |
+| Journaling, undo, switch | `crates/crossdb-table/src/schedule.rs` (`run`, `undo`, `set_enabled`) |
+| Inverses | `crates/crossdb-access/src/tree.rs` (`merge_with_right`, `expand_leaf`); `crates/crossdb-access/src/coaccess.rs` (`restore`) |
+| Tests | `crates/crossdb-table/src/journal.rs` (IDs and the ring); `crates/crossdb-table/tests/journal.rs` (a pre-split journaled, emitted and merged back; a sweep step expanded; a merge with nothing to undo; a re-placement restored; the switch; an entry gone from the ring) |
+
 ## Embedded mode: the C ABI (DB 27)
 
 CrossDB runs inside a host process through one shared library built from `crates/crossdb-ffi`: `libcrossdb.so` on Linux and `crossdb.dll` on Windows. Its interface is `c-abi/1`, specified in full on [CrossDB-C-ABI](CrossDB-C-ABI). This section shows how the code is laid out.

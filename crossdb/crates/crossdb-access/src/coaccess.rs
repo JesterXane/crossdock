@@ -419,6 +419,102 @@ impl CoAccessTree {
         Ok(placed)
     }
 
+    /// Puts re-placed records back at their old coordinates (`(uid, coordinate)` pairs), the inverse of
+    /// [`CoAccessTree::rearrange`] (decision 177). Their bodies stay as they are now. `false` (and no change) when
+    /// it no longer applies: a record is gone, the records no longer hold their coordinate range alone, or an old
+    /// coordinate falls outside the free range between the records just around them now.
+    pub fn restore<W: PagesMut>(&self, w: &mut W, old: &[(u64, u64)]) -> Result<bool, AccessError> {
+        let w = &mut QuietMut(w);
+        if old.is_empty() {
+            return Ok(true);
+        }
+        let mut now = Vec::with_capacity(old.len());
+        for &(uid, _) in old {
+            match self.get(w, uid)? {
+                Some(r) => now.push(r),
+                None => return Ok(false),
+            }
+        }
+        let first = now.iter().map(|r| r.coordinate).min().expect("not empty");
+        let last = now.iter().map(|r| r.coordinate).max().expect("not empty");
+        let held = self
+            .scan(
+                w,
+                Bound::Included(first),
+                Bound::Included(last),
+                Direction::Forward,
+            )?
+            .count();
+        if held != now.len() {
+            return Ok(false);
+        }
+        let below = self
+            .scan(
+                w,
+                Bound::Unbounded,
+                Bound::Excluded(first),
+                Direction::Backward,
+            )?
+            .next()
+            .transpose()?
+            .map(|r| r.coordinate);
+        let above = self
+            .scan(
+                w,
+                Bound::Excluded(last),
+                Bound::Unbounded,
+                Direction::Forward,
+            )?
+            .next()
+            .transpose()?
+            .map(|r| r.coordinate);
+        let lo = below.map_or(0, |b| b + 1);
+        let hi = above.unwrap_or(u64::MAX);
+        if old
+            .iter()
+            .any(|&(_, c)| c < lo || c >= hi || c > MAX_COORDINATE)
+        {
+            return Ok(false);
+        }
+        let body: std::collections::HashMap<u64, &Record> =
+            now.iter().map(|r| (r.uid, r)).collect();
+        let mut placed: Vec<Record> = old
+            .iter()
+            .map(|&(uid, coordinate)| Record {
+                coordinate,
+                ..body[&uid].clone()
+            })
+            .collect();
+        placed.sort_by_key(|r| r.coordinate);
+        if placed
+            .windows(2)
+            .any(|p| p[0].coordinate == p[1].coordinate)
+        {
+            return Ok(false);
+        }
+        let entries: Vec<_> = placed
+            .iter()
+            .map(|r| {
+                (
+                    key_of(r.coordinate).to_vec(),
+                    value_of(r.table, r.uid, &r.body),
+                )
+            })
+            .collect();
+        self.tree.replace_range(
+            w,
+            &key_of(lo),
+            above.map(key_of).as_ref().map(|k| &k[..]),
+            &entries,
+            &[],
+            90,
+        )?;
+        for r in &placed {
+            Locator::set(w, r.uid, r.coordinate)?;
+        }
+        Ok(true)
+    }
+
     /// Deletes record `uid` and clears its Locator entry; returns the record, or `None` when the tree has none.
     pub fn delete<W: PagesMut>(&self, w: &mut W, uid: u64) -> Result<Option<Record>, AccessError> {
         let w = &mut QuietMut(w);

@@ -80,6 +80,8 @@ pub struct Replaced {
     pub leaves: usize,
     /// The records re-placed, in their new order, with their new coordinates.
     pub records: Vec<Record>,
+    /// The same records as `(uid, coordinate)` before, in their old order: what an undo puts back (decision 177).
+    pub before: Vec<(u64, u64)>,
     /// The edges the bisection saw: placement-parent links, then tracked leaf-pair edges.
     pub parent_edges: usize,
     pub pair_edges: usize,
@@ -393,6 +395,7 @@ impl PlacementGroup {
             .map(|r| r.coordinate);
         Ok(Replaced {
             leaves: region.len(),
+            before: records.iter().map(|r| (r.uid, r.coordinate)).collect(),
             records: placed,
             parent_edges,
             pair_edges,

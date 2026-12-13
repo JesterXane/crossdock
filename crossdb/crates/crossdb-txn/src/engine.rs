@@ -41,6 +41,9 @@ pub struct EngineOptions {
     /// The version store (DB 28): the page-copy threshold and the pruner. Its `alert_bytes` is ignored: the engine
     /// sets the size alert to 25% of [`BufferOptions::budget`] (DB 28 decision 10).
     pub mvcc: MvccOptions,
+    /// Whether the background scheduler starts on (DB 18 decision 178). Default on; it can also be switched at run
+    /// time.
+    pub scheduler: bool,
 }
 
 impl Default for EngineOptions {
@@ -52,6 +55,7 @@ impl Default for EngineOptions {
             snapshot_age: Duration::from_secs(15 * 60),
             buffer: BufferOptions::default(),
             mvcc: MvccOptions::default(),
+            scheduler: true,
         }
     }
 }

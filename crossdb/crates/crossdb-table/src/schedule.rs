@@ -43,6 +43,7 @@ use crossdb_txn::Engine;
 
 use crate::error::TableError;
 use crate::forecast::Forecaster;
+use crate::journal::{Entry, EntryKind, Inverse, Journal, JournalOptions};
 use crate::placement::{PlaceOptions, PlacementGroup};
 use crate::track::Tracker;
 
@@ -114,6 +115,10 @@ pub struct Job {
     pub kind: JobKind,
     /// Periods until it is needed; `f64::INFINITY` for the fixed low priority.
     pub urgency: f64,
+    /// The forecast rate that made it due, and that rate's error (decision 179): net bytes per period for a
+    /// pre-split, entry bytes written per period for a merge, drift for a re-placement; 0 for the sweep.
+    pub rate: f64,
+    pub error: f64,
     pub target: Target,
 }
 
@@ -139,6 +144,45 @@ pub struct Done {
     pub elapsed: Duration,
     /// Its system transaction's commit LSN; `None` when it changed nothing.
     pub lsn: Option<u64>,
+    /// Its journal entry's ID (decision 176); `None` when it changed nothing, so was not journaled.
+    pub decision: Option<u64>,
+}
+
+/// What a step did, before it is journaled.
+struct Step {
+    changed: bool,
+    pages: Vec<PageId>,
+    records: u64,
+    lsn: Option<u64>,
+    inverse: Inverse,
+}
+
+impl Step {
+    fn unchanged() -> Step {
+        Step {
+            changed: false,
+            pages: vec![],
+            records: 0,
+            lsn: None,
+            inverse: Inverse::None,
+        }
+    }
+}
+
+/// What an undo found (decision 177).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UndoOutcome {
+    /// The change was undone; the undo's own journal entry.
+    Undone { entry: u64 },
+    /// The entry changed nothing that needs undoing (a change-buffer merge).
+    NothingToUndo,
+    /// The entry is already undone.
+    AlreadyUndone,
+    /// The layout has changed since in a way the inverse can't follow (for example a re-placed record was deleted),
+    /// so nothing was changed.
+    NoLongerApplies,
+    /// The journal no longer holds the entry, or the entry is an undo or a switch.
+    NotUndoable,
 }
 
 /// The scheduler's token bucket (decision 170): seconds of work, refilled at `share` of the time passed.
@@ -203,6 +247,8 @@ pub struct Scheduler {
     cursor: Mutex<Cursor>,
     clock: Mutex<Clock>,
     failures: AtomicU64,
+    journal: Arc<Journal>,
+    enabled: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -228,7 +274,61 @@ impl Scheduler {
                 last: None,
             }),
             failures: AtomicU64::new(0),
+            journal: Arc::new(Journal::new(JournalOptions::default())),
+            enabled: AtomicBool::new(true),
         }
+        .with_switch()
+    }
+
+    /// The switch as the engine's options set it (decision 178).
+    fn with_switch(self) -> Scheduler {
+        self.enabled
+            .store(self.engine.options().scheduler, Ordering::Release);
+        self
+    }
+
+    /// The same scheduler with its journal's options (decision 176).
+    pub fn with_journal(mut self, options: JournalOptions) -> Scheduler {
+        self.journal = Arc::new(Journal::new(options));
+        self
+    }
+
+    /// The decision journal.
+    pub fn journal(&self) -> &Journal {
+        &self.journal
+    }
+
+    /// Whether the scheduler runs (decision 178).
+    pub fn enabled(&self) -> bool {
+        self.enabled.load(Ordering::Acquire)
+    }
+
+    /// Switches the scheduler off or on (decision 178). While it is off, it plans and runs nothing. A change is
+    /// journaled; switching to the state it is already in is not.
+    pub fn set_enabled(&self, on: bool) {
+        if self.enabled.swap(on, Ordering::AcqRel) != on {
+            self.journal_entry(Entry {
+                id: 0,
+                kind: EntryKind::Switch(on),
+                pages: vec![],
+                records: 0,
+                reason: if on { "switched-on" } else { "switched-off" },
+                urgency: 0.0,
+                rate: 0.0,
+                error: 0.0,
+                lsn: None,
+                undoes: None,
+                inverse: Inverse::None,
+                undone: false,
+            });
+        }
+    }
+
+    /// Records an entry and emits its event.
+    fn journal_entry(&self, entry: Entry) -> Entry {
+        let e = self.journal.record(entry);
+        self.engine.wal().storage().events().emit(&e.event());
+        e
     }
 
     pub fn options(&self) -> ScheduleOptions {
@@ -284,6 +384,8 @@ impl Scheduler {
                     jobs.push(Job {
                         kind: JobKind::Presplit,
                         urgency,
+                        rate,
+                        error: f.net_bytes.error,
                         target,
                     });
                 }
@@ -292,11 +394,14 @@ impl Scheduler {
                 if writes <= 0.0 {
                     continue;
                 }
-                let urgency = info.room as f64 / (writes * info.mean_entry.max(1) as f64);
+                let bytes = writes * info.mean_entry.max(1) as f64;
+                let urgency = info.room as f64 / bytes;
                 if urgency < o.merge_periods {
                     jobs.push(Job {
                         kind: JobKind::MergeDeltas,
                         urgency,
+                        rate: bytes,
+                        error: (f.inserts.error + f.deletes.error) * info.mean_entry.max(1) as f64,
                         target,
                     });
                 }
@@ -321,6 +426,8 @@ impl Scheduler {
                         jobs.push(Job {
                             kind: JobKind::Replace,
                             urgency: f64::INFINITY,
+                            rate: c.drift(),
+                            error: 0.0,
                             target: Target::Region {
                                 group: g.id(),
                                 uid: c.uid,
@@ -334,6 +441,8 @@ impl Scheduler {
         jobs.push(Job {
             kind: JobKind::Compress,
             urgency: f64::INFINITY,
+            rate: 0.0,
+            error: 0.0,
             target: Target::Sweep,
         });
         jobs.sort_by(|a, b| {
@@ -348,7 +457,7 @@ impl Scheduler {
     /// Runs one job step in its own system transaction.
     pub fn run(&self, job: &Job) -> Result<Done, TableError> {
         let start = Instant::now();
-        let (changed, pages, lsn) = match job.target {
+        let step = match job.target {
             Target::Leaf { object, leaf } => {
                 let mut w = self.engine.begin_write()?;
                 w.uncounted();
@@ -362,34 +471,130 @@ impl Scheduler {
                     }
                 };
                 let c = w.commit()?;
-                (changed, vec![leaf], c.lsn)
+                Step {
+                    changed,
+                    pages: vec![leaf],
+                    records: 0,
+                    lsn: c.lsn,
+                    inverse: match job.kind {
+                        JobKind::Presplit => Inverse::MergeBack { object, leaf },
+                        _ => Inverse::Nothing,
+                    },
+                }
             }
             Target::Region { group, uid } => self.replace(group, uid)?,
             Target::Sweep => self.sweep()?,
         };
+        let decision = step.changed.then(|| {
+            self.journal_entry(Entry {
+                id: 0,
+                kind: EntryKind::Job(job.kind),
+                pages: step.pages.clone(),
+                records: step.records,
+                reason: match job.kind {
+                    JobKind::Presplit => "presplit-forecast",
+                    JobKind::MergeDeltas => "buffer-forecast",
+                    JobKind::Compress => "cold-sweep",
+                    JobKind::Replace => "drift",
+                },
+                urgency: job.urgency,
+                rate: job.rate,
+                error: job.error,
+                lsn: step.lsn,
+                undoes: None,
+                inverse: step.inverse.clone(),
+                undone: false,
+            })
+            .id
+        });
         Ok(Done {
             job: *job,
-            changed,
-            pages,
+            changed: step.changed,
+            pages: step.pages,
             elapsed: start.elapsed(),
-            lsn,
+            lsn: step.lsn,
+            decision,
         })
     }
 
-    fn replace(
-        &self,
-        group: u64,
-        uid: u64,
-    ) -> Result<(bool, Vec<PageId>, Option<u64>), TableError> {
+    /// Undoes journal entry `id` with its inverse (decision 177), in a system transaction of its own that is
+    /// journaled too.
+    pub fn undo(&self, id: u64) -> Result<UndoOutcome, TableError> {
+        let Some(entry) = self.journal.get(id) else {
+            return Ok(UndoOutcome::NotUndoable);
+        };
+        if entry.undone {
+            return Ok(UndoOutcome::AlreadyUndone);
+        }
+        let mut w = self.engine.begin_write()?;
+        w.uncounted();
+        let (applied, pages, records) = {
+            let mut pages = w.pages();
+            let mut q = QuietMut(&mut pages);
+            match &entry.inverse {
+                Inverse::None => return Ok(UndoOutcome::NotUndoable),
+                Inverse::Nothing => return Ok(UndoOutcome::NothingToUndo),
+                Inverse::MergeBack { object, leaf } => (
+                    object.tree().merge_with_right(&mut q, *leaf)?,
+                    vec![*leaf],
+                    0,
+                ),
+                Inverse::Expand { object, leaves } => {
+                    let mut any = false;
+                    for &leaf in leaves {
+                        any |= object.tree().expand_leaf(&mut q, leaf)? > 0;
+                    }
+                    (any, leaves.clone(), 0)
+                }
+                Inverse::Restore { group, records } => {
+                    let Some(g) = lock(&self.groups)
+                        .iter()
+                        .find(|g| g.id() == *group)
+                        .cloned()
+                    else {
+                        return Ok(UndoOutcome::NoLongerApplies);
+                    };
+                    (
+                        g.tree().restore(&mut q, records)?,
+                        entry.pages.clone(),
+                        records.len() as u64,
+                    )
+                }
+            }
+        };
+        if !applied {
+            w.rollback()?;
+            return Ok(UndoOutcome::NoLongerApplies);
+        }
+        let c = w.commit()?;
+        self.journal.mark_undone(id);
+        let undo = self.journal_entry(Entry {
+            id: 0,
+            kind: EntryKind::Undo,
+            pages,
+            records,
+            reason: "undo",
+            urgency: 0.0,
+            rate: 0.0,
+            error: 0.0,
+            lsn: c.lsn,
+            undoes: Some(id),
+            inverse: Inverse::None,
+            undone: false,
+        });
+        Ok(UndoOutcome::Undone { entry: undo.id })
+    }
+
+    fn replace(&self, group: u64, uid: u64) -> Result<Step, TableError> {
         let Some(g) = lock(&self.groups).iter().find(|g| g.id() == group).cloned() else {
-            return Ok((false, vec![], None));
+            return Ok(Step::unchanged());
         };
         let o = self.options.place;
         let (start, old) = {
             let r = self.engine.begin_read();
             let p = r.pages()?;
             let Some(rec) = g.tree().get(&p, uid)? else {
-                return Ok((false, vec![], None));
+                return Ok(Step::unchanged());
             };
             let region = g.tree().region(&p, rec.coordinate, o.max_leaves.max(1))?;
             let leaves: Vec<PageId> = region.iter().map(|(id, _)| *id).collect();
@@ -403,10 +608,19 @@ impl Scheduler {
             let uids: Vec<u64> = done.records.iter().map(|r| r.uid).collect();
             t.forget(&uids, &old);
         }
-        Ok((!done.records.is_empty(), old, c.lsn))
+        Ok(Step {
+            changed: !done.records.is_empty(),
+            pages: old,
+            records: done.records.len() as u64,
+            lsn: c.lsn,
+            inverse: Inverse::Restore {
+                group,
+                records: done.before,
+            },
+        })
     }
 
-    fn sweep(&self) -> Result<(bool, Vec<PageId>, Option<u64>), TableError> {
+    fn sweep(&self) -> Result<Step, TableError> {
         let o = self.options;
         let mut cursor = lock(&self.cursor);
         let forecast: BTreeSet<PageId> = self
@@ -424,7 +638,7 @@ impl Scheduler {
                 .find(|(id, _)| *id >= cursor.object)
                 .or_else(|| objects.first())
             else {
-                return Ok((false, vec![], None));
+                return Ok(Step::unchanged());
             };
             if id != cursor.object {
                 cursor.key = None;
@@ -484,7 +698,7 @@ impl Scheduler {
         }
         drop(cursor);
         let Some((_, first)) = run.first() else {
-            return Ok((false, vec![], None));
+            return Ok(Step::unchanged());
         };
         let mut w = self.engine.begin_write()?;
         w.uncounted();
@@ -496,16 +710,24 @@ impl Scheduler {
         };
         let committed = w.commit()?;
         let changed = c.after < c.before;
-        Ok((
+        let pages: Vec<PageId> = run.iter().map(|(id, _)| *id).collect();
+        // The compressed leaves reuse the run's first pages.
+        let leaves = pages[..(c.after as usize).min(pages.len())].to_vec();
+        Ok(Step {
             changed,
-            run.iter().map(|(id, _)| *id).collect(),
-            committed.lsn.filter(|_| changed),
-        ))
+            pages,
+            records: 0,
+            lsn: committed.lsn.filter(|_| changed),
+            inverse: Inverse::Expand { object, leaves },
+        })
     }
 
     /// Plans, then runs the due jobs in order while the token bucket allows: at most one re-placement and one sweep
     /// step per call. A step that fails is skipped and counted in [`Scheduler::failures`].
     pub fn run_due(&self) -> Result<Vec<Done>, TableError> {
+        if !self.enabled() {
+            return Ok(vec![]);
+        }
         let jobs = self.plan()?;
         let mut done = Vec::new();
         for job in jobs {

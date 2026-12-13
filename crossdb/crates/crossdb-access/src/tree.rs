@@ -1717,6 +1717,84 @@ impl Btree {
         Ok(true)
     }
 
+    /// Merges uncompressed leaf `leaf` with its right sibling under the same parent into `leaf`, freeing the sibling:
+    /// the inverse of [`Btree::presplit`] (decision 177). A parent left with one child collapses as a delete's merge
+    /// would. `false` (and no change) when the leaf is no longer this tree's, it or its sibling is compressed, it has
+    /// no right sibling under its parent, or the two no longer fit one node.
+    pub fn merge_with_right<W: PagesMut>(
+        &self,
+        w: &mut W,
+        leaf: PageId,
+    ) -> Result<bool, AccessError> {
+        let w = &mut Located::new(w, self.kind);
+        let Some(path) = self.path_to_leaf(w, leaf)? else {
+            return Ok(false);
+        };
+        let depth = path.len() - 1;
+        if depth == 0 {
+            return Ok(false);
+        }
+        let parent_id = path[depth - 1].id;
+        let apos = path[depth].pos;
+        let pbytes = self.read(w, parent_id)?;
+        let parent = node(&pbytes);
+        if apos >= parent.entry_count() {
+            return Ok(false);
+        }
+        let bpos = apos + 1;
+        let b = child_at(&parent, bpos);
+        let sep = parent.key(bpos - 1);
+        drop(pbytes);
+        let (ab, bb) = (self.read(w, leaf)?, self.read(w, b)?);
+        if compressed(&ab) || compressed(&bb) {
+            return Ok(false);
+        }
+        let (an, bn) = (node(&ab), node(&bb));
+        let (aspec, bspec) = (spec_of(&an), spec_of(&bn));
+        let mut combined = entries_of(&an);
+        combined.extend(entries_of(&bn));
+        drop((ab, bb));
+        let merged = NodeSpec {
+            low: aspec.low.clone(),
+            high: bspec.high.clone(),
+            right: bspec.right,
+            ..aspec
+        };
+        if build(leaf, &merged, &combined).is_none() {
+            return Ok(false);
+        }
+        self.put(w, leaf, &merged, &combined)?;
+        if let Some(next) = bspec.right {
+            self.set_left(w, next, Some(leaf))?;
+        }
+        free(w, b)?;
+        self.count(w, crate::stats::Op::Merge);
+        w.apply(
+            parent_id,
+            bpos - 1,
+            BtreeOp::Delete {
+                key: sep,
+                value: child_value(b),
+            },
+        )?;
+        self.rebalance(w, &path, depth - 1)?;
+        Ok(true)
+    }
+
+    /// Expands compressed leaf `leaf` into uncompressed leaves (decision 136): the inverse of a compression (decision
+    /// 177). Returns how many leaves it became; 0 (and no change) when the leaf is no longer this tree's or is not
+    /// compressed.
+    pub fn expand_leaf<W: PagesMut>(&self, w: &mut W, leaf: PageId) -> Result<usize, AccessError> {
+        let w = &mut Located::new(w, self.kind);
+        let Some(path) = self.path_to_leaf(w, leaf)? else {
+            return Ok(0);
+        };
+        if !compressed(&self.read(w, leaf)?) {
+            return Ok(0);
+        }
+        self.expand(w, &path)
+    }
+
     // Re-placement (decision 159).
 
     /// Replaces the entries in `[lo, hi)` (`hi` of `None` is the end of the key space) with `entries`, which are in
