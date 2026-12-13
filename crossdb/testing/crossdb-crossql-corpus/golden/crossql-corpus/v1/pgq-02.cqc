@@ -1,0 +1,61 @@
+crossql-corpus 1
+# GRAPH_TABLE with CrossQL's graph steps inside (DB 46b, JAM-1057, decisions 24 and 25). Each case replaces the
+# pgq-01 case with its id, which is on the withdrawn list.
+
+case pgq-graph-table-equals-gql
+spec CrossDB-CrossQL-Reference#graphs
+given supply-tables
+given supply-graph
+equiv match-step-equals-gql
+expect valid
+FROM GRAPH_TABLE (supply
+  MATCH NODE c IS Customer
+  |> FOLLOW OUT SHIPS_TO TO w IS Warehouse
+  COLUMNS (c.name AS name, w.city AS city)
+) AS g
+|> ORDER BY g.name, g.city
+|> SELECT g.name, g.city
+====
+
+case pgq-graph-table-join
+spec CrossDB-CrossQL-Reference#graphs
+given supply-tables
+given supply-graph
+given customer-orders
+expect valid
+FROM customer_orders AS o
+|> JOIN GRAPH_TABLE (supply
+     MATCH NODE c IS Customer
+     |> FOLLOW OUT SHIPS_TO TO w IS Warehouse
+     COLUMNS (c.id AS customer_id, w.city AS city)
+   ) AS g ON g.customer_id = o.customer_id
+|> WHERE o.status = 'late'
+|> ORDER BY o.id, g.city
+|> SELECT o.id, g.city
+----
+order exact
+column id BIGINT
+column city TEXT
+row 500, 'Leeds'
+row 502, 'Leeds'
+row 502, 'York'
+====
+
+case pgq-graph-table-pipe
+spec CrossDB-CrossQL-Reference#graphs
+given supply-tables
+given supply-graph
+expect valid
+FROM GRAPH_TABLE (supply MATCH NODE w IS Warehouse WHERE w.city = 'Leeds' COLUMNS (w.id AS id))
+|> SELECT id
+----
+order exact
+column id TEXT
+row 'W-02'
+====
+
+case pgq-unknown-graph
+spec CrossDB-CrossQL-Reference#graphs
+expect error 42704 CQ-GRAPH-0001 1:19-1:26
+FROM GRAPH_TABLE (nograph MATCH NODE n COLUMNS (n.id AS id))
+====

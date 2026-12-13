@@ -1,0 +1,104 @@
+crossql-corpus 1
+# The pipe cases that used a SELECT-FROM block or the INSERT statement, in pipe syntax only (DB 46b, JAM-1057,
+# decision 24). The equivalence pairs now pair two pipe forms. Each case replaces the pipe-01 case with its id, which
+# is on the withdrawn list.
+
+case pipe-where-select-sql
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given orders-basic
+expect valid
+FROM orders
+|> SELECT id, status
+|> WHERE status = 'late'
+|> DROP status
+====
+
+case pipe-aggregate-sql
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given customer-orders
+expect valid
+FROM customer_orders
+|> WHERE status = 'late'
+|> AGGREGATE COUNT(*) AS late_orders GROUP BY customer_id
+|> ORDER BY customer_id
+====
+
+case pipe-set-operations
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given orders-basic
+expect valid
+FROM orders
+|> SELECT id
+|> UNION ALL (VALUES (1 AS id)), (VALUES (2 AS id))
+|> EXCEPT DISTINCT (VALUES (2 AS id))
+|> INTERSECT ALL BY NAME (FROM orders |> SELECT id)
+|> LEFT OUTER UNION ALL BY NAME (VALUES (3 AS id, 'x' AS tag))
+====
+
+case pipe-recursive-union
+spec CrossDB-CrossQL-Reference#pipe-syntax
+expect valid
+VALUES (1 AS n)
+|> RECURSIVE UNION ALL (
+  |> WHERE n < 5
+  |> SELECT n + 1 AS n
+) AS r
+====
+
+case pipe-recursive-union-query
+spec CrossDB-CrossQL-Reference#pipe-syntax
+expect valid
+VALUES (1 AS n)
+|> RECURSIVE UNION DISTINCT BY NAME (FROM r |> WHERE n < 5 |> SELECT n + 1 AS n) AS r
+====
+
+case pipe-tablesample-with
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given orders-basic
+expect valid
+FROM orders
+|> TABLESAMPLE SYSTEM (10 PERCENT)
+|> WITH late AS (FROM orders |> WHERE status = 'late' |> SELECT id)
+|> WHERE id IN (FROM late |> SELECT id)
+====
+
+case pipe-after-any-query
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given orders-basic
+expect valid
+FROM orders
+|> WHERE id > 10000
+|> SELECT id, status
+|> ORDER BY id
+|> WHERE status = 'late'
+|> SELECT id
+====
+
+case pipe-terminal-in-subquery
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given orders-basic
+expect error 42601 CQ-PIPE-0005 1:44-1:63
+FROM orders |> WHERE id IN (FROM orders |> FORK (|> SELECT id))
+====
+
+case pipe-insert-sql
+spec CrossDB-CrossQL-Reference#data-change
+given orders-basic
+expect valid
+FROM orders
+|> WHERE status = 'late'
+|> EXTEND 'open' AS new_status
+|> SELECT id + 1000 AS id, new_status AS status
+|> INSERT INTO orders
+----
+affected 2
+====
+
+case pipe-set-operation-arity
+spec CrossDB-CrossQL-Reference#pipe-syntax
+given orders-basic
+expect error 42601 CQ-PIPE-0003 3:4-3:39
+FROM orders
+|> SELECT id
+|> UNION ALL (VALUES (1 AS a, 2 AS b))
+====
