@@ -224,6 +224,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "arch-wire-ref"
+version = "0.1.0"
+dependencies = [
+ "arch-idl",
+ "arch-json",
+ "arch-wire",
+]
+
+[[package]]
 name = "contract-kernel"
 version = "0.1.0"
 dependencies = [

@@ -107,6 +107,19 @@ pub fn encode_json<T, R: RecordCodec<T>>(codec: &R, v: &T) -> Result<String, Err
     Ok(codec.to_json(v)?.to_text())
 }
 
+/// The deepest nesting of JSON arrays and objects the JSON debug mode parses (wiki ARCH-RPC-Format, "Reader errors";
+/// decision 31). A record contains itself only inside a list or a map, so each record level is at least two levels of
+/// JSON. 1024 lets the 64-record depth limit ([`crate::cxw::MAX_DEPTH`]) decide, as it does in cxw.
+pub const JSON_MAX_NESTING: usize = 1024;
+
+/// The `arch-json` limits of the JSON debug mode: [`JSON_MAX_NESTING`] and the 4 MiB message limit.
+pub fn json_limits() -> arch_json::Limits {
+    arch_json::Limits {
+        max_depth: JSON_MAX_NESTING,
+        max_bytes: crate::frame::DEFAULT_MAX_MESSAGE_BYTES,
+    }
+}
+
 /// Reads a JSON text as a record (at depth 1).
 pub fn decode_json<T, R: RecordCodec<T>>(
     codec: &R,

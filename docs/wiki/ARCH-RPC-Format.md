@@ -249,7 +249,7 @@ The JSON debug mode's reader has its own codes:
 
 | Code | The reader refuses |
 | -- | -- |
-| `bad-json` | text that `arch-json` refuses: not RFC 8259 JSON, a repeated member name, or nesting deeper than 128 |
+| `bad-json` | text that `arch-json` refuses: not RFC 8259 JSON, a repeated member name, or arrays and objects nested deeper than 1,024 (decision 31: a record contains itself only inside a list or a map, so each record level is at least two levels of JSON, and this limit lets the record depth limit decide) |
 | `unknown-member` | a member the record doesn't have |
 | `missing-field` | a record without one of its required fields. A required list or map must be present too, as `[]` or `{}`. |
 | `wrong-type` | a value of the wrong JSON type, for example a string where a boolean goes, or `null` for a required field |
@@ -312,13 +312,13 @@ A reader refuses an unknown member, a repeated member, a missing required field,
 
 ## Golden files
 
-`arch/crates/arch-wire/golden/rpc/v1/`, with their `DIGESTS`. The cases use the contract `sample.cxi`, in the same directory: every type, list, map, optional, enum, generic and nested record of the IDL, and a service with each method form. `sample-next.cxi` is a newer minor version of it, the "newer writer" of the skip cases.
+`arch/crates/arch-wire/golden/rpc/v1/`, with their `DIGESTS`. The cases use the contract `sample.cxi`, in the same directory: every type, list, map, optional, enum, generic and nested record of the IDL, and a service with each method form. `kernel.cxi` beside them holds the Kernel types `sample.cxi` uses. `sample-next.cxi` is a newer minor version of `sample.cxi`, the "newer writer" of the skip cases.
 
 | Files | Content |
 | -- | -- |
-| `<name>.value`, `<name>.cxw`, `<name>.json` | A value in the notation below, its cxw bytes and its JSON. A writer must produce both byte for byte, and a reader must read both back to the value. A value that JSON can't hold (a NaN payload) has no `.json`. |
+| `<name>.value`, `<name>.cxw`, `<name>.json` | A value in the notation below, its cxw bytes and its JSON. A writer must produce both byte for byte, and a reader must read both back to the value. A value that JSON can't hold has no `.json`: a NaN payload, and an error reply, which the JSON debug mode sends as problem details ([JSON debug mode](#json-debug-mode)). |
 | `<name>.cxw` and `<name>.skip` | A record written by `sample-next.cxi`, with fields `sample.cxi` doesn't know. `.skip` is the value, in the notation below, that a `sample.cxi` reader must see. |
-| `bad-<name>.cxw` or `bad-<name>.json`, `bad-<name>.type`, and `bad-<name>.error` | A refused input; the type it is read as, in the notation's head form (`sample.Item`, or a request or reply form); and the code a reader must report ([Reader errors](#reader-errors)), on one line. Every code has at least one case. |
+| `bad-<name>.cxw` or `bad-<name>.json`, `bad-<name>.type`, and `bad-<name>.error` | A refused input; the type it is read as, in the notation's head form: `sample.Scalars` for a record, `sample.Catalog.find()` for a request and `sample.Catalog.get ->` for a reply; and the code a reader must report ([Reader errors](#reader-errors)), on one line. Every code has at least one case. |
 | `<name>.frames` and `<name>.status` | A message body: a sequence of length-prefixed messages, read with the default 4 MiB limit and ending where the file ends, as at `END_STREAM`. `.status` is the status a reader must report, as `<code> <NAME>` (`13 INTERNAL`); for 0, then the number of messages (`0 OK 3`). The cases cover good streams, an empty body, a cut-off prefix, a cut-off message, the compressed flag, a flag of 2 and a length over the limit. |
 
 Every text file is UTF-8 with LF line endings and ends with one LF.

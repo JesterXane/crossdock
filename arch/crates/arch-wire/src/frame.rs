@@ -254,7 +254,10 @@ mod tests {
     fn an_oversized_length_fails_before_its_bytes_arrive() {
         let mut d = Deframer::new(4);
         d.push(&[0, 0, 0, 1, 0]);
-        assert_eq!(d.next_message().unwrap_err().status, Status::RESOURCE_EXHAUSTED);
+        assert_eq!(
+            d.next_message().unwrap_err().status,
+            Status::RESOURCE_EXHAUSTED
+        );
     }
 
     #[test]

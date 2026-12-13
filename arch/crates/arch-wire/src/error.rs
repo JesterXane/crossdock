@@ -3,7 +3,7 @@
 use std::fmt;
 
 /// A stable refusal code. The golden `bad-<name>.error` files hold [`Code::as_str`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Code {
     // cxw
     Truncated,
