@@ -30,8 +30,9 @@ pub use parse::{KEYWORDS, MAX_IDENT, is_pascal, is_snake};
 /// The largest `.cxi` file, in bytes.
 pub const MAX_LEN: usize = 1024 * 1024;
 
-/// The newest format version this crate reads (format 2 adds streams; it reads every format-1 file).
-pub const FORMAT: u32 = 2;
+/// The newest format version this crate reads (format 2 adds streams, format 3 adds `@batch`; it reads every older
+/// file).
+pub const FORMAT: u32 = 3;
 
 /// The file extension.
 pub const EXTENSION: &str = "cxi";

@@ -797,15 +797,10 @@ impl Gen<'_> {
         );
         for m in methods {
             o.push('\n');
-            for l in &m.doc {
-                if l.is_empty() {
-                    o.push_str("    ///\n");
-                } else {
-                    let _ = writeln!(o, "    /// {l}");
-                }
-            }
+            method_doc(&mut o, m);
             let mname = rust_ident(&m.name.text);
             let path = format!("/{pkg}.{name}/{}", m.name.text);
+            let batch = m.is_batch();
             let result = self.ty(&[], &m.result);
             let fail = self.fail_type(m);
             let key = if m.is_command() {
@@ -825,7 +820,7 @@ impl Gen<'_> {
                 );
                 let _ = writeln!(
                     o,
-                    "        let start = ::arch_wire::CallStart {{ path: \"{path}\", ctx, idempotency_key: ::core::option::Option::None }};"
+                    "        let start = ::arch_wire::CallStart {{ path: \"{path}\", ctx, idempotency_key: ::core::option::Option::None, batch: {batch} }};"
                 );
                 let _ = writeln!(
                     o,
@@ -865,7 +860,7 @@ impl Gen<'_> {
                 let _ = writeln!(o, "{build}");
                 let _ = writeln!(
                     o,
-                    "        let start = ::arch_wire::CallStart {{ path: \"{path}\", ctx, idempotency_key: {key} }};"
+                    "        let start = ::arch_wire::CallStart {{ path: \"{path}\", ctx, idempotency_key: {key}, batch: {batch} }};"
                 );
                 let item = self.item_codec(&m.result);
                 match &m.error {
@@ -891,7 +886,7 @@ impl Gen<'_> {
                 let _ = writeln!(o, "{build}");
                 let _ = writeln!(
                     o,
-                    "        let start = ::arch_wire::CallStart {{ path: \"{path}\", ctx, idempotency_key: {key} }};"
+                    "        let start = ::arch_wire::CallStart {{ path: \"{path}\", ctx, idempotency_key: {key}, batch: {batch} }};"
                 );
                 let reply = self.reply_codec(m);
                 if m.error.is_some() {
@@ -968,4 +963,22 @@ pub fn wire(model: &Model, file: &File, source: &str) -> String {
         }
     }
     g.o
+}
+
+/// The doc comment of a client, `Local` or caller method: the IDL doc, then for a `@batch` method the line
+/// `arch-chatty` reads (wiki ARCH-Contract-IDL-Format, "Format 3: batch methods").
+fn method_doc(o: &mut String, m: &Method) {
+    for l in &m.doc {
+        if l.is_empty() {
+            o.push_str("    ///\n");
+        } else {
+            let _ = writeln!(o, "    /// {l}");
+        }
+    }
+    if m.is_batch() {
+        if !m.doc.is_empty() {
+            o.push_str("    ///\n");
+        }
+        o.push_str("    /// Batch API (`@batch`): exempt from the chatty-interface check.\n");
+    }
 }

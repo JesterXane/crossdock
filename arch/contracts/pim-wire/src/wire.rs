@@ -1223,28 +1223,30 @@ impl<C: ::arch_wire::Channel> ItemCatalogClient<C> {
 
     pub async fn get_by_id(&self, ctx: &::arch_wire::CallContext, id: ::contract_pim::ItemId) -> ::core::result::Result<::contract_pim::Item, ::arch_wire::CallError<::contract_kernel::Error<::contract_pim::CatalogErrorCode>>> {
         let q = ItemCatalogGetByIdRequest { id };
-        let start = ::arch_wire::CallStart { path: "/pim.ItemCatalog/get_by_id", ctx, idempotency_key: ::core::option::Option::None };
+        let start = ::arch_wire::CallStart { path: "/pim.ItemCatalog/get_by_id", ctx, idempotency_key: ::core::option::Option::None, batch: false };
         aw::checked(aw::unary(&self.channel, start, &ItemCatalogGetByIdRequestCodec, &q, &wc::ResultReply(wc::Req(wc::Rec(crate::ItemCodec)), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::CatalogErrorCodeCodec>::new()))))).await)
     }
 
     pub async fn get_by_sku(&self, ctx: &::arch_wire::CallContext, sku: ::std::string::String) -> ::core::result::Result<::contract_pim::Item, ::arch_wire::CallError<::contract_kernel::Error<::contract_pim::CatalogErrorCode>>> {
         let q = ItemCatalogGetBySkuRequest { sku };
-        let start = ::arch_wire::CallStart { path: "/pim.ItemCatalog/get_by_sku", ctx, idempotency_key: ::core::option::Option::None };
+        let start = ::arch_wire::CallStart { path: "/pim.ItemCatalog/get_by_sku", ctx, idempotency_key: ::core::option::Option::None, batch: false };
         aw::checked(aw::unary(&self.channel, start, &ItemCatalogGetBySkuRequestCodec, &q, &wc::ResultReply(wc::Req(wc::Rec(crate::ItemCodec)), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::CatalogErrorCodeCodec>::new()))))).await)
     }
 
     /// Up to `max_page_size` SKUs in one call. More is `invalid_limit`. A SKU that matches no item is listed in
     /// `missing`, not an error.
+    ///
+    /// Batch API (`@batch`): exempt from the chatty-interface check.
     pub async fn get_many_by_sku(&self, ctx: &::arch_wire::CallContext, skus: ::std::vec::Vec<::std::string::String>) -> ::core::result::Result<::contract_pim::ItemBatch, ::arch_wire::CallError<::contract_kernel::Error<::contract_pim::CatalogErrorCode>>> {
         let q = ItemCatalogGetManyBySkuRequest { skus };
-        let start = ::arch_wire::CallStart { path: "/pim.ItemCatalog/get_many_by_sku", ctx, idempotency_key: ::core::option::Option::None };
+        let start = ::arch_wire::CallStart { path: "/pim.ItemCatalog/get_many_by_sku", ctx, idempotency_key: ::core::option::Option::None, batch: true };
         aw::checked(aw::unary(&self.channel, start, &ItemCatalogGetManyBySkuRequestCodec, &q, &wc::ResultReply(wc::Req(wc::Rec(crate::ItemBatchCodec)), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::CatalogErrorCodeCodec>::new()))))).await)
     }
 
     /// Keyset paging in id order. Pass no cursor for the first page, then the previous page's `next_cursor`.
     pub async fn list_items(&self, ctx: &::arch_wire::CallContext, cursor: ::core::option::Option<::std::string::String>, limit: i32) -> ::core::result::Result<::contract_kernel::Page<::contract_pim::Item>, ::arch_wire::CallError<::contract_kernel::Error<::contract_pim::CatalogErrorCode>>> {
         let q = ItemCatalogListItemsRequest { cursor, limit };
-        let start = ::arch_wire::CallStart { path: "/pim.ItemCatalog/list_items", ctx, idempotency_key: ::core::option::Option::None };
+        let start = ::arch_wire::CallStart { path: "/pim.ItemCatalog/list_items", ctx, idempotency_key: ::core::option::Option::None, batch: false };
         aw::checked(aw::unary(&self.channel, start, &ItemCatalogListItemsRequestCodec, &q, &wc::ResultReply(wc::Req(wc::Rec(::contract_kernel_wire::PageCodec(wc::Plain(wc::Rec(crate::ItemCodec))))), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::CatalogErrorCodeCodec>::new()))))).await)
     }
 
@@ -1252,13 +1254,13 @@ impl<C: ::arch_wire::Channel> ItemCatalogClient<C> {
     /// PALLET) or EA as an alias for BASE.
     pub async fn convert(&self, ctx: &::arch_wire::CallContext, item_id: ::contract_pim::ItemId, quantity: ::crossdb_types::num::Decimal, from: ::std::string::String, to: ::std::string::String) -> ::core::result::Result<::contract_pim::ConversionResult, ::arch_wire::CallError<::contract_kernel::Error<::contract_pim::ConversionErrorCode>>> {
         let q = ItemCatalogConvertRequest { item_id, quantity, from, to };
-        let start = ::arch_wire::CallStart { path: "/pim.ItemCatalog/convert", ctx, idempotency_key: ::core::option::Option::None };
+        let start = ::arch_wire::CallStart { path: "/pim.ItemCatalog/convert", ctx, idempotency_key: ::core::option::Option::None, batch: false };
         aw::checked(aw::unary(&self.channel, start, &ItemCatalogConvertRequestCodec, &q, &wc::ResultReply(wc::Req(wc::Rec(crate::ConversionResultCodec)), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::ConversionErrorCodeCodec>::new()))))).await)
     }
 
     pub async fn convert_by_sku(&self, ctx: &::arch_wire::CallContext, sku: ::std::string::String, quantity: ::crossdb_types::num::Decimal, from: ::std::string::String, to: ::std::string::String) -> ::core::result::Result<::contract_pim::ConversionResult, ::arch_wire::CallError<::contract_kernel::Error<::contract_pim::ConversionErrorCode>>> {
         let q = ItemCatalogConvertBySkuRequest { sku, quantity, from, to };
-        let start = ::arch_wire::CallStart { path: "/pim.ItemCatalog/convert_by_sku", ctx, idempotency_key: ::core::option::Option::None };
+        let start = ::arch_wire::CallStart { path: "/pim.ItemCatalog/convert_by_sku", ctx, idempotency_key: ::core::option::Option::None, batch: false };
         aw::checked(aw::unary(&self.channel, start, &ItemCatalogConvertBySkuRequestCodec, &q, &wc::ResultReply(wc::Req(wc::Rec(crate::ConversionResultCodec)), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::ConversionErrorCodeCodec>::new()))))).await)
     }
 }

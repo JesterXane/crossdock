@@ -1,5 +1,7 @@
 //! Call metadata (wiki ARCH-RPC-Format, "Metadata" and "Commands"): the `traceparent`, `crossdock-identity`,
-//! `priority` and `idempotency-key` header fields, parsed and written here so the client and the server share one
+//! `priority` and `idempotency-key` header fields, and since revision 1.1 (ARCH 8) `baggage`, `crossdock-actor`,
+//! `crossdock-correlation-id`, `crossdock-tenant` and `crossdock-cell`. They are parsed and written here, by
+//! [`Metadata::read`] and [`Metadata::header_fields`], so every client, server and the native channel share one
 //! reading of each.
 
 use crossdb_types::uuid::Uuid;
@@ -9,15 +11,99 @@ use crate::text::{hex, parse_hex, parse_uuid, uuid_text};
 /// The largest `crossdock-identity` value, in bytes.
 pub const MAX_IDENTITY_BYTES: usize = 4096;
 
+/// The largest `baggage` value, in bytes (W3C Baggage, section 3.3.2).
+pub const MAX_BAGGAGE_BYTES: usize = 8192;
+
+/// The most list-members in a `baggage` value (W3C Baggage, section 3.3.2).
+pub const MAX_BAGGAGE_MEMBERS: usize = 64;
+
+/// The largest value of `crossdock-actor`, `crossdock-correlation-id`, `crossdock-tenant` and `crossdock-cell`, in
+/// bytes, not counting the quotes and escapes of its String.
+pub const MAX_CONTEXT_STRING_BYTES: usize = 1024;
+
 /// The metadata a call carries to its handler.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Metadata {
     pub traceparent: Option<TraceParent>,
     /// `crossdock-identity`: opaque bytes until ARCH 19 and ARCH 20 define them.
     pub identity: Option<Vec<u8>>,
+    /// `baggage` (revision 1.1): W3C Baggage, kept as its text and passed on unchanged.
+    pub baggage: Option<String>,
+    /// `crossdock-actor` (revision 1.1): who the change is made for; the change log records it (rule 7).
+    pub actor: Option<String>,
+    /// `crossdock-correlation-id` (revision 1.1): groups the changes of one request in the change log (rule 7).
+    pub correlation_id: Option<String>,
+    /// `crossdock-tenant` (revision 1.1): unused until a later ticket defines tenants.
+    pub tenant: Option<String>,
+    /// `crossdock-cell` (revision 1.1): unused until a later ticket defines cells.
+    pub cell: Option<String>,
     /// `idempotency-key`, for an `@command` method. A client sets it from parameter 1, never from here.
     pub idempotency_key: Option<Uuid>,
     pub priority: Priority,
+}
+
+impl Metadata {
+    /// Reads the metadata header fields of a request, given each field's value by name. A malformed or oversized
+    /// value is dropped, as if absent, so a bad header never fails a call.
+    pub fn read<'h>(get: impl Fn(&str) -> Option<&'h [u8]>) -> Metadata {
+        let text = |name: &str| get(name).and_then(|v| std::str::from_utf8(v).ok());
+        Metadata {
+            traceparent: text("traceparent").and_then(TraceParent::parse),
+            identity: get("crossdock-identity").and_then(parse_identity),
+            baggage: text("baggage").and_then(parse_baggage),
+            actor: text("crossdock-actor").and_then(parse_context_string),
+            correlation_id: text("crossdock-correlation-id").and_then(parse_context_string),
+            tenant: text("crossdock-tenant").and_then(parse_context_string),
+            cell: text("crossdock-cell").and_then(parse_context_string),
+            idempotency_key: text("idempotency-key").and_then(parse_idempotency_key),
+            priority: text("priority").map(Priority::parse).unwrap_or_default(),
+        }
+    }
+
+    /// The metadata header fields a client writes, in the order of the Request table. `idempotency_key` is the
+    /// command's parameter 1 (`None` for any other method); the `idempotency_key` field here is never sent. A value a
+    /// reader would drop is left out, so what is sent reads back unchanged.
+    pub fn header_fields(&self, idempotency_key: Option<&Uuid>) -> Vec<(&'static str, Vec<u8>)> {
+        let mut out: Vec<(&'static str, Vec<u8>)> = Vec::new();
+        if let Some(t) = &self.traceparent {
+            out.push(("traceparent", t.text().into_bytes()));
+        }
+        if let Some(id) = self.identity.as_deref().and_then(parse_identity) {
+            out.push(("crossdock-identity", id));
+        }
+        if let Some(b) = self.baggage.as_deref().and_then(parse_baggage) {
+            out.push(("baggage", b.into_bytes()));
+        }
+        for (name, v) in [
+            ("crossdock-actor", &self.actor),
+            ("crossdock-correlation-id", &self.correlation_id),
+            ("crossdock-tenant", &self.tenant),
+            ("crossdock-cell", &self.cell),
+        ] {
+            if let Some(t) = v.as_deref().and_then(context_string_text) {
+                out.push((name, t.into_bytes()));
+            }
+        }
+        if let Some(key) = idempotency_key {
+            out.push(("idempotency-key", idempotency_key_text(key).into_bytes()));
+        }
+        if let Some(p) = self.priority.text() {
+            out.push(("priority", p.into_bytes()));
+        }
+        out
+    }
+
+    /// What a remote reader would see of this metadata: written as header fields and read back. The in-process
+    /// adapter passes this to the callee, so a value the wire would drop is dropped there too.
+    pub fn as_sent(&self, idempotency_key: Option<&Uuid>) -> Metadata {
+        let fields = self.header_fields(idempotency_key);
+        Metadata::read(|name| {
+            fields
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| v.as_slice())
+        })
+    }
 }
 
 /// A W3C Trace Context `traceparent`, version `00` ([W3C Trace Context](https://www.w3.org/TR/trace-context/)).
@@ -128,6 +214,111 @@ pub fn idempotency_key_text(key: &Uuid) -> String {
 /// Reads `crossdock-identity`; `None` when it is over [`MAX_IDENTITY_BYTES`].
 pub fn parse_identity(value: &[u8]) -> Option<Vec<u8>> {
     (value.len() <= MAX_IDENTITY_BYTES).then(|| value.to_vec())
+}
+
+/// Reads `baggage`: the W3C Baggage header (W3C Candidate Recommendation Snapshot, 30 May 2024). The value must match
+/// the `baggage-string` grammar of section 3.3.1 and hold at most [`MAX_BAGGAGE_MEMBERS`] list-members and
+/// [`MAX_BAGGAGE_BYTES`] bytes (section 3.3.2); otherwise it is `None` and the whole field is dropped. A valid value is
+/// returned unchanged: its members are not interpreted here.
+pub fn parse_baggage(s: &str) -> Option<String> {
+    if s.len() > MAX_BAGGAGE_BYTES {
+        return None;
+    }
+    let b = s.as_bytes();
+    let mut i = 0;
+    let ows = |i: &mut usize| {
+        while matches!(b.get(*i), Some(b' ' | b'\t')) {
+            *i += 1;
+        }
+    };
+    // key = token (RFC 7230 section 3.2.6).
+    let key = |i: &mut usize| {
+        let start = *i;
+        while matches!(b.get(*i), Some(&c) if c.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&c))
+        {
+            *i += 1;
+        }
+        *i > start
+    };
+    // value = *baggage-octet: %x21 / %x23-2B / %x2D-3A / %x3C-5B / %x5D-7E.
+    let value = |i: &mut usize| {
+        while matches!(b.get(*i), Some(&c) if c == 0x21 || (0x23..=0x2b).contains(&c) || (0x2d..=0x3a).contains(&c)
+            || (0x3c..=0x5b).contains(&c) || (0x5d..=0x7e).contains(&c))
+        {
+            *i += 1;
+        }
+    };
+    let mut members = 0;
+    loop {
+        // list-member = key OWS "=" OWS value *( OWS ";" OWS property )
+        if !key(&mut i) {
+            return None;
+        }
+        ows(&mut i);
+        if b.get(i) != Some(&b'=') {
+            return None;
+        }
+        i += 1;
+        ows(&mut i);
+        value(&mut i);
+        members += 1;
+        loop {
+            let at = i;
+            ows(&mut i);
+            if b.get(i) != Some(&b';') {
+                i = at;
+                break;
+            }
+            i += 1;
+            ows(&mut i);
+            // property = key OWS "=" OWS value / key OWS
+            if !key(&mut i) {
+                return None;
+            }
+            let after_key = i;
+            ows(&mut i);
+            if b.get(i) == Some(&b'=') {
+                i += 1;
+                ows(&mut i);
+                value(&mut i);
+            } else {
+                i = after_key;
+            }
+        }
+        ows(&mut i);
+        if i == b.len() {
+            break;
+        }
+        if b[i] != b',' {
+            return None;
+        }
+        i += 1;
+        ows(&mut i);
+    }
+    (members <= MAX_BAGGAGE_MEMBERS).then(|| s.to_owned())
+}
+
+/// Reads `crossdock-actor`, `crossdock-correlation-id`, `crossdock-tenant` or `crossdock-cell`: an RFC 9651 String
+/// ([RFC 9651 §3.3.3](https://www.rfc-editor.org/rfc/rfc9651#section-3.3.3)) whose value is at most
+/// [`MAX_CONTEXT_STRING_BYTES`] bytes and is not empty or only spaces. Anything else is `None`.
+pub fn parse_context_string(s: &str) -> Option<String> {
+    sf::string_field(s).filter(|v| context_string_ok(v))
+}
+
+/// The header value of a context string, `"…"` with `\"` and `\\` escaped; `None` for a value
+/// [`parse_context_string`] would drop (over the size, empty or only spaces, or not printable ASCII).
+pub fn context_string_text(v: &str) -> Option<String> {
+    if !context_string_ok(v) || !v.bytes().all(|c| (0x20..=0x7e).contains(&c)) {
+        return None;
+    }
+    Some(format!(
+        "\"{}\"",
+        v.replace('\\', "\\\\").replace('"', "\\\"")
+    ))
+}
+
+fn context_string_ok(v: &str) -> bool {
+    v.len() <= MAX_CONTEXT_STRING_BYTES && v.bytes().any(|c| c != b' ')
 }
 
 /// The parts of RFC 9651 (Structured Field Values) that the metadata fields use: parsing a Dictionary and a String
@@ -508,5 +699,124 @@ mod tests {
     fn an_identity_is_at_most_4_kib() {
         assert!(parse_identity(&[0; MAX_IDENTITY_BYTES]).is_some());
         assert!(parse_identity(&[0; MAX_IDENTITY_BYTES + 1]).is_none());
+    }
+
+    #[test]
+    fn baggage_follows_the_w3c_grammar_and_limits() {
+        for ok in [
+            "userId=alice",
+            "userId=alice,serverNode=DF%2028,isProduction=false",
+            "k = v ; p1 ; p2 = x , k2=",
+            "key1=value1;property1;property2, key2 = value2, key3=value3; propertyKey=propertyValue",
+        ] {
+            assert_eq!(parse_baggage(ok).as_deref(), Some(ok), "{ok}");
+        }
+        for bad in [
+            "", " k=v", "k", "k=v,", "=v", "k=v w", "k=\"v\"", "k=v\\", "k=v;;p", "k(1)=v",
+        ] {
+            assert_eq!(parse_baggage(bad), None, "{bad:?}");
+        }
+        let members = |n: usize| {
+            (0..n)
+                .map(|i| format!("k{i}=v"))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        assert!(parse_baggage(&members(MAX_BAGGAGE_MEMBERS)).is_some());
+        assert!(parse_baggage(&members(MAX_BAGGAGE_MEMBERS + 1)).is_none());
+        let long = |n: usize| format!("k={}", "v".repeat(n - 2));
+        assert!(parse_baggage(&long(MAX_BAGGAGE_BYTES)).is_some());
+        assert!(parse_baggage(&long(MAX_BAGGAGE_BYTES + 1)).is_none());
+    }
+
+    #[test]
+    fn context_strings_are_rfc_9651_strings_of_at_most_1_kib() {
+        assert_eq!(
+            parse_context_string("\"ops@example\"").as_deref(),
+            Some("ops@example")
+        );
+        assert_eq!(
+            parse_context_string("\"a \\\"b\\\" \\\\ c\"").as_deref(),
+            Some("a \"b\" \\ c")
+        );
+        for bad in [
+            "ops",
+            "\"\"",
+            "\"   \"",
+            "\"a\";p=1",
+            "\"\\x\"",
+            "\"\u{e9}\"",
+        ] {
+            assert_eq!(parse_context_string(bad), None, "{bad:?}");
+        }
+        let at = "a".repeat(MAX_CONTEXT_STRING_BYTES);
+        let over = "a".repeat(MAX_CONTEXT_STRING_BYTES + 1);
+        assert!(parse_context_string(&format!("\"{at}\"")).is_some());
+        assert!(parse_context_string(&format!("\"{over}\"")).is_none());
+        for v in ["a \"b\" \\ c", at.as_str()] {
+            let t = context_string_text(v).unwrap();
+            assert_eq!(parse_context_string(&t).as_deref(), Some(v));
+        }
+        for v in ["", "  ", over.as_str(), "caf\u{e9}", "tab\there"] {
+            assert_eq!(context_string_text(v), None, "{v:?}");
+        }
+    }
+
+    #[test]
+    fn metadata_written_as_headers_reads_back_and_drops_what_a_reader_would() {
+        let key = Uuid([9; 16]);
+        let m = Metadata {
+            traceparent: TraceParent::parse(
+                "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+            ),
+            identity: Some(b"id".to_vec()),
+            baggage: Some("k=v".into()),
+            actor: Some("ops@example".into()),
+            correlation_id: Some("req-1".into()),
+            tenant: Some("t1".into()),
+            cell: Some("c1".into()),
+            idempotency_key: Some(Uuid([1; 16])),
+            priority: Priority {
+                urgency: 1,
+                incremental: false,
+            },
+        };
+        let names: Vec<&str> = m
+            .header_fields(Some(&key))
+            .iter()
+            .map(|(n, _)| *n)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "traceparent",
+                "crossdock-identity",
+                "baggage",
+                "crossdock-actor",
+                "crossdock-correlation-id",
+                "crossdock-tenant",
+                "crossdock-cell",
+                "idempotency-key",
+                "priority"
+            ]
+        );
+        let back = m.as_sent(Some(&key));
+        assert_eq!(
+            back,
+            Metadata {
+                idempotency_key: Some(key),
+                ..m.clone()
+            }
+        );
+        let bad = Metadata {
+            baggage: Some("k".into()),
+            actor: Some("".into()),
+            tenant: Some("caf\u{e9}".into()),
+            ..m
+        };
+        let back = bad.as_sent(None);
+        assert_eq!((back.baggage, back.actor, back.tenant), (None, None, None));
+        assert_eq!(back.idempotency_key, None);
+        assert_eq!(back.cell.as_deref(), Some("c1"));
     }
 }

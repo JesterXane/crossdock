@@ -19,7 +19,9 @@ use arch_rpc::{
     GRPC_CXW, JSON, Options, RpcChannel, RpcProblem, RpcServer, http_status, problem_code,
 };
 use arch_wire::frame::{read_messages, write_message};
-use arch_wire::{CallContext, CallError, Cancel, Failure, ItemSink, ItemStream, Status};
+use arch_wire::{
+    CallContext, CallError, Cancel, Failure, ItemSink, ItemStream, Metadata, Status, TraceParent,
+};
 use arch_wire_compile::{CatalogClient, CatalogServer, CatalogService};
 use contract_kernel::{IdempotencyKey, Money};
 use contract_sample::{CatalogError, Empty, Kind};
@@ -48,6 +50,8 @@ struct Seen {
     keys: RefCell<Vec<(Option<Uuid>, Uuid)>>,
     /// Whether a handler saw a deadline.
     deadline: Cell<bool>,
+    /// The metadata `ping` saw, and whether its context was strict (ARCH 8).
+    pings: RefCell<Vec<(Metadata, bool)>>,
 }
 
 struct OnDrop<'a> {
@@ -175,7 +179,11 @@ impl CatalogServer for Shop {
         Ok(n)
     }
 
-    async fn ping(&self, _ctx: &CallContext) -> Result<Empty, Failure> {
+    async fn ping(&self, ctx: &CallContext) -> Result<Empty, Failure> {
+        self.seen
+            .pings
+            .borrow_mut()
+            .push((ctx.metadata().clone(), ctx.is_strict()));
         Ok(Empty {})
     }
 }
@@ -203,7 +211,11 @@ struct Ends {
 
 impl Ends {
     async fn channel(&self) -> RpcChannel<SimRuntime> {
-        RpcChannel::connect(&self.rt, self.addr, "catalog:80", Options::default())
+        self.channel_with(Options::default()).await
+    }
+
+    async fn channel_with(&self, options: Options) -> RpcChannel<SimRuntime> {
+        RpcChannel::connect(&self.rt, self.addr, "catalog:80", options)
             .await
             .unwrap()
     }
@@ -225,6 +237,21 @@ where
     F: FnOnce(Rc<Ends>) -> Fut + 'static,
     Fut: Future<Output = T> + 'static,
 {
+    with_server_options(
+        Options {
+            max_message_bytes,
+            ..Options::default()
+        },
+        f,
+    )
+}
+
+/// [`with_server`] with the server's options.
+fn with_server_options<T: 'static, F, Fut>(options: Options, f: F) -> T
+where
+    F: FnOnce(Rc<Ends>) -> Fut + 'static,
+    Fut: Future<Output = T> + 'static,
+{
     SimRuntime::run(
         SimConfig {
             seed: 7,
@@ -233,7 +260,7 @@ where
         },
         move |rt| async move {
             let seen = Rc::new(Seen::default());
-            let mut rpc = RpcServer::new(rt.clone(), Options { max_message_bytes }, problems());
+            let mut rpc = RpcServer::new(rt.clone(), options, problems());
             rpc.add(Rc::new(CatalogService(Shop {
                 rt: rt.clone(),
                 seen: Rc::clone(&seen),
@@ -724,4 +751,110 @@ fn requests_that_are_not_calls_are_refused_over_http() {
             .unwrap();
         assert_eq!(r.status, 404);
     });
+}
+
+/// Revision 1.1 (ARCH 8): the context fields cross the wire, and malformed ones are dropped.
+#[test]
+fn the_revision_1_1_context_fields_reach_the_handler() {
+    with_server(1 << 22, |ends| async move {
+        let client = CatalogClient::new(ends.channel().await);
+        let sent = Metadata {
+            traceparent: TraceParent::parse(
+                "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+            ),
+            baggage: Some("tenantTier=gold, region=eu;p".into()),
+            actor: Some("ops@example \"night\"".into()),
+            correlation_id: Some("req-42".into()),
+            tenant: Some("t-1".into()),
+            cell: Some("cell-a".into()),
+            ..Metadata::default()
+        };
+        client
+            .ping(&CallContext::new().with_metadata(sent.clone()))
+            .await
+            .unwrap();
+        // Raw headers a client didn't check: the bad ones are dropped, the call still succeeds.
+        let h2 = ends.h2().await;
+        let req = rpc_request(
+            "/sample.Catalog/ping",
+            GRPC_CXW,
+            &[
+                ("baggage", "k=v,"),
+                ("crossdock-actor", "ops"),
+                ("crossdock-correlation-id", "\"\""),
+                ("crossdock-tenant", "\"t-2\""),
+            ],
+            framed(&[]),
+        );
+        let resp = h2.send(req).await.unwrap();
+        assert_eq!(resp.status, 200);
+        let pings = ends.seen.pings.borrow();
+        assert_eq!(pings[0], (sent, false));
+        let raw = &pings[1].0;
+        assert_eq!(
+            (&raw.baggage, &raw.actor, &raw.correlation_id),
+            (&None, &None, &None)
+        );
+        assert_eq!(raw.tenant.as_deref(), Some("t-2"));
+    });
+}
+
+/// The minimum budget (ARCH 8, decisions 6 and 20): a call with less time left than the channel's budget fails with
+/// DEADLINE_EXCEEDED, and the server never sees it.
+#[test]
+fn a_call_with_less_than_the_minimum_budget_is_not_sent() {
+    with_server(1 << 22, |ends| async move {
+        let client = CatalogClient::new(
+            ends.channel_with(Options {
+                min_budget: Duration::from_millis(10),
+                ..Options::default()
+            })
+            .await,
+        );
+        let short = CallContext::new().with_deadline(ends.rt.now() + Duration::from_millis(5));
+        let e = client.ping(&short).await.unwrap_err();
+        assert_eq!(e.status, Status::DEADLINE_EXCEEDED);
+        assert!(
+            e.message.contains("minimum budget of 10 ms"),
+            "{}",
+            e.message
+        );
+        assert!(ends.seen.pings.borrow().is_empty());
+        let enough = CallContext::new().with_deadline(ends.rt.now() + Duration::from_millis(50));
+        client.ping(&enough).await.unwrap();
+        client.ping(&CallContext::new()).await.unwrap();
+        assert_eq!(ends.seen.pings.borrow().len(), 2);
+    });
+}
+
+/// Strict mode (ARCH 8, decisions 9, 21, 24 and 25): a strict server gives each handler its own count, and a strict
+/// context refuses a second call to a method that is not `@batch` before it is sent.
+#[test]
+fn strict_mode_refuses_a_chatty_call_before_it_is_sent() {
+    with_server_options(
+        Options {
+            strict: true,
+            ..Options::default()
+        },
+        |ends| async move {
+            let client = CatalogClient::new(ends.channel().await);
+            let ctx = CallContext::new().with_strict_scope();
+            client.ping(&ctx).await.unwrap();
+            let e = client.ping(&ctx).await.unwrap_err();
+            assert_eq!(e.status, Status::FAILED_PRECONDITION);
+            assert_eq!(
+                e.message,
+                "chatty call: /sample.Catalog/ping called twice in one call context"
+            );
+            assert_eq!(ends.seen.pings.borrow().len(), 1);
+            // The handler's context was strict, with its own count.
+            assert!(ends.seen.pings.borrow()[0].1);
+            // Another method, and a fresh context, are not chatty.
+            assert_eq!(client.count(&ctx, vec![]).await.unwrap(), 0);
+            client
+                .ping(&CallContext::new().with_strict_scope())
+                .await
+                .unwrap();
+        },
+    );
 }

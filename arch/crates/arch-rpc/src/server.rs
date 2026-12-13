@@ -19,7 +19,7 @@ use arch_http::local::{Either, race};
 use arch_http::{Body, BodyError, BodySource, Headers, LocalBoxFuture, Request, Response, Version};
 use arch_wire::call::{Call, CallContext, Cancel, JsonOutcome, MethodInfo, MethodKind, Service};
 use arch_wire::frame::{Deframer, parse_timeout, write_message};
-use arch_wire::meta::{Metadata, Priority, TraceParent, parse_idempotency_key, parse_identity};
+use arch_wire::meta::Metadata;
 use arch_wire::{Failure, Status};
 use crossdb_rt::Runtime;
 
@@ -157,8 +157,18 @@ impl<R: Runtime> RpcServer<R> {
 
 /// The call's context from its header fields and the time it started: the deadline from `grpc-timeout` (on the
 /// runtime's monotonic clock), and the metadata. `Err` for a `grpc-timeout` that is not valid.
-fn context(now: Duration, headers: &Headers, cancel: Cancel) -> Result<CallContext, Failure> {
+/// The handler's context: its deadline, cancellation and metadata, and in strict mode a fresh chatty-call count
+/// (ARCH 8, decision 25).
+fn context(
+    now: Duration,
+    headers: &Headers,
+    cancel: Cancel,
+    strict: bool,
+) -> Result<CallContext, Failure> {
     let mut ctx = CallContext::new().with_cancel(cancel);
+    if strict {
+        ctx = ctx.with_strict_scope();
+    }
     if let Some(v) = headers.get("grpc-timeout") {
         let t = std::str::from_utf8(v)
             .ok()
@@ -171,17 +181,7 @@ fn context(now: Duration, headers: &Headers, cancel: Cancel) -> Result<CallConte
             })?;
         ctx = ctx.with_deadline(now.saturating_add(t));
     }
-    let metadata = Metadata {
-        traceparent: headers.get_str("traceparent").and_then(TraceParent::parse),
-        identity: headers.get("crossdock-identity").and_then(parse_identity),
-        idempotency_key: headers
-            .get_str("idempotency-key")
-            .and_then(parse_idempotency_key),
-        priority: headers
-            .get_str("priority")
-            .map(Priority::parse)
-            .unwrap_or_default(),
-    };
+    let metadata = Metadata::read(|name| headers.get(name));
     Ok(ctx.with_metadata(metadata))
 }
 
@@ -472,7 +472,7 @@ async fn binary<R: Runtime>(
     req: Request,
 ) -> Response {
     let cancel = Cancel::new();
-    let ctx = match context(rt.now(), &req.headers, cancel) {
+    let ctx = match context(rt.now(), &req.headers, cancel, options.strict) {
         Ok(c) => c,
         Err(f) => return trailers_only(&f),
     };
@@ -533,7 +533,7 @@ async fn json<R: Runtime>(
         });
     }
     let started = rt.now();
-    let ctx = match context(started, &req.headers, Cancel::new()) {
+    let ctx = match context(started, &req.headers, Cancel::new(), options.strict) {
         Ok(c) => c,
         Err(f) => return problems(RpcProblem::Failed(f)),
     };
