@@ -323,6 +323,16 @@ impl Builder<'_> {
                 {
                     access = a;
                 }
+                // Decision 25: the conjuncts this read can apply as it reads, beyond those its seek applies.
+                let visible = outputs(ir, n).union(&ctx.known);
+                for &c in &ctx.conjs {
+                    if !access.predicate.contains(&c)
+                        && !access.filter.contains(&c)
+                        && ir.expr_cols(c).is_subset(&visible)
+                    {
+                        access.filter.push(c);
+                    }
+                }
                 let order = self.scan_order(n, &access)?;
                 self.push_ordered(PlanOp::Scan { ir: n, access }, Vec::new(), order)
             }

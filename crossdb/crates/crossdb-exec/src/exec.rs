@@ -346,7 +346,15 @@ impl<'a> Exec<'a> {
             sorted,
             card: self.card(n),
         };
-        Ok(self.with_outer(flow, cx))
+        let mut flow = self.with_outer(flow, cx);
+        // DB 42 decision 25: the conjuncts the planner found this read can apply, applied as it reads. One whose
+        // known values aren't here is left to the Filter above, which applies every conjunct anyway.
+        for &c in &access.filter {
+            if let Ok(p) = self.compile(c, &flow.layout) {
+                flow.steps.push(Step::Filter(p));
+            }
+        }
+        Ok(flow)
     }
 
     /// The index read of an access path, from its conjuncts' known sides; `None` (a full scan, which the filters

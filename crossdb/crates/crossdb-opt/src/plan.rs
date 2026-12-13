@@ -78,6 +78,10 @@ pub struct Access {
     pub index_columns: Vec<usize>,
     /// The conjuncts the seek or range applies (decision 29).
     pub predicate: Vec<ExprId>,
+    /// The other conjuncts that reach the read and read only its columns and values known before it: the executor
+    /// applies them to each row as it reads it (DB 42 decision 25). The `Filter` above still applies them, so this
+    /// changes how many rows reach the operators between, never the result. Not in the plan rows.
+    pub filter: Vec<ExprId>,
     pub check: ScanCheck,
     /// For [`ScanCheck::Exempt`]: the exempt path's name and its reason.
     pub exemption: Option<(String, String)>,

@@ -224,6 +224,7 @@ pub(crate) fn choose(table: &Table, indexes: &[Arc<Index>], u: &Usable) -> Chose
         seek_names: Vec::new(),
         index_columns: Vec::new(),
         predicate: Vec::new(),
+        filter: Vec::new(),
         check: ScanCheck::Refused,
         exemption: None,
         equality_names: equality.iter().map(|c| name(*c)).collect(),
