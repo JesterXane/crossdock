@@ -1,6 +1,6 @@
 # ARCH RPC FFI Format
 
-_Last updated: 2026-12-14, during JAM-675 (ARCH 8). Approved by the user in ARCH 8 (decisions 1, 8, 27 to 30 and 32) and built there, in Rust (`arch/crates/arch-rpc-ffi`) and C# (`src/Crossdock.Rpc.Native`)._
+_Last updated: 2026-12-14, during JAM-675 (ARCH 8). Approved by the user in ARCH 8 (decisions 1, 8, 27 to 30, 32 and 33) and built there, in Rust (`arch/crates/arch-rpc-ffi`) and C# (`src/Crossdock.Rpc.Native`)._
 
 This page specifies `rpc-ffi`, version 1: the C ABI through which a .NET process calls a Rust service loaded into it as a native library. It is ARCH 8's **native** binding ([ARCH Contract IDL Format](ARCH-Contract-IDL-Format#location-transparency-arch-8)). The other two bindings are in-process (`Local`) and remote over HTTP/2 ([ARCH RPC Format](ARCH-RPC-Format)).
 
@@ -50,10 +50,10 @@ These are the conventions of DB 27's C ABI ([CrossDB C ABI](CrossDB-C-ABI#conven
 `arch-rpc-ffi` is a Rust library crate that holds the whole ABI, generic over `arch_wire::Service` (decision 27). A service becomes a native library through a small `cdylib` crate whose source is one macro call:
 
 ```rust
-arch_rpc_ffi::export!(contract_pim_wire::ItemCatalogService::new(demo::Catalog::new()));
+arch_rpc_ffi::export!(contract_pim_wire::ItemCatalogService(arch_rpc_demo::pim::Catalog));
 ```
 
-The macro defines every export of this page for that one service's dispatch. The library's file name is the crate's (`libarch_rpc_demo_native.so` on Linux, `arch_rpc_demo_native.dll` on Windows). The C# binding names the file ([Bindings](ARCH-Contract-IDL-Format#location-transparency-arch-8)) and loads it with .NET's `NativeLibrary`.
+The macro defines every export of this page for that one service's dispatch. Such a crate has no `unsafe` of its own and declares `#![forbid(unsafe_code)]`: the exports' `unsafe` code is in `arch-rpc-ffi`. The library's file name is the crate's (`libarch_rpc_demo_native.so` on Linux, `arch_rpc_demo_native.dll` on Windows). Two such crates exist: `arch/demos/arch-rpc-demo-native` (PIM's `ItemCatalog`, above) and `arch/demos/arch-rpc-demo-sample-native` (the golden sample `Catalog` 1.0 server), which the C# tests in `tests/Crossdock.Rpc.Tests` load side by side. The C# binding names the file ([Bindings](ARCH-Contract-IDL-Format#location-transparency-arch-8)) and loads it with .NET's `NativeLibrary`.
 
 ## Handles and threads
 
@@ -230,7 +230,7 @@ archrpc_status archrpc_wait_handle(archrpc_host *host, uint64_t *out_handle);
 
 - `arch/crates/arch-rpc-ffi/include/archrpc.h`, the C header;
 - `arch/crates/arch-rpc-ffi/src/abi.rs`, the Rust structs and constants, and the compile-time checks of each export's signature;
-- `src/Crossdock.Rpc.Native/ArchRpcNative.g.cs`, the C# `LibraryImport` declarations and structs, `internal`, with the C names kept. `NativeRpcChannel` wraps them.
+- `src/Crossdock.Rpc.Native/ArchRpcNative.g.cs`, the C# structs and constants (`ArchRpcNative`), and the function-pointer table `ArchRpcLibrary` (decision 33), all `internal`, with the C names kept. `ArchRpcLibrary` has one `delegate* unmanaged<…>` field per export; its constructor takes a handle from `NativeLibrary.Load` and fills every field with `NativeLibrary.GetExport`, which throws `EntryPointNotFoundException` for a missing export, so a library that lacks one fails when it is loaded. Each loaded library gets its own table, so several service libraries can be loaded in one process. `NativeRpcChannel` wraps the table. (DB 27's `crossdb` profile keeps its `LibraryImport` declarations: the app loads one CrossDB library.)
 
 `crossdb-abigen check` with the same paths fails if any generated file is stale. CI runs it.
 

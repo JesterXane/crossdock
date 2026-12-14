@@ -162,8 +162,9 @@ jobs:
 
       # ARCH 7 (JAM-674, decisions 16, 53 and 56): the RPC demo's six scenes, the last of which runs the C# demo
       # against the Rust one both ways, then the C# tests that need the Rust demo binary (trait Toolchain=Rust; the .NET
-      # job in ci.yml leaves them out). `cargo build` above built target/debug/arch-rpc-demo; a missing binary fails
-      # the tests instead of skipping them.
+      # job in ci.yml leaves them out). `cargo build` above built target/debug/arch-rpc-demo and, for ARCH 8's native
+      # transport (JAM-675), the rpc-ffi/1 libraries of arch-rpc-demo-native and arch-rpc-demo-sample-native; a missing
+      # binary or library fails the tests instead of skipping them.
       - name: ARCH 7 RPC demo and cross-language tests (Linux)
         if: runner.os == 'Linux'
         env:

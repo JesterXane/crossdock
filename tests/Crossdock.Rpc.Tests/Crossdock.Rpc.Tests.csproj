@@ -19,6 +19,8 @@
        referenced. Its hand-written Result and contract attributes are compiled here with the golden contract C#. -->
   <ItemGroup>
     <ProjectReference Include="..\..\src\Crossdock.Rpc\Crossdock.Rpc.csproj" />
+    <!-- ARCH 8: the native transport, tested against the Rust libraries arch-rpc-demo-sample-native and arch-rpc-demo-native. -->
+    <ProjectReference Include="..\..\src\Crossdock.Rpc.Native\Crossdock.Rpc.Native.csproj" />
   </ItemGroup>
 
   <!-- The C# arch-idlgen generates from the rpc/v1 golden contracts (decision 53; snapshots under

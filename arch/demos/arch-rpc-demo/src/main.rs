@@ -22,8 +22,8 @@
 //! one it expects, so a recording's exit code proves it. `call` runs the same checks the cross-language tests use.
 #![forbid(unsafe_code)]
 
-mod pim;
-mod sample;
+use arch_rpc_demo::pim;
+use arch_rpc_demo::sample;
 
 use std::io::{BufRead, BufReader};
 use std::net::SocketAddr;

@@ -127,7 +127,7 @@ macro_rules! export {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __forward {
-    ($name:ident($($arg:ident: $ty:ty),*)) => {
+    ($name:ident($($arg:ident: $ty:ty),* $(,)?)) => {
         /// See the export of the same name in `arch_rpc_ffi::exports`.
         ///
         /// # Safety

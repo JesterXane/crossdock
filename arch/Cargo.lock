@@ -197,6 +197,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "arch-rpc-demo-native"
+version = "0.1.0"
+dependencies = [
+ "arch-rpc-demo",
+ "arch-rpc-ffi",
+ "contract-pim-wire",
+]
+
+[[package]]
+name = "arch-rpc-demo-sample-native"
+version = "0.1.0"
+dependencies = [
+ "arch-rpc-demo",
+ "arch-rpc-ffi",
+ "arch-wire-compile",
+]
+
+[[package]]
 name = "arch-rpc-ffi"
 version = "0.1.0"
 dependencies = [

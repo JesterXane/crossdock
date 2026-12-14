@@ -95,12 +95,9 @@ internal unsafe struct archrpc_completion
     public ulong detail_len;
 }
 
-/// <summary>The C ABI's constants and exports.</summary>
-internal static unsafe partial class ArchRpcNative
+/// <summary>The C ABI's constants; the exports are in <see cref="ArchRpcLibrary"/>.</summary>
+internal static unsafe class ArchRpcNative
 {
-    /// <summary>The default library name. Each service's library has its own file name, which <c>NativeRpcChannel</c> resolves to this name.</summary>
-    public const string Library = "archrpc";
-
     public const ushort ARCHRPC_ABI_MAJOR = 1;
     public const ushort ARCHRPC_ABI_MINOR = 0;
     public const int ARCHRPC_OK = 0;
@@ -123,58 +120,6 @@ internal static unsafe partial class ArchRpcNative
     public const ulong ARCHRPC_MAX_MESSAGE_BYTES = 4194304ul;
     public const ulong ARCHRPC_QUEUE_BYTES = 67108864ul;
     public const uint ARCHRPC_WAIT_FOREVER = 4294967295u;
-
-    /// <summary>Since 1.0.</summary>
-    [LibraryImport(Library, EntryPoint = "archrpc_abi_version")]
-    public static partial uint archrpc_abi_version();
-
-    /// <summary>Since 1.0.</summary>
-    [LibraryImport(Library, EntryPoint = "archrpc_open")]
-    public static partial int archrpc_open(archrpc_open_options* options, archrpc_host** out_host);
-
-    /// <summary>Since 1.0.</summary>
-    [LibraryImport(Library, EntryPoint = "archrpc_close")]
-    public static partial int archrpc_close(archrpc_host* host);
-
-    /// <summary>Since 1.0.</summary>
-    [LibraryImport(Library, EntryPoint = "archrpc_host_error")]
-    public static partial int archrpc_host_error(archrpc_host* host, archrpc_error_info* out_info);
-
-    /// <summary>Since 1.0.</summary>
-    [LibraryImport(Library, EntryPoint = "archrpc_methods")]
-    public static partial int archrpc_methods(archrpc_host* host, archrpc_method_info* methods, uint capacity, uint* out_count);
-
-    /// <summary>Since 1.0.</summary>
-    [LibraryImport(Library, EntryPoint = "archrpc_call_start")]
-    public static partial int archrpc_call_start(archrpc_host* host, byte* path, ulong path_len, archrpc_call_options* options, archrpc_call** out_call);
-
-    /// <summary>Since 1.0.</summary>
-    [LibraryImport(Library, EntryPoint = "archrpc_call_send")]
-    public static partial int archrpc_call_send(archrpc_call* call, byte* message, ulong message_len);
-
-    /// <summary>Since 1.0.</summary>
-    [LibraryImport(Library, EntryPoint = "archrpc_call_close")]
-    public static partial int archrpc_call_close(archrpc_call* call);
-
-    /// <summary>Since 1.0.</summary>
-    [LibraryImport(Library, EntryPoint = "archrpc_call_cancel")]
-    public static partial int archrpc_call_cancel(archrpc_call* call);
-
-    /// <summary>Since 1.0.</summary>
-    [LibraryImport(Library, EntryPoint = "archrpc_call_release")]
-    public static partial int archrpc_call_release(archrpc_call* call);
-
-    /// <summary>Since 1.0.</summary>
-    [LibraryImport(Library, EntryPoint = "archrpc_poll")]
-    public static partial int archrpc_poll(archrpc_host* host, archrpc_completion* completions, uint capacity, uint* out_count);
-
-    /// <summary>Since 1.0.</summary>
-    [LibraryImport(Library, EntryPoint = "archrpc_wait")]
-    public static partial int archrpc_wait(archrpc_host* host, uint timeout_ms);
-
-    /// <summary>Since 1.0.</summary>
-    [LibraryImport(Library, EntryPoint = "archrpc_wait_handle")]
-    public static partial int archrpc_wait_handle(archrpc_host* host, ulong* out_handle);
 
     /// <summary>Each struct's size and each field's offset in this runtime, with the declared values.</summary>
     public static (string Name, int Actual, int Declared)[] Layout()
@@ -242,5 +187,66 @@ internal static unsafe partial class ArchRpcNative
             rows.Add(("archrpc_completion.detail", (int)((byte*)&v_archrpc_completion.detail - b), 48));
         }
         return rows.ToArray();
+    }
+}
+
+/// <summary>One loaded library's exports, as unmanaged function pointers in the platform's C calling convention.</summary>
+internal sealed unsafe class ArchRpcLibrary
+{
+    /// <summary>Since 1.0.</summary>
+    public readonly delegate* unmanaged<uint> archrpc_abi_version;
+
+    /// <summary>Since 1.0.</summary>
+    public readonly delegate* unmanaged<archrpc_open_options*, archrpc_host**, int> archrpc_open;
+
+    /// <summary>Since 1.0.</summary>
+    public readonly delegate* unmanaged<archrpc_host*, int> archrpc_close;
+
+    /// <summary>Since 1.0.</summary>
+    public readonly delegate* unmanaged<archrpc_host*, archrpc_error_info*, int> archrpc_host_error;
+
+    /// <summary>Since 1.0.</summary>
+    public readonly delegate* unmanaged<archrpc_host*, archrpc_method_info*, uint, uint*, int> archrpc_methods;
+
+    /// <summary>Since 1.0.</summary>
+    public readonly delegate* unmanaged<archrpc_host*, byte*, ulong, archrpc_call_options*, archrpc_call**, int> archrpc_call_start;
+
+    /// <summary>Since 1.0.</summary>
+    public readonly delegate* unmanaged<archrpc_call*, byte*, ulong, int> archrpc_call_send;
+
+    /// <summary>Since 1.0.</summary>
+    public readonly delegate* unmanaged<archrpc_call*, int> archrpc_call_close;
+
+    /// <summary>Since 1.0.</summary>
+    public readonly delegate* unmanaged<archrpc_call*, int> archrpc_call_cancel;
+
+    /// <summary>Since 1.0.</summary>
+    public readonly delegate* unmanaged<archrpc_call*, int> archrpc_call_release;
+
+    /// <summary>Since 1.0.</summary>
+    public readonly delegate* unmanaged<archrpc_host*, archrpc_completion*, uint, uint*, int> archrpc_poll;
+
+    /// <summary>Since 1.0.</summary>
+    public readonly delegate* unmanaged<archrpc_host*, uint, int> archrpc_wait;
+
+    /// <summary>Since 1.0.</summary>
+    public readonly delegate* unmanaged<archrpc_host*, ulong*, int> archrpc_wait_handle;
+
+    /// <summary>Reads every export from <paramref name="handle"/>; throws <see cref="System.EntryPointNotFoundException"/> for a missing one.</summary>
+    public ArchRpcLibrary(nint handle)
+    {
+        archrpc_abi_version = (delegate* unmanaged<uint>)NativeLibrary.GetExport(handle, "archrpc_abi_version");
+        archrpc_open = (delegate* unmanaged<archrpc_open_options*, archrpc_host**, int>)NativeLibrary.GetExport(handle, "archrpc_open");
+        archrpc_close = (delegate* unmanaged<archrpc_host*, int>)NativeLibrary.GetExport(handle, "archrpc_close");
+        archrpc_host_error = (delegate* unmanaged<archrpc_host*, archrpc_error_info*, int>)NativeLibrary.GetExport(handle, "archrpc_host_error");
+        archrpc_methods = (delegate* unmanaged<archrpc_host*, archrpc_method_info*, uint, uint*, int>)NativeLibrary.GetExport(handle, "archrpc_methods");
+        archrpc_call_start = (delegate* unmanaged<archrpc_host*, byte*, ulong, archrpc_call_options*, archrpc_call**, int>)NativeLibrary.GetExport(handle, "archrpc_call_start");
+        archrpc_call_send = (delegate* unmanaged<archrpc_call*, byte*, ulong, int>)NativeLibrary.GetExport(handle, "archrpc_call_send");
+        archrpc_call_close = (delegate* unmanaged<archrpc_call*, int>)NativeLibrary.GetExport(handle, "archrpc_call_close");
+        archrpc_call_cancel = (delegate* unmanaged<archrpc_call*, int>)NativeLibrary.GetExport(handle, "archrpc_call_cancel");
+        archrpc_call_release = (delegate* unmanaged<archrpc_call*, int>)NativeLibrary.GetExport(handle, "archrpc_call_release");
+        archrpc_poll = (delegate* unmanaged<archrpc_host*, archrpc_completion*, uint, uint*, int>)NativeLibrary.GetExport(handle, "archrpc_poll");
+        archrpc_wait = (delegate* unmanaged<archrpc_host*, uint, int>)NativeLibrary.GetExport(handle, "archrpc_wait");
+        archrpc_wait_handle = (delegate* unmanaged<archrpc_host*, ulong*, int>)NativeLibrary.GetExport(handle, "archrpc_wait_handle");
     }
 }

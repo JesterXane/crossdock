@@ -1,0 +1,21 @@
+[package]
+name = "arch-rpc-demo-sample-native"
+description = "A demo native library (ARCH 8, JAM-675): the golden sample Catalog 1.0 server of arch-rpc-demo, exported through rpc-ffi/1 for the C# NativeRpcChannel tests in tests/Crossdock.Rpc.Tests."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "demo"
+
+[lib]
+crate-type = ["cdylib"]
+doctest = false
+test = false
+
+[dependencies]
+arch-rpc-ffi = { path = "../../crates/arch-rpc-ffi" }
+arch-rpc-demo = { path = "../../demos/arch-rpc-demo" }
+sample-v1-wire = { package = "arch-wire-compile", path = "../../testing/arch-wire-compile" }

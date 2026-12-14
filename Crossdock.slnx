@@ -15,6 +15,7 @@
     <Project Path="src/Crossdock.Pim.Contracts/Crossdock.Pim.Contracts.csproj" />
     <Project Path="src/Crossdock.Pim.Contracts.Wire/Crossdock.Pim.Contracts.Wire.csproj" />
     <Project Path="src/Crossdock.Rpc/Crossdock.Rpc.csproj" />
+    <Project Path="src/Crossdock.Rpc.Native/Crossdock.Rpc.Native.csproj" />
     <Project Path="src/Crossdock.Wire/Crossdock.Wire.csproj" />
     <Project Path="src/Crossdock.CrossDb.Native/Crossdock.CrossDb.Native.csproj" />
     <Project Path="src/Crossdock.Eventing/Crossdock.Eventing.csproj" />

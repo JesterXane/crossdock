@@ -39,6 +39,10 @@ pub struct Profile {
     pub cs_library: &'static str,
     /// The summary of the C# `Library` constant.
     pub cs_library_doc: &'static str,
+    /// How C# reaches the exports. `None`: `[LibraryImport]` declarations in `cs_class`, bound to `cs_library`.
+    /// `Some(name)`: a sealed class `name` of function pointers filled from one loaded library, so a process can load
+    /// any number of libraries of the same ABI side by side (ARCH 8 decision 33).
+    pub cs_table: Option<&'static str>,
 }
 
 impl Profile {
@@ -67,6 +71,7 @@ pub const CROSSDB: Profile = Profile {
     cs_class: "CrossDbNative",
     cs_library: "crossdb",
     cs_library_doc: "The library name: <c>crossdb.dll</c> on Windows, <c>libcrossdb.so</c> on Linux.",
+    cs_table: None,
 };
 
 /// ARCH's RPC FFI, `rpc-ffi/1` (ARCH 8, JAM-675).
@@ -82,7 +87,8 @@ pub const ARCHRPC: Profile = Profile {
     cs_namespace: "Crossdock.Rpc.Native",
     cs_class: "ArchRpcNative",
     cs_library: "archrpc",
-    cs_library_doc: "The default library name. Each service's library has its own file name, which <c>NativeRpcChannel</c> resolves to this name.",
+    cs_library_doc: "Unused: each service's library has its own file, loaded into its own <c>ArchRpcLibrary</c>.",
+    cs_table: Some("ArchRpcLibrary"),
 };
 
 /// Every profile.
@@ -1173,11 +1179,22 @@ pub fn csharp_as(abi: &Abi, profile: &Profile) -> String {
         }
         o.push_str("}\n");
     }
-    let _ = write!(
-        o,
-        "\n/// <summary>The C ABI's constants and exports.</summary>\ninternal static unsafe partial class {}\n{{\n    /// <summary>{}</summary>\n    public const string Library = \"{}\";\n\n",
-        profile.cs_class, profile.cs_library_doc, profile.cs_library
-    );
+    match profile.cs_table {
+        None => {
+            let _ = write!(
+                o,
+                "\n/// <summary>The C ABI's constants and exports.</summary>\ninternal static unsafe partial class {}\n{{\n    /// <summary>{}</summary>\n    public const string Library = \"{}\";\n\n",
+                profile.cs_class, profile.cs_library_doc, profile.cs_library
+            );
+        }
+        Some(table) => {
+            let _ = write!(
+                o,
+                "\n/// <summary>The C ABI's constants; the exports are in <see cref=\"{table}\"/>.</summary>\ninternal static unsafe class {}\n{{\n",
+                profile.cs_class
+            );
+        }
+    }
     for c in &abi.consts {
         let _ = writeln!(
             o,
@@ -1187,25 +1204,27 @@ pub fn csharp_as(abi: &Abi, profile: &Profile) -> String {
             cs_const(c)
         );
     }
-    for ex in &abi.exports {
-        let mut params = Vec::new();
-        for p in &ex.params {
-            match &p.ty {
-                Type::Utf8 | Type::Bytes => {
-                    params.push(format!("byte* {}", p.name));
-                    params.push(format!("ulong {}_len", p.name));
+    if profile.cs_table.is_none() {
+        for ex in &abi.exports {
+            let mut params = Vec::new();
+            for p in &ex.params {
+                match &p.ty {
+                    Type::Utf8 | Type::Bytes => {
+                        params.push(format!("byte* {}", p.name));
+                        params.push(format!("ulong {}_len", p.name));
+                    }
+                    t => params.push(format!("{} {}", cs_type(t), p.name)),
                 }
-                t => params.push(format!("{} {}", cs_type(t), p.name)),
             }
+            let _ = writeln!(
+                o,
+                "\n    /// <summary>Since {}.</summary>\n    [LibraryImport(Library, EntryPoint = \"{1}\")]\n    public static partial {2} {1}({3});",
+                ex.since,
+                ex.name,
+                cs_type(&ex.returns),
+                params.join(", ")
+            );
         }
-        let _ = writeln!(
-            o,
-            "\n    /// <summary>Since {}.</summary>\n    [LibraryImport(Library, EntryPoint = \"{1}\")]\n    public static partial {2} {1}({3});",
-            ex.since,
-            ex.name,
-            cs_type(&ex.returns),
-            params.join(", ")
-        );
     }
     o.push_str("\n    /// <summary>Each struct's size and each field's offset in this runtime, with the declared values.</summary>\n    public static (string Name, int Actual, int Declared)[] Layout()\n    {\n        var rows = new System.Collections.Generic.List<(string, int, int)>();\n");
     for st in &abi.structs {
@@ -1234,7 +1253,57 @@ pub fn csharp_as(abi: &Abi, profile: &Profile) -> String {
         o.push_str("        }\n");
     }
     o.push_str("        return rows.ToArray();\n    }\n}\n");
+    if let Some(table) = profile.cs_table {
+        cs_table(&mut o, abi, table);
+    }
     o
+}
+
+/// The function-pointer table of `profile.cs_table` (ARCH 8 decision 33): one `delegate* unmanaged` field per
+/// export, with the C name, filled by the constructor from a library handle `NativeLibrary.Load` returned.
+/// `GetExport` throws `EntryPointNotFoundException` for a missing export, so a library that lacks one fails when it
+/// is loaded, not on its first call.
+fn cs_table(o: &mut String, abi: &Abi, table: &str) {
+    let _ = write!(
+        o,
+        "\n/// <summary>One loaded library's exports, as unmanaged function pointers in the platform's C calling convention.</summary>\ninternal sealed unsafe class {table}\n{{\n"
+    );
+    let sig = |ex: &Export| {
+        let mut types = Vec::new();
+        for p in &ex.params {
+            match &p.ty {
+                Type::Utf8 | Type::Bytes => {
+                    types.push("byte*".to_string());
+                    types.push("ulong".to_string());
+                }
+                t => types.push(cs_type(t)),
+            }
+        }
+        types.push(cs_type(&ex.returns));
+        format!("delegate* unmanaged<{}>", types.join(", "))
+    };
+    for ex in &abi.exports {
+        let _ = writeln!(
+            o,
+            "    /// <summary>Since {}.</summary>\n    public readonly {} {};\n",
+            ex.since,
+            sig(ex),
+            ex.name
+        );
+    }
+    let _ = writeln!(
+        o,
+        "    /// <summary>Reads every export from <paramref name=\"handle\"/>; throws <see cref=\"System.EntryPointNotFoundException\"/> for a missing one.</summary>\n    public {table}(nint handle)\n    {{"
+    );
+    for ex in &abi.exports {
+        let _ = writeln!(
+            o,
+            "        {0} = ({1})NativeLibrary.GetExport(handle, \"{0}\");",
+            ex.name,
+            sig(ex)
+        );
+    }
+    o.push_str("    }\n}\n");
 }
 
 /// The golden check of `c-abi` (wiki CrossDB-C-ABI, "Golden files and the format gate"): every constant, handle,
@@ -1423,6 +1492,37 @@ mod tests {
         let cs = csharp(&abi);
         assert!(cs.contains("public static partial int crossdb_open(byte* path, ulong path_len, crossdb_db** out_db);"), "{cs}");
         assert!(cs.contains("    public fixed byte trace_id[16];"));
+        assert!(!cs.contains("delegate* unmanaged"), "crossdb has no table");
+    }
+
+    /// ARCH 8 decision 33: the archrpc profile emits a function-pointer table and no `LibraryImport`.
+    #[test]
+    fn archrpc_emits_a_function_pointer_table() {
+        let text = include_str!("../../../../arch/crates/arch-rpc-ffi/abi/archrpc.abi");
+        let abi = parse_as(text, &ARCHRPC).unwrap_or_else(|p| panic!("{p:?}"));
+        let cs = csharp_as(&abi, &ARCHRPC);
+        assert!(!cs.contains("LibraryImport"), "{cs}");
+        assert!(
+            cs.contains("internal static unsafe class ArchRpcNative\n"),
+            "{cs}"
+        );
+        assert!(
+            cs.contains("internal sealed unsafe class ArchRpcLibrary\n"),
+            "{cs}"
+        );
+        assert!(cs.contains("    public readonly delegate* unmanaged<archrpc_open_options*, archrpc_host**, int> archrpc_open;"), "{cs}");
+        assert!(
+            cs.contains("    public ArchRpcLibrary(nint handle)\n"),
+            "{cs}"
+        );
+        assert!(cs.contains("        archrpc_open = (delegate* unmanaged<archrpc_open_options*, archrpc_host**, int>)NativeLibrary.GetExport(handle, \"archrpc_open\");"), "{cs}");
+        for ex in &abi.exports {
+            assert!(
+                cs.contains(&format!("NativeLibrary.GetExport(handle, \"{}\")", ex.name)),
+                "{}",
+                ex.name
+            );
+        }
     }
 
     #[test]
