@@ -56,7 +56,19 @@ impl Lowerer<'_> {
             RelOp::Filter => {
                 let mut input = self.rel(rel.inputs[0])?;
                 let cols = self.cols_of(rel.inputs[0]);
+                let before = self.outputs(input);
                 self.filter(rel.exprs[0], &mut input)?;
+                // A window or subquery in the condition adds columns below the filter; they are not its output.
+                if self.outputs(input) != before {
+                    let out = before
+                        .iter()
+                        .map(|c| OutItem {
+                            col: *c,
+                            expr: None,
+                        })
+                        .collect();
+                    input = self.node(Op::Project { out }, vec![input], span)?;
+                }
                 Ok((input, cols))
             }
             RelOp::Project { distinct } => {
@@ -747,6 +759,7 @@ impl Lowerer<'_> {
             }
         };
         let col = self.temp_col(self.ty(e), x.nullable, x.span)?;
+        self.spans.calls.entry(col).or_insert(x.span);
         let call = WinCall {
             col,
             func: function.name.to_ascii_lowercase(),

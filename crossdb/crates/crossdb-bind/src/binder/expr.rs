@@ -871,12 +871,18 @@ impl Binder<'_> {
             E::Cast { expr, ty, .. } => {
                 let x = self.expr(*expr, cx)?;
                 let to = self.ast_type(*ty)?;
+                // An explicit CAST spans its whole text, so a run-time error points at it (decision 25dc).
+                let explicit = |b: &mut Self| {
+                    let id = b.cast(x, &to, false);
+                    b.tree.expr_mut(id).span = span;
+                    id
+                };
                 match self.ty(x).clone() {
                     Ty::Unknown => {
                         self.set_type(x, &to);
-                        Ok(self.cast(x, &to, false))
+                        Ok(explicit(self))
                     }
-                    Ty::Known(from) if types::castable(&from, &to) => Ok(self.cast(x, &to, false)),
+                    Ty::Known(from) if types::castable(&from, &to) => Ok(explicit(self)),
                     Ty::Known(from) => Err(self.type_error(
                         span,
                         format!("{} can't be cast to {}", from.name(), to.name()),

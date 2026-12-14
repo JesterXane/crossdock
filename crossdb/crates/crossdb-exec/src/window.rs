@@ -835,6 +835,7 @@ mod tests {
             distinct: false,
             ordered: false,
             coll: None,
+            col: None,
         }
     }
 

@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use crossdb_ir::{ExprId, NodeId};
+use crossdb_ir::{ColId, ExprId, NodeId};
 
 /// Why a query stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +22,8 @@ pub struct ExecError {
 pub enum At {
     /// The expression whose evaluation failed: the innermost one.
     Expr(ExprId),
+    /// The aggregate or window call that defines this column.
+    Agg(ColId),
     /// The operator that failed, such as an `Assert`, or a `Merge`'s source.
     Node(NodeId),
     /// Row `row` of a `Values` node: the row a change refused.

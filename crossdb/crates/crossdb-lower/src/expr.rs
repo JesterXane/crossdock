@@ -585,6 +585,7 @@ impl Lowerer<'_> {
                 let mut keys: Vec<&bound::SortKey> = order_by.iter().collect();
                 keys.extend(within.iter());
                 let order = self.sort_keys(&keys, input)?;
+                self.spans.calls.entry(col).or_insert(x.span);
                 Ok(AggCall {
                     col,
                     func: function.name.to_ascii_lowercase(),
@@ -665,6 +666,13 @@ impl Lowerer<'_> {
             Some(Tok::String | Tok::UnicodeString) => {
                 let s = self.string_value(text, x.span)?;
                 self.typed_value(&ty, &s, e)
+            }
+            Some(Tok::Exact | Tok::Approx) => {
+                let t = number_text(first.trim_end());
+                match Value::parse(&ty, &t) {
+                    Ok(v) => self.lit(ty, Some(v), e),
+                    Err(_) => self.failing_cast(&t, ty, e),
+                }
             }
             _ => match Value::parse(&ty, first.trim_end()) {
                 Ok(v) => self.lit(ty, Some(v), e),
@@ -863,4 +871,49 @@ fn cmp(op: &BOp, span: crate::Span) -> Result<Func> {
         BOp::GtEq => Func::Ge,
         _ => return Err(internal(span, format!("{op:?} is not a comparison"))),
     })
+}
+
+/// A numeric literal's text in the canonical form values parse (wiki CrossDB-CrossQL-Reference, "Literals"): no
+/// leading zeros, a `0` before a leading point and no trailing point, so `.5` is `0.5`, `1.` is `1` and `007` is
+/// `7`. An exponent is kept as written.
+fn number_text(text: &str) -> String {
+    let (mantissa, exponent) = match text.find(['e', 'E']) {
+        Some(i) => text.split_at(i),
+        None => (text, ""),
+    };
+    let (int, frac) = match mantissa.split_once('.') {
+        Some((i, f)) => (i, f),
+        None => (mantissa, ""),
+    };
+    let int = int.trim_start_matches('0');
+    let mut out = String::with_capacity(text.len() + 1);
+    out.push_str(if int.is_empty() { "0" } else { int });
+    if !frac.is_empty() {
+        out.push('.');
+        out.push_str(frac);
+    }
+    out.push_str(exponent);
+    out
+}
+
+#[cfg(test)]
+mod number_tests {
+    use super::number_text;
+
+    #[test]
+    fn numbers_are_made_canonical() {
+        for (given, canonical) in [
+            ("12", "12"),
+            ("12.5", "12.5"),
+            (".5", "0.5"),
+            ("1.", "1"),
+            ("007", "7"),
+            ("0", "0"),
+            ("0.50", "0.50"),
+            ("1.5E3", "1.5E3"),
+            (".5e-2", "0.5e-2"),
+        ] {
+            assert_eq!(number_text(given), canonical, "{given}");
+        }
+    }
 }

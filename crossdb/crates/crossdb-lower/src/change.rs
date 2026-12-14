@@ -408,7 +408,20 @@ impl Lowerer<'_> {
             vec![target, source],
             span,
         )?;
+        // Decision 25dc: a source row matching a target row twice is about the whole source pipeline.
+        let source_span = self.chain_span(join.inputs[1]);
+        self.spans.nodes.insert(n, source_span);
         Ok((n, target_cols))
+    }
+}
+
+impl Lowerer<'_> {
+    /// The text a rel and every rel under it cover.
+    fn chain_span(&self, r: bound::RelId) -> crate::Span {
+        let rel = self.st.tree.rel(r);
+        rel.inputs
+            .iter()
+            .fold(rel.span, |s, i| s.to(self.chain_span(*i)))
     }
 }
 

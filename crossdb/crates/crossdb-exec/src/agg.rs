@@ -14,11 +14,13 @@
 use std::cmp::Ordering;
 use std::sync::Arc;
 
+use crossdb_ir::ColId;
+
 use crossdb_types::ty::Type;
 use crossdb_types::value::Value;
 use crossdb_unicode::collation::Collation;
 
-use crate::error::{ExecError, Result};
+use crate::error::{At, ExecError, Result};
 use crate::eval::expr::compare;
 use crate::eval::num::{self, Op};
 use crate::eval::time::TimeZone;
@@ -41,6 +43,8 @@ pub struct AggDef {
     pub ordered: bool,
     /// The collation of the first argument (MIN, MAX and DISTINCT on text).
     pub coll: Option<Arc<Collation>>,
+    /// The column the call defines, which its run-time errors are about (decision 25dc).
+    pub col: Option<ColId>,
 }
 
 /// One input row of a collecting state: the value arguments, then the sort key of the call's `ORDER BY`.
@@ -146,6 +150,18 @@ impl AggDef {
 
     /// Adds one input row: the value arguments and, for an ordered call, the sort key.
     pub fn update(&self, st: &mut State, args: Vec<Option<Value>>, key: Vec<u8>) -> Result<()> {
+        self.update_state(st, args, key).map_err(|e| self.locate(e))
+    }
+
+    /// An error about this call.
+    fn locate(&self, e: ExecError) -> ExecError {
+        match self.col {
+            Some(c) => e.at(At::Agg(c)),
+            None => e,
+        }
+    }
+
+    fn update_state(&self, st: &mut State, args: Vec<Option<Value>>, key: Vec<u8>) -> Result<()> {
         if let State::Collect(items) = st {
             items.push(Item { args, key });
             return Ok(());
@@ -279,6 +295,10 @@ impl AggDef {
 
     /// The aggregate's result for a group.
     pub fn finish(&self, st: State) -> Result<Option<Value>> {
+        self.finish_state(st).map_err(|e| self.locate(e))
+    }
+
+    fn finish_state(&self, st: State) -> Result<Option<Value>> {
         let items = match st {
             State::Collect(items) => items,
             State::Count(n) => return Ok(Some(Value::Int64(n))),
@@ -661,6 +681,7 @@ mod tests {
             distinct: false,
             ordered: false,
             coll: None,
+            col: None,
         }
     }
 

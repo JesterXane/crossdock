@@ -1577,11 +1577,11 @@ impl<'a> Exec<'a> {
                 }
                 any = true;
                 if matched_by.insert(ti, si).is_some() {
-                    // Decision 25dc: about the merge's source, whose rows matched twice.
+                    // Decision 25dc: the merge node's span is its source's, whose rows matched twice.
                     return Err(ExecError::merge_many(
                         "MERGE matched one target row with more than one source row",
                     )
-                    .at(At::Node(self.ir.node(n).inputs[1])));
+                    .at(At::Node(n)));
                 }
                 for c in clauses.iter().filter(|c| c.matched) {
                     if !holds(&c.cond, &row)? {
@@ -2483,6 +2483,7 @@ impl<'a> Exec<'a> {
                 distinct: a.distinct,
                 ordered: !a.order.is_empty(),
                 coll,
+                col: Some(a.col),
             });
             let filter = match a.filter {
                 Some(f) => Some(self.compile(f, &flow.layout)?),
@@ -2680,6 +2681,7 @@ impl<'a> Exec<'a> {
                             Some(e) => collation_of(ir, &[*e])?,
                             None => None,
                         },
+                        col: Some(w.col),
                     })
                 };
                 let frame = match &w.frame {
@@ -3004,6 +3006,7 @@ impl<'a> Exec<'a> {
             distinct: false,
             ordered: false,
             coll: None,
+            col: None,
         };
         let mut colls = Vec::with_capacity(targets.len());
         for c in &targets {

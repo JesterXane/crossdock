@@ -52,7 +52,14 @@ impl Binder<'_> {
             })?,
             ast::QuerySource::Values(rows) => {
                 let hint = self.insert_hint(qq);
-                let r = self.values_rows(rows, hint.as_deref(), hint.is_some(), span)?;
+                // The head is the VALUES text: from the query's start (or, after WITH, its first row) to its
+                // last row, not the steps after it.
+                let head = match (rows.first(), rows.last()) {
+                    (Some(_), Some(l)) if qq.with.is_empty() => Span::new(span.start, l.span.end),
+                    (Some(f), Some(l)) => f.span.to(l.span),
+                    _ => span,
+                };
+                let r = self.values_rows(rows, hint.as_deref(), hint.is_some(), head)?;
                 if top && self.depth == 0 {
                     self.values_row = rows.first().map(|row| (r, row.span));
                 }

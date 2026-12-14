@@ -248,6 +248,7 @@ fn located_span(
     let item = match e.at {
         Some(At::Expr(x)) => Item::Expr(x),
         Some(At::Node(n)) => Item::Node(n),
+        Some(At::Agg(c)) => Item::Call(c),
         Some(At::Row { node, row }) => Item::Row(node, row),
         Some(At::Cell { node, row, col }) => Item::Cell(node, row, col),
         Some(At::Changed(_)) | None => return statement,

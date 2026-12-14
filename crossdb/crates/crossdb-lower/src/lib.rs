@@ -60,6 +60,8 @@ pub struct Spans {
     pub nodes: HashMap<NodeId, Span>,
     /// Each `Values` row's span, by node and row.
     pub rows: HashMap<(NodeId, usize), Span>,
+    /// Each aggregate or window call's span, by the column it defines.
+    pub calls: HashMap<ColId, Span>,
 }
 
 impl Spans {
@@ -69,6 +71,7 @@ impl Spans {
             Item::Expr(e) => self.exprs.get(&e).copied(),
             Item::Node(n) => self.nodes.get(&n).copied(),
             Item::Row(n, r) => self.rows.get(&(n, r)).copied(),
+            Item::Call(c) => self.calls.get(&c).copied(),
             Item::Cell(n, r, c) => match &ir.node(n).op {
                 crossdb_ir::Op::Values { rows, .. } => rows
                     .get(r)
@@ -87,6 +90,8 @@ pub enum Item {
     Node(NodeId),
     /// A `Values` node's row.
     Row(NodeId, usize),
+    /// The aggregate or window call that defines a column.
+    Call(ColId),
     /// A `Values` node's cell: row, then column.
     Cell(NodeId, usize, usize),
 }

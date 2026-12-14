@@ -628,6 +628,7 @@ impl Builder<'_> {
                                 distinct: false,
                                 ordered: false,
                                 coll,
+                                col: None,
                             },
                             vars,
                             args: built,
