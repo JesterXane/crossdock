@@ -85,22 +85,22 @@ fn the_metrics_count_the_workload() {
 fn the_repl_keeps_schema_changes_and_the_scan_policy() {
     let mut r = Repl::new().unwrap();
     assert!(
-        r.run("SELECT id FROM item WHERE name = 'bolt';")
+        r.run("FROM item |> WHERE name = 'bolt' |> SELECT id;")
             .starts_with("refused: CQ-PLAN-0001")
     );
     assert_eq!(r.run("SET SESSION SCAN POLICY ALLOW;"), "ok\n");
     assert!(
-        r.run("SELECT id FROM item WHERE name = 'bolt';")
+        r.run("FROM item |> WHERE name = 'bolt' |> SELECT id;")
             .contains("item full-scan (FORBID would refuse it)")
     );
     r.run("SET SESSION SCAN POLICY FORBID; CREATE INDEX item_name ON item (name);");
-    let out = r.run("EXPLAIN SELECT id FROM item WHERE name = 'bolt';");
+    let out = r.run("EXPLAIN FROM item |> WHERE name = 'bolt' |> SELECT id;");
     assert!(
         out.contains("Scan item [index-seek item_name (name)] indexed"),
         "{out}"
     );
     r.rows = true;
-    let out = r.run("EXPLAIN SELECT id FROM item WHERE name = 'bolt';");
+    let out = r.run("EXPLAIN FROM item |> WHERE name = 'bolt' |> SELECT id;");
     assert!(out.starts_with("node\tparent\toperator\t"), "{out}");
     assert!(r.observer.export().contains("crossql.plan.refused"));
 }
@@ -117,7 +117,9 @@ fn the_binary_runs_a_scripted_repl_session() {
         .stdin
         .take()
         .unwrap()
-        .write_all(b"SELECT price FROM item WHERE sku = 'A-1';\n\\rows\nEXPLAIN SELECT 1;\n\\q\n")
+        .write_all(
+            b"FROM item |> WHERE sku = 'A-1' |> SELECT price;\n\\rows\nEXPLAIN VALUES (1);\n\\q\n",
+        )
         .unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());

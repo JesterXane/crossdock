@@ -66,17 +66,17 @@ CREATE PROPERTY GRAPH supply
 
 /// Scene 1: a join and a graph pattern.
 pub const EXPLAINS: [&str; 2] = [
-    "EXPLAIN SELECT i.name, s.qty FROM stock s JOIN item i ON i.id = s.item_id WHERE s.item_id = $1",
-    "EXPLAIN USE supply MATCH (c:Customer WHERE c.id = 'c1')-[:SHIPS_TO]->(w:Warehouse) RETURN w.city",
+    "EXPLAIN FROM stock s |> JOIN item i ON i.id = s.item_id |> WHERE s.item_id = $1 |> SELECT i.name, s.qty",
+    "EXPLAIN MATCH ON supply NODE c IS Customer WHERE c.id = 'c1' |> FOLLOW OUT SHIPS_TO TO w IS Warehouse |> SELECT w.city",
 ];
 
 /// Scene 2: a lookup by name, which no index serves until [`FORBID_INDEX`] creates one.
-pub const FORBID_QUERY: &str = "SELECT id, price FROM item WHERE name = 'bolt'";
+pub const FORBID_QUERY: &str = "FROM item |> WHERE name = 'bolt' |> SELECT id, price";
 pub const FORBID_INDEX: &str = "CREATE INDEX item_name ON item (name)";
 
 /// Scene 3: the exempt path's lookup, and a query the exemption doesn't cover.
-pub const EXEMPT_QUERY: &str = "SELECT code FROM codes WHERE kind = 'unit'";
-pub const EXEMPT_OTHER: &str = "SELECT kind FROM codes WHERE kind <> 'unit'";
+pub const EXEMPT_QUERY: &str = "FROM codes |> WHERE kind = 'unit' |> SELECT code";
+pub const EXEMPT_OTHER: &str = "FROM codes |> WHERE kind <> 'unit' |> SELECT kind";
 
 /// The catalog with [`SCHEMA`] applied.
 pub fn catalog() -> Result<MemoryCatalog, String> {
@@ -275,7 +275,7 @@ fn quoted(s: &str) -> String {
     format!("\"{}\"", s.replace('"', "\"\""))
 }
 
-/// Scene 4: binds a DDL script and plans each declared path's lookup, `SELECT * FROM t WHERE c1 = $1 AND …`,
+/// Scene 4: binds a DDL script and plans each declared path's lookup, `FROM t |> WHERE c1 = $1 AND …`,
 /// under FORBID. Lines before the script's first `CREATE` (the summary `orm-compile-demo` prints) are skipped.
 pub fn plan_paths(script: &str) -> Result<Vec<PathPlan>, String> {
     let start = script
@@ -299,11 +299,7 @@ pub fn plan_paths(script: &str) -> Result<Vec<PathPlan>, String> {
                 .enumerate()
                 .map(|(i, &c)| format!("{} = ${}", quoted(&t.columns[c].name.text), i + 1))
                 .collect();
-            let statement = format!(
-                "SELECT * FROM {} WHERE {}",
-                table.join("."),
-                conds.join(" AND ")
-            );
+            let statement = format!("FROM {} |> WHERE {}", table.join("."), conds.join(" AND "));
             lookups.push((format!("{}.{}", t.name, p.name.text), statement));
         }
     }
@@ -386,11 +382,11 @@ pub const ROUNDS: usize = 10;
 
 /// Scene 5's workload: lookups, a refused scan, the exempt path, an EXPLAIN and a schema statement.
 pub const WORKLOAD: [&str; 6] = [
-    "SELECT name FROM item WHERE id = $1",
-    "SELECT i.name, s.qty FROM stock s JOIN item i ON i.id = s.item_id WHERE s.item_id = $1",
+    "FROM item |> WHERE id = $1 |> SELECT name",
+    "FROM stock s |> JOIN item i ON i.id = s.item_id |> WHERE s.item_id = $1 |> SELECT i.name, s.qty",
     FORBID_QUERY,
     EXEMPT_QUERY,
-    "EXPLAIN SELECT id FROM item WHERE sku = 'A-1'",
+    "EXPLAIN FROM item |> WHERE sku = 'A-1' |> SELECT id",
     "CREATE INDEX stock_site ON stock (site)",
 ];
 
