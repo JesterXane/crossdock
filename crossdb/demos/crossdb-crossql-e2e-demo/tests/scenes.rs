@@ -1,4 +1,5 @@
 //! Every scene of the demo runs through the C ABI and each step does what it shows (decision 17).
+#![forbid(unsafe_code)]
 
 use crossdb_crossql_e2e_demo::{Db, SCENES, run_step};
 
