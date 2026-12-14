@@ -592,8 +592,9 @@ pub const EPOCHS: &[Epoch] = &[Epoch {
         // DB 41 (JAM-768, decision 55): before the first release, epoch 1 writes the IR text's version 2.
         ("crossdb-ir-text", 2),
         ("version-record", 1),
-        // DB 42 (JAM-769, decision 16): before the first release, epoch 1 writes the plan rows' version 2.
-        ("crossdb-plan", 2),
+        // DB 42 (JAM-769, decision 16), then JAM-1057 (decision 25bs): before the first release, epoch 1 writes the
+        // plan rows' newest version, 3.
+        ("crossdb-plan", 3),
         ("c-abi", 1),
         ("exec-spill", 1),
     ],
