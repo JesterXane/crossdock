@@ -50,11 +50,11 @@ fn setup(conn: &Conn) {
     run(conn, "CREATE INDEX orders_customer ON orders (customer)");
     run(
         conn,
-        "INSERT INTO customers VALUES (1, 'Ada'), (2, 'Grace'), (3, 'Edsger')",
+        "VALUES (1, 'Ada'), (2, 'Grace'), (3, 'Edsger') |> INSERT INTO customers",
     );
     run(
         conn,
-        "INSERT INTO orders VALUES (10, 1, 50), (11, 1, 70), (12, 2, 20)",
+        "VALUES (10, 1, 50), (11, 1, 70), (12, 2, 20) |> INSERT INTO orders",
     );
     // The tests' ad hoc queries scan whole tables; a session forbids that by default.
     run(conn, "SET SESSION SCAN POLICY ALLOW");
@@ -66,17 +66,20 @@ fn the_default_scan_policy_refuses_a_full_scan_and_its_analyze() {
         setup(c);
         run(c, "SET SESSION SCAN POLICY FORBID");
         for text in [
-            "SELECT name FROM customers",
-            "EXPLAIN ANALYZE SELECT name FROM customers",
+            "FROM customers |> SELECT name",
+            "EXPLAIN ANALYZE FROM customers |> SELECT name",
         ] {
             let f = query(c, text, &[]).unwrap_err();
             assert_eq!(f.crossql_code, "CQ-PLAN-0001", "{}", f.line());
         }
         assert!(
-            !run(c, "EXPLAIN SELECT name FROM customers").is_empty(),
+            !run(c, "EXPLAIN FROM customers |> SELECT name").is_empty(),
             "plain EXPLAIN is never refused"
         );
-        assert_eq!(run(c, "SELECT name FROM customers WHERE id = 1"), ["Ada"]);
+        assert_eq!(
+            run(c, "FROM customers |> WHERE id = 1 |> SELECT name"),
+            ["Ada"]
+        );
     });
 }
 
@@ -84,7 +87,7 @@ fn the_default_scan_policy_refuses_a_full_scan_and_its_analyze() {
 fn a_query_returns_its_rows_and_columns() {
     with_conn("query", |c| {
         setup(c);
-        let r = query(c, "SELECT id, name FROM customers ORDER BY id", &[]).expect("runs");
+        let r = query(c, "FROM customers |> SELECT id, name |> ORDER BY id", &[]).expect("runs");
         assert_eq!(
             r.columns,
             vec![
@@ -102,14 +105,14 @@ fn parameters_are_bound_by_number() {
         setup(c);
         let r = query(
             c,
-            "SELECT name FROM customers WHERE id = $1",
+            "FROM customers |> WHERE id = $1 |> SELECT name",
             &[("BIGINT", "2")],
         )
         .expect("runs");
         assert_eq!(r.lines(), ["Grace"]);
         let r = query(
             c,
-            "SELECT name FROM customers WHERE id = ?",
+            "FROM customers |> WHERE id = ? |> SELECT name",
             &[("BIGINT", "3")],
         )
         .expect("runs");
@@ -121,12 +124,12 @@ fn parameters_are_bound_by_number() {
 fn an_unbound_or_named_parameter_is_refused_at_execute() {
     with_conn("unbound", |c| {
         setup(c);
-        let f = query(c, "SELECT name FROM customers WHERE id = $1", &[]).unwrap_err();
+        let f = query(c, "FROM customers |> WHERE id = $1 |> SELECT name", &[]).unwrap_err();
         assert_eq!(f.code, "InvalidArgument", "{}", f.line());
         assert!(f.message.contains("$1"), "{}", f.message);
         let f = query(
             c,
-            "SELECT name FROM customers WHERE id = $who",
+            "FROM customers |> WHERE id = $who |> SELECT name",
             &[("BIGINT", "1")],
         )
         .unwrap_err();
@@ -139,32 +142,36 @@ fn an_unbound_or_named_parameter_is_refused_at_execute() {
 fn a_join_and_pipe_steps_give_one_result() {
     with_conn("join", |c| {
         setup(c);
-        let sql = run(
-            c,
-            "SELECT c.name, SUM(o.total) AS spent FROM customers c JOIN orders o ON o.customer = c.id \
-             GROUP BY c.name ORDER BY c.name",
-        );
-        assert_eq!(sql, ["Ada|120", "Grace|20"]);
         let pipe = run(
             c,
-            "FROM customers c JOIN orders o ON o.customer = c.id |> AGGREGATE SUM(o.total) AS spent GROUP BY c.name \
+            "FROM customers c |> JOIN orders o ON o.customer = c.id |> AGGREGATE SUM(o.total) AS spent GROUP BY c.name \
              |> ORDER BY name",
         );
-        assert_eq!(pipe, sql);
+        assert_eq!(pipe, ["Ada|120", "Grace|20"]);
     });
 }
 
 #[test]
-fn a_data_change_applies_and_gives_no_rows() {
+fn a_data_change_applies_and_passes_on_its_rows() {
     with_conn("change", |c| {
         setup(c);
-        assert!(run(c, "UPDATE orders SET total = total + 1 WHERE customer = 1").is_empty());
+        // A change step passes on the rows it changed, as written (decision 25s).
         assert_eq!(
-            run(c, "SELECT total FROM orders ORDER BY id"),
+            run(
+                c,
+                "FROM orders |> WHERE customer = 1 |> UPDATE SET total = total + 1"
+            ),
+            ["10|1|51", "11|1|71"]
+        );
+        assert_eq!(
+            run(c, "FROM orders |> ORDER BY id |> SELECT total"),
             ["51", "71", "20"]
         );
-        assert!(run(c, "DELETE FROM orders WHERE id = 12").is_empty());
-        assert_eq!(run(c, "SELECT count(*) FROM orders"), ["2"]);
+        assert_eq!(
+            run(c, "FROM orders |> WHERE id = 12 |> DELETE"),
+            ["12|2|20"]
+        );
+        assert_eq!(run(c, "FROM orders |> AGGREGATE count(*)"), ["2"]);
     });
 }
 
@@ -174,7 +181,7 @@ fn explain_analyze_gives_actual_rows_and_applies_a_change() {
         setup(c);
         let r = query(
             c,
-            "EXPLAIN ANALYZE SELECT name FROM customers WHERE id = 1",
+            "EXPLAIN ANALYZE FROM customers |> WHERE id = 1 |> SELECT name",
             &[],
         )
         .expect("runs");
@@ -184,8 +191,8 @@ fn explain_analyze_gives_actual_rows_and_applies_a_change() {
             .position(|(n, _)| n == "actual_rows")
             .expect("column");
         assert!(r.rows.iter().all(|row| row[actual].is_some()), "{r:?}");
-        run(c, "EXPLAIN ANALYZE DELETE FROM orders WHERE id = 10");
-        assert_eq!(run(c, "SELECT count(*) FROM orders"), ["2"]);
+        run(c, "EXPLAIN ANALYZE FROM orders |> WHERE id = 10 |> DELETE");
+        assert_eq!(run(c, "FROM orders |> AGGREGATE count(*)"), ["2"]);
     });
 }
 
@@ -193,7 +200,7 @@ fn explain_analyze_gives_actual_rows_and_applies_a_change() {
 fn a_constraint_violation_is_a_located_crossql_error() {
     with_conn("violation", |c| {
         setup(c);
-        let f = query(c, "INSERT INTO customers VALUES (1, 'Again')", &[]).unwrap_err();
+        let f = query(c, "VALUES (1, 'Again') |> INSERT INTO customers", &[]).unwrap_err();
         assert_eq!(f.sqlstate, "23505", "{}", f.line());
         assert!(!f.crossql_code.is_empty(), "{}", f.line());
     });
@@ -210,10 +217,13 @@ fn a_failed_alter_leaves_the_catalog_and_rows_as_they_were() {
         )
         .unwrap_err();
         assert_eq!(f.sqlstate, "23502", "{}", f.line());
-        assert_eq!(run(c, "SELECT name FROM customers WHERE id = 1"), ["Ada"]);
+        assert_eq!(
+            run(c, "FROM customers |> WHERE id = 1 |> SELECT name"),
+            ["Ada"]
+        );
         run(c, "ALTER TABLE customers ADD COLUMN email TEXT");
         assert_eq!(
-            run(c, "SELECT name, email FROM customers WHERE id = 1"),
+            run(c, "FROM customers |> WHERE id = 1 |> SELECT name, email"),
             ["Ada|NULL"]
         );
     });
