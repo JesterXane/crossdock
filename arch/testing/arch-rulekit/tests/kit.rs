@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 const CXD: &str = "format: 1\nkind: service\nname: foo\ncontext: Foo\nowner: crossdock-core\ntier: 3\n\nstores:\n  - relational: foo\n";
 
-const CLEAN: &str = "format 1\n\nschema foo\n\n/// An item.\ntable items {\n  id    text  key\n  name  text\n\n  path by_name (name)\n}\n\nquery item_by_id(id text) = `SELECT name FROM items WHERE id = $id`\n";
+const CLEAN: &str = "format 1\n\nschema foo\n\n/// An item.\ntable items {\n  id    text  key\n  name  text\n\n  path by_name (name)\n}\n\nquery item_by_id(id text) = `FROM items |> WHERE id = $id |> SELECT name`\n";
 
 /// A fresh folder holding `service.cxd` and the given files.
 fn service(files: &[(&str, &str)]) -> PathBuf {

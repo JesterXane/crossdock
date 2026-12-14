@@ -13,4 +13,4 @@ table items {
 }
 
 /// The item with an id, as the API's get_item returns it.
-query item_by_id(id text) = `SELECT name FROM items WHERE id = $id`
+query item_by_id(id text) = `FROM items |> WHERE id = $id |> SELECT name`
