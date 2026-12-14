@@ -150,7 +150,7 @@ Scalar expressions are written in one prefix form, so each has exactly one spell
 | `is_typed` | a value; a type |
 | `is_source_of`, `is_destination_of` | a node, an edge |
 | `has` | a document; a [path](#paths) |
-| `json_exists` | a JSON context; a path expression; then the modifiers `format_json`, `passing(…)` and `on_error(error|true|false|unknown)` |
+| `json_exists` | a JSON context; a path expression; then the modifiers `format_json`, `passing(…)` and `on_error(error|true|false|unknown)`. Read and written; the executor refuses to run it (`CQ-EXEC-0003`, JAM-1057 decision 25by), and CrossQL no longer lowers to it |
 
 ### Other calls
 
@@ -178,8 +178,8 @@ Scalar expressions are written in one prefix form, so each has exactly one spell
 | `record` | pairs of a name and a value |
 | `navigate` | a document; a [path](#paths) |
 | `format_json` | text: CrossQL's `FORMAT JSON` on a value |
-| `json_value` | a JSON context; a path expression; then the modifiers `format_json`, `passing(…)`, `on_empty(…)`, `on_error(…)`, each from `error`, `null`, `default` followed by an expression |
-| `json_query` | a JSON context; a path expression; then the modifiers `format_json`, `passing(…)`, `wrapper(without|conditional|unconditional)`, `quotes(keep|omit)`, `on_empty(…)`, `on_error(…)`, each from `error`, `null`, `empty_array`, `empty_object` |
+| `json_value` | a JSON context; a path expression; then the modifiers `format_json`, `passing(…)`, `on_empty(…)`, `on_error(…)`, each from `error`, `null`, `default` followed by an expression. Read and written; the executor refuses to run it (`CQ-EXEC-0003`, JAM-1057 decision 25by), and CrossQL no longer lowers to it |
+| `json_query` | a JSON context; a path expression; then the modifiers `format_json`, `passing(…)`, `wrapper(without|conditional|unconditional)`, `quotes(keep|omit)`, `on_empty(…)`, `on_error(…)`, each from `error`, `null`, `empty_array`, `empty_object`. Read and written; the executor refuses to run it (`CQ-EXEC-0003`, JAM-1057 decision 25by), and CrossQL no longer lowers to it |
 | `json_object` | pairs of a key and a value; then a word `null_on_null` or `absent_on_null`, then the word `unique` |
 | `json_array` | zero or more values; then a word `null_on_null` or `absent_on_null` |
 | `json_serialize`, `json_scalar` | one |

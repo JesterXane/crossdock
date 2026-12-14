@@ -43,9 +43,9 @@ codes! {
     Graph0001 "CQ-GRAPH-0001" "42704" "graph" "no graph has this name";
     Graph0002 "CQ-GRAPH-0002" "42704" "graph" "the graph step has no graph: give MATCH ON or USE";
     Graph0004 "CQ-GRAPH-0004" "42804" "graph" "a variable bound to a node is used as an edge, or the other way round";
-    Graph0005 "CQ-GRAPH-0005" "42712" "graph" "a MATCH pattern variable has the name of a column or alias visible to the step";
+    Graph0005 "CQ-GRAPH-0005" "42712" "graph" "a new graph variable has the name of a column or alias visible to the step";
     Graph0006 "CQ-GRAPH-0006" "42704" "graph" "no element table of the graph has this label";
-    Graph0008 "CQ-GRAPH-0008" "42601" "graph" "a graph quantifier's lower bound is greater than its upper bound";
+    Graph0008 "CQ-GRAPH-0008" "42601" "graph" "REACH's lower bound is greater than its upper bound";
     Graph0009 "CQ-GRAPH-0009" "42601" "graph" "REPEATS ALLOWED needs an upper bound or a SHORTEST or ANY selection";
     Graph0010 "CQ-GRAPH-0010" "42P09" "graph" "the label is mapped by more than one table: name one with IN TABLE";
     Graph0011 "CQ-GRAPH-0011" "42601" "graph" "FOLLOW and REACH start at the node the last graph step bound: there is none, or a step dropped it";

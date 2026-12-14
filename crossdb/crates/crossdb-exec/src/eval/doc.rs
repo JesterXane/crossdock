@@ -194,7 +194,7 @@ pub fn json_scalar(v: &Value, ty: &Type) -> Result<Value> {
     json_result(out, ty)
 }
 
-/// A document item as a SQL value of type `ty`, as `JSON_VALUE … RETURNING` converts it: JSON `null` is NULL, an
+/// A document item as a SQL value of type `ty`, as `NAVIGATE … AS type` converts it: JSON `null` is NULL, an
 /// object or array is `CQ-DOC-0004` (unless `ty` is a document type), and a scalar that doesn't convert is
 /// `CQ-DOC-0005`.
 pub fn from_doc(d: &Document, ty: &Type) -> Result<Option<Value>> {

@@ -45,7 +45,6 @@ codes! {
     doc_not_scalar = "CQ-DOC-0004", "2203F";
     doc_convert = "CQ-DOC-0005", "2203G";
     /// `ERROR ON EMPTY`: the SQL/JSON path found no item.
-    doc_empty = "CQ-DOC-0008", "22035";
     /// The query was cancelled, or its deadline passed.
     cancelled = "CQ-EXEC-0001", "57014";
     /// The query needs more memory than its grant gives, and the operator can't spill.
@@ -60,9 +59,7 @@ codes! {
     json_duplicate_key = "CQ-JSON-0001", "22030";
     json_invalid = "CQ-JSON-0002", "22032";
     /// The SQL/JSON path text isn't valid.
-    json_path_invalid = "CQ-JSON-0003", "42601";
     /// A `strict` SQL/JSON path found an item of the wrong type, or the path's item method can't apply.
-    json_path_type = "CQ-JSON-0004", "2203G";
     param_missing = "CQ-PARAM-0002", "42P02";
     assert_failed = "CQ-PIPE-0004", "P0004";
     division_by_zero = "CQ-RUN-0001", "22012";

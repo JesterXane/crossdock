@@ -21,7 +21,7 @@ pub enum Code {
     Syn0001,
     /// `CQ-SYN-0002`: unexpected end of input.
     Syn0002,
-    /// `CQ-SYN-0003`: the characters of a graph arrow must touch.
+    /// `CQ-SYN-0003`: the characters of a dependency arrow (-> or ->>) or a row-pattern exclusion ({- -}) must touch.
     Syn0003,
     /// `CQ-SYN-0004`: a reserved word can't be a name unless it is quoted.
     Syn0004,
@@ -85,7 +85,9 @@ impl Code {
             Code::Lex0003 => "no token starts with this character",
             Code::Syn0001 => "unexpected token",
             Code::Syn0002 => "unexpected end of input",
-            Code::Syn0003 => "the characters of a graph arrow must touch",
+            Code::Syn0003 => {
+                "the characters of a dependency arrow (-> or ->>) or a row-pattern exclusion ({- -}) must touch"
+            }
             Code::Syn0004 => "a reserved word can't be a name unless it is quoted",
             Code::Syn0007 => "the statement nests more than 256 levels deep",
         }

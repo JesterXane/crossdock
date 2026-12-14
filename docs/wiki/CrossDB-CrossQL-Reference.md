@@ -686,7 +686,7 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-DOC-0005` | `2203G` | run | document | the item can't be converted to the path's type |
 | `CQ-DOC-0006` | `42804` | bind | document | NAVIGATE needs a DOCUMENT or JSON operand |
 | `CQ-DOC-0007` | `42601` | bind | document | `@` is only valid inside a NAVIGATE filter |
-| `CQ-DOC-0008` | `22035` | run | document | ERROR ON EMPTY: the SQL/JSON path found no item |
+| `CQ-DOC-0008` | `22035` | retired | document | ERROR ON EMPTY: the SQL/JSON path found no item |
 | `CQ-EXEC-0001` | `57014` | run | - | the query was cancelled, or its deadline passed |
 | `CQ-EXEC-0002` | `53200` | run | - | the query needs more memory than its grant, and the operator can't spill |
 | `CQ-EXEC-0003` | `0A000` | run | - | the plan has an operator or feature the executor doesn't run yet |
@@ -696,19 +696,19 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-GRAPH-0002` | `42704` | bind | graph | the graph step has no graph: give MATCH ON or USE |
 | `CQ-GRAPH-0003` | `0A000` | retired | graph | GQL catalog statements aren't supported: use CREATE PROPERTY GRAPH over tables |
 | `CQ-GRAPH-0004` | `42804` | bind | graph | a variable bound to a node is used as an edge, or the other way round |
-| `CQ-GRAPH-0005` | `42712` | bind | graph | a MATCH pattern variable has the name of a column or alias visible to the step |
+| `CQ-GRAPH-0005` | `42712` | bind | graph | a new graph variable has the name of a column or alias visible to the step |
 | `CQ-GRAPH-0006` | `42704` | bind | graph | no element table of the graph has this label |
 | `CQ-GRAPH-0007` | `42601` | retired | graph | a simplified path pattern has a form with no rewrite into edge patterns |
-| `CQ-GRAPH-0008` | `42601` | bind | graph | a graph quantifier's lower bound is greater than its upper bound |
+| `CQ-GRAPH-0008` | `42601` | bind | graph | REACH's lower bound is greater than its upper bound |
 | `CQ-GRAPH-0009` | `42601` | bind | graph | REPEATS ALLOWED needs an upper bound or a SHORTEST or ANY selection |
 | `CQ-GRAPH-0010` | `42P09` | bind | graph | the label is mapped by more than one table: name one with IN TABLE |
 | `CQ-GRAPH-0011` | `42601` | bind | graph | FOLLOW and REACH start at the node the last graph step bound: there is none, or a step dropped it |
 | `CQ-HIER-0001` | `42804` | bind | hierarchy | the operand isn't a HIERARCHY value |
 | `CQ-HIER-0002` | `22023` | run | hierarchy | MAX DEPTH is negative |
-| `CQ-JSON-0001` | `22030` | run | document | a JSON object would have a duplicate key WITH UNIQUE KEYS |
+| `CQ-JSON-0001` | `22030` | run | document | a document would have a repeated key |
 | `CQ-JSON-0002` | `22032` | run | document | the text isn't valid JSON |
-| `CQ-JSON-0003` | `42601` | run | document | the SQL/JSON path text isn't valid |
-| `CQ-JSON-0004` | `2203G` | run | document | a strict SQL/JSON path found an item of the wrong type, or its item method can't apply |
+| `CQ-JSON-0003` | `42601` | retired | document | the SQL/JSON path text isn't valid |
+| `CQ-JSON-0004` | `2203G` | retired | document | a strict SQL/JSON path found an item of the wrong type, or its item method can't apply |
 | `CQ-LEX-0001` | `42601` | lex | - | the character string has no closing quote |
 | `CQ-LEX-0002` | `42601` | lex | - | the delimited identifier has no closing quote |
 | `CQ-LEX-0003` | `42601` | lex | - | no token starts with this character |
@@ -765,7 +765,7 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-RUN-0020` | `22000` | run | relational | AFTER MATCH SKIP TO names a variable that maps no row of the match, or the match's first row |
 | `CQ-SYN-0001` | `42601` | parse | - | unexpected token |
 | `CQ-SYN-0002` | `42601` | parse | - | unexpected end of input |
-| `CQ-SYN-0003` | `42601` | parse | - | the characters of a graph arrow or a dependency arrow (-> or ->>) must touch |
+| `CQ-SYN-0003` | `42601` | parse | - | the characters of a dependency arrow (-> or ->>) or a row-pattern exclusion ({- -}) must touch |
 | `CQ-SYN-0004` | `42601` | parse | - | a reserved word can't be a name unless it is quoted |
 | `CQ-SYN-0005` | `42601` | retired | - | adjacent string literals must be separated by a line break |
 | `CQ-SYN-0006` | `42601` | bind | - | a MATCH_RECOGNIZE quantifier must follow a pattern primary |

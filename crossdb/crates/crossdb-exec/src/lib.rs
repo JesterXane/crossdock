@@ -29,7 +29,6 @@ pub mod golden;
 pub mod grant;
 pub mod hashagg;
 pub mod join;
-pub mod jsonpath;
 pub mod keys;
 pub mod mergejoin;
 pub mod metrics;
