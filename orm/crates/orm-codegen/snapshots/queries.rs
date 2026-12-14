@@ -649,7 +649,7 @@ pub mod queries {
     }
 
     /// The run text of `item_by_sku`.
-    pub const ITEM_BY_SKU: &str = "SELECT * FROM pim.item WHERE sku = $sku";
+    pub const ITEM_BY_SKU: &str = "FROM pim.item |> WHERE sku = $sku";
 
     /// One item by SKU, as a tracked entity.
     pub fn item_by_sku<E: _rt::Execute>(
@@ -675,7 +675,7 @@ pub mod queries {
     }
 
     /// The run text of `names`.
-    pub const NAMES: &str = "\n  SELECT i.name, b.name AS brand\n  FROM pim.item i JOIN pim.brand b ON b.id = i.brand_id\n  WHERE i.sku = $sku AND (i.discontinued_on >= $since OR $since IS NULL)\n";
+    pub const NAMES: &str = "\n  FROM pim.item i\n  |> JOIN pim.brand b ON b.id = i.brand_id\n  |> WHERE i.sku = $sku AND (i.discontinued_on >= $since OR $since IS NULL)\n  |> SELECT i.name, b.name AS brand\n";
 
     /// An item's name and its brand's, as a view; the start date may be NULL.
     pub fn names<E: _rt::Execute>(
@@ -691,7 +691,7 @@ pub mod queries {
     }
 
     /// The run text of `units`.
-    pub const UNITS: &str = "SELECT code FROM pim.unit WHERE kind = $kind";
+    pub const UNITS: &str = "FROM pim.unit |> WHERE kind = $kind |> SELECT code";
 
     /// Units of a kind. The planner seeks the exempt path's index, which the compiler always emits, before it would apply
     /// the exemption.
@@ -704,7 +704,7 @@ pub mod queries {
     }
 
     /// The run text of `add_brand`.
-    pub const ADD_BRAND: &str = "INSERT INTO pim.brand (id, name) VALUES ($id, $name)";
+    pub const ADD_BRAND: &str = "VALUES ($id, $name) |> INSERT INTO pim.brand (id, name)";
 
     /// A new brand.
     pub fn add_brand<E: _rt::Execute>(
@@ -717,7 +717,7 @@ pub mod queries {
     }
 
     /// The run text of `rename`.
-    pub const RENAME: &str = "UPDATE pim.item SET name = $name WHERE id = $id";
+    pub const RENAME: &str = "FROM pim.item |> WHERE id = $id |> UPDATE SET name = $name";
 
     /// Renames an item.
     pub fn rename<E: _rt::Execute>(
@@ -730,7 +730,7 @@ pub mod queries {
     }
 
     /// The run text of `remove_brand`.
-    pub const REMOVE_BRAND: &str = "DELETE FROM pim.brand WHERE id = $id";
+    pub const REMOVE_BRAND: &str = "FROM pim.brand |> WHERE id = $id |> DELETE";
 
     /// Removes a brand.
     pub fn remove_brand<E: _rt::Execute>(

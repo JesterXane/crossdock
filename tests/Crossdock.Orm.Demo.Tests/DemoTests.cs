@@ -15,7 +15,7 @@ public sealed class DemoTests
         Assert.Contains("OK  Skipped twice, regenerated once.", text);
         Assert.Contains("OK  Refused where the mistake is, then built once fixed.", text);
         Assert.Contains("OK  Entities tracked their changes, views read in place, and every call was typed.", text);
-        Assert.Matches(@"pim\.cxs\(\d+,\d+\): error ORM-query-bind: CQ-NAME-0002: no column is named skew", text);
+        Assert.Matches(@"pim\.cxs\(\d+,\d+\): error ORM-query-bind: CQ-PIPE-0002: the step.s input has no column skew", text);
         Assert.Contains("-> Changed() [Name, DiscontinuedOn]", text);
         Assert.Contains("params [Text SKU-2, Date 2026-01-01]", text);
         Assert.DoesNotContain("FAIL", text);

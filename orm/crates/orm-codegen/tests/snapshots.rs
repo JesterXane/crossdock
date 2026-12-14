@@ -17,8 +17,8 @@ fn inputs() -> Vec<(PathBuf, &'static str)> {
     let modules = root().join("../../../src/Modules");
     vec![
         (root().join("snapshots/types.cxs"), "types"),
-        (golden.join("queries.cxs"), "queries"),
-        (golden.join("policies.cxs"), "policies"),
+        (golden.join("queries-pipe.cxs"), "queries"),
+        (golden.join("policies-pipe.cxs"), "policies"),
         (golden.join("query-returns-join.cxs"), "query-returns-join"),
         (modules.join("Crossdock.Pim/pim.cxs"), "pim"),
         (

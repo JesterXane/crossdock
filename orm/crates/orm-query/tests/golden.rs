@@ -3,6 +3,10 @@
 //! A `bad-<code>…` file must fail with that code; every checker code has one but `ddl-bind`, which no file the compiler
 //! accepts reaches (`tests/ddl_bind.rs` covers it).
 //!
+//! The files in [`FROZEN`] hold SQL-form CrossQL, which CrossQL no longer parses (JAM-1057 decision 24). They stay as
+//! they are (rule 14): each still reads as an `orm-schema/1` file and keeps its expected file, but only its pipe twin,
+//! `<name>-pipe.cxs`, is checked (decision 25bx).
+//!
 //! `ORM_GOLDEN_WRITE=1` writes missing expected files from the current checker (never overwrites one), for a person
 //! to review before committing.
 #![forbid(unsafe_code)]
@@ -33,6 +37,27 @@ fn expect_file(path: &Path, actual: &str, write: bool, name: &str) {
 /// a thread with that much, as every caller must.
 const STACK: usize = 4 << 20;
 
+/// The frozen SQL-form files, each checked through its `-pipe` twin (decision 25bx).
+const FROZEN: [&str; 17] = [
+    "bad-policy-restricted-join",
+    "bad-policy-restricted-order",
+    "bad-policy-restricted-subquery",
+    "bad-query-bind-column",
+    "bad-query-bind-type",
+    "bad-query-kind-two",
+    "bad-query-params-positional",
+    "bad-query-params-undeclared",
+    "bad-query-params-unused",
+    "bad-query-plan",
+    "bad-query-returns-change",
+    "bad-query-returns-columns",
+    "bad-query-returns-view",
+    "bad-query-scan",
+    "bad-query-syntax",
+    "policies",
+    "queries",
+];
+
 #[test]
 fn golden_files_check_to_their_signatures_or_their_error() {
     std::thread::Builder::new()
@@ -54,6 +79,16 @@ fn golden() {
     let mut codes_seen = BTreeSet::new();
     for name in &names {
         let bytes = fs::read(dir().join(format!("{name}.cxs"))).unwrap();
+        if FROZEN.contains(&name.as_str()) {
+            orm_schema::read(&bytes).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            let expected = ["sig", "error"].map(|x| dir().join(format!("{name}.{x}")).exists());
+            assert!(expected.iter().any(|e| *e), "{name}: no expected file");
+            assert!(
+                names.contains(&format!("{name}-pipe")),
+                "{name}: no pipe twin"
+            );
+            continue;
+        }
         match orm_query::check_source(&bytes) {
             Ok(checked) => {
                 assert!(

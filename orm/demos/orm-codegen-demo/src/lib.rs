@@ -27,7 +27,7 @@ use orm_runtime::mem::{MemBatch, MemExecutor};
 use orm_runtime::types::{Date, Uuid, Value};
 use orm_runtime::{Kind, QueryError, RowKind};
 
-/// The code generated from the golden `queries.cxs` (schema `pim`).
+/// The code generated from the golden `queries-pipe.cxs` (schema `pim`).
 pub mod pim {
     include!(concat!(env!("OUT_DIR"), "/queries.rs"));
 }
@@ -44,7 +44,8 @@ pub mod messaging_module {
 
 pub const SCENES: [&str; 5] = ["generate", "dirty", "views", "queries", "modules"];
 
-const QUERIES: &str = include_str!("../../../crates/orm-query/golden/orm-query/v1/queries.cxs");
+const QUERIES: &str =
+    include_str!("../../../crates/orm-query/golden/orm-query/v1/queries-pipe.cxs");
 const PIM: &str = include_str!("../../../../src/Modules/Crossdock.Pim/pim.cxs");
 const MESSAGING: &str = include_str!("../../../../src/Modules/Crossdock.Messaging/messaging.cxs");
 
@@ -114,12 +115,12 @@ fn excerpt(code: &str, start: &str, end: &str) -> String {
 }
 
 fn scene_generate() -> bool {
-    println!("== A table and two declared queries (orm-query's golden queries.cxs)\n");
+    println!("== A table and two declared queries (orm-query's golden queries-pipe.cxs)\n");
     let table = excerpt(QUERIES, "/// A sellable item.", "}");
     let query = excerpt(QUERIES, "/// Items of one brand", "`");
     let names = excerpt(QUERIES, "/// An item's name and its brand's", "`");
     print!("{table}\n{query}\n{names}");
-    let code = match generate("queries.cxs", QUERIES) {
+    let code = match generate("queries-pipe.cxs", QUERIES) {
         Ok(c) => c,
         Err(e) => {
             println!("{e}");

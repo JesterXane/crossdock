@@ -1,7 +1,7 @@
 //! Plans a module's declared query paths (DB 46, JAM-773, decision 11).
 //!
 //! A module's `.cxs` file is compiled with `orm-compile`, its CrossQL DDL is bound into a fresh catalog, and each
-//! declared path becomes the lookup `SELECT * FROM <table> WHERE <c1> = $1 AND …`, planned under
+//! declared path becomes the lookup `FROM <table> |> WHERE <c1> = $1 AND …`, planned under
 //! `SCAN POLICY FORBID`. Rule 5 says every declared query path has an index; this proves the planner finds it.
 
 #![forbid(unsafe_code)]
@@ -33,14 +33,8 @@ pub fn compile(file: &str, src: &[u8]) -> Model {
 pub fn catalog(ddl: &str) -> MemoryCatalog {
     let mut cat = MemoryCatalog::new();
     let mut session = Session::default();
-    bind_script(
-        ddl,
-        &mut cat,
-        &mut session,
-        &[],
-        &AllowAll,
-    )
-    .unwrap_or_else(|e| panic!("the DDL doesn't bind: {e:?}"));
+    bind_script(ddl, &mut cat, &mut session, &[], &AllowAll)
+        .unwrap_or_else(|e| panic!("the DDL doesn't bind: {e:?}"));
     cat
 }
 
@@ -56,7 +50,7 @@ pub fn lookups(model: &Model) -> Vec<(String, String)> {
                 .map(|(i, &c)| format!("{} = ${}", ident(&t.columns[c].name), i + 1))
                 .collect();
             let statement = format!(
-                "SELECT * FROM {}.{} WHERE {}",
+                "FROM {}.{} |> WHERE {}",
                 ident(&model.schema),
                 ident(&t.name),
                 conds.join(" AND ")
@@ -74,18 +68,11 @@ pub fn plan_paths(model: &Model, cat: &MemoryCatalog) -> Vec<PathPlan> {
         .map(|(path, statement)| {
             let mut c = cat.clone();
             let mut session = Session::default();
-            let st = bind_script(
-                &statement,
-                &mut c,
-                &mut session,
-                &[],
-                &AllowAll,
-            )
-            .unwrap_or_else(|e| panic!("{statement}: {e:?}"))
-            .pop()
-            .expect("one statement");
-            let ir = crossdb_lower::lower(&st)
-                .unwrap_or_else(|e| panic!("{statement}: {e}"));
+            let st = bind_script(&statement, &mut c, &mut session, &[], &AllowAll)
+                .unwrap_or_else(|e| panic!("{statement}: {e:?}"))
+                .pop()
+                .expect("one statement");
+            let ir = crossdb_lower::lower(&st).unwrap_or_else(|e| panic!("{statement}: {e}"));
             let outcome = match plan_statement(&st, &ir, cat, ScanPolicy::Forbid) {
                 Ok(Planned::Run(plan)) => {
                     let acc = plan.accesses();

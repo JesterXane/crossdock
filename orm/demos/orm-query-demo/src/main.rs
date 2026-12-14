@@ -27,7 +27,8 @@ const PIM: &str = include_str!("../../../../src/Modules/Crossdock.Pim/pim.cxs");
 const MESSAGING: &str = include_str!("../../../../src/Modules/Crossdock.Messaging/messaging.cxs");
 
 /// The golden schema with a declared query of every statement kind.
-const QUERIES: &str = include_str!("../../../crates/orm-query/golden/orm-query/v1/queries.cxs");
+const QUERIES: &str =
+    include_str!("../../../crates/orm-query/golden/orm-query/v1/queries-pipe.cxs");
 
 /// The tables every error example declares.
 const TABLES: &str = "format 1
@@ -51,17 +52,17 @@ table item {
 pub const BROKEN: [(&str, &str, &str); 3] = [
     (
         "A misspelled column",
-        "query items_by_brand(brand uuid) = `SELECT name FROM item WHERE brnd_id = $brand`",
+        "query items_by_brand(brand uuid) = `FROM item |> WHERE brnd_id = $brand |> SELECT name`",
         code::QUERY_BIND,
     ),
     (
         "A parameter compared with a column of another type",
-        "query item_by_sku(sku int32) = `SELECT name FROM item WHERE sku = $sku`",
+        "query item_by_sku(sku int32) = `FROM item |> WHERE sku = $sku |> SELECT name`",
         code::QUERY_BIND,
     ),
     (
         "A filter no index serves: a full scan, which API queries may not do (rule 5)",
-        "query items_named(name text) = `SELECT id FROM item WHERE name = $name`",
+        "query items_named(name text) = `FROM item |> WHERE name = $name |> SELECT id`",
         code::QUERY_SCAN,
     ),
 ];
@@ -70,7 +71,7 @@ pub const BROKEN: [(&str, &str, &str); 3] = [
 pub const POLICIES: [(&str, &str); 3] = [
     (
         "A row_security predicate with a subquery",
-        "row_security own on item for read using `brand_id IN (SELECT id FROM brand)`",
+        "row_security own on item for read using `brand_id IN (FROM brand |> SELECT id)`",
     ),
     (
         "A row_security predicate that reads the clock",
@@ -78,7 +79,7 @@ pub const POLICIES: [(&str, &str); 3] = [
     ),
     (
         "A projection joined on columns that are not a foreign key",
-        "projection p = `SELECT i.sku, b.name FROM item i JOIN brand b ON b.name = i.name`",
+        "projection p = `FROM item i |> JOIN brand b ON b.name = i.name |> SELECT i.sku, b.name`",
     ),
 ];
 
@@ -180,7 +181,7 @@ pub fn step(name: &str) -> bool {
                     ok
                 }
                 Err(r) => {
-                    located("queries.cxs", QUERIES, &r);
+                    located("queries-pipe.cxs", QUERIES, &r);
                     println!("-> UNEXPECTED\n");
                     false
                 }
@@ -258,7 +259,7 @@ fn dynamic() -> bool {
     let c = match orm_query::check_source(QUERIES.as_bytes()) {
         Ok(c) => c,
         Err(r) => {
-            located("queries.cxs", QUERIES, &r);
+            located("queries-pipe.cxs", QUERIES, &r);
             return false;
         }
     };
@@ -367,7 +368,10 @@ mod tests {
         on_big_stack(|| {
             let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../crates/orm-query/golden/orm-query/v1");
-            assert_eq!(super::check(dir.join("queries.cxs").to_str().unwrap()), 0);
+            assert_eq!(
+                super::check(dir.join("queries-pipe.cxs").to_str().unwrap()),
+                0
+            );
             assert_eq!(
                 super::check(dir.join("bad-query-scan.cxs").to_str().unwrap()),
                 1

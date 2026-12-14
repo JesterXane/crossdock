@@ -311,7 +311,7 @@ Each declared query gets a typed signature (statement kind, rows, parameters, co
 | `orm/crates/orm-schema/src/check.rs` | `default` (line 264): the `bad-default` check, which uses `crossdb-types`' `Value::parse` and counts text lengths in code points. |
 | `orm/demos/orm-query-demo/src/main.rs` | The demo: `step` runs `signatures`, `errors`, `policies`, `modules` or `dynamic`; `check` checks any file. |
 
-**Where to start reading:** `check` in `lib.rs`, then `check_text` in `query.rs`. Run `cargo run -q -p orm-query-demo -- check crates/orm-query/golden/orm-query/v1/queries.cxs` and compare each signature with its query.
+**Where to start reading:** `check` in `lib.rs`, then `check_text` in `query.rs`. Run `cargo run -q -p orm-query-demo -- check crates/orm-query/golden/orm-query/v1/queries-pipe.cxs` and compare each signature with its query.
 
 **The flow of one declared query.** `items_by_brand(brand uuid) returns item = `…``:
 
@@ -472,7 +472,7 @@ ORM 5 adds two crates. `orm-runtime`, at the new lowest layer `runtime`, is what
 
 ### Exercises
 
-1. Run `cargo run -q -p orm-codegen-demo -- generate crates/orm-query/golden/orm-query/v1/queries.cxs` and find `set_discontinued_on`. Which bit does it pass to `track`? *Answer: 4, the column's position in `item`.*
+1. Run `cargo run -q -p orm-codegen-demo -- generate crates/orm-query/golden/orm-query/v1/queries-pipe.cxs` and find `set_discontinued_on`. Which bit does it pass to `track`? *Answer: 4, the column's position in `item`.*
 2. In a copy of `queries.cxs`, add a column `set_name text` to `item` and generate it. *Answer: `rust-name`: the getter of column `set_name` and the setter of column `name` both become `set_name`.*
 3. In `orm-runtime/tests/batch.rs`, change `a_valid_text_column_passes_inline_and_out_of_line` so the out-of-line view's prefix is `b"a sx"`. What does `check` say? *Answer: "a view outside its buffers": the prefix must match the buffer's first four bytes.*
 4. In `testing/orm-codegen-compile/tests/behavior.rs`, add `item.set_name("Bolt".into())` right after loading, and assert `item.changed().count()`. *Answer: 0: setting a column to the value it already has records nothing.*

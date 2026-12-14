@@ -6,14 +6,14 @@
 use orm_codegen_compile::{golden_queries as pim, kinds};
 use orm_query::{Cmp, Dir, Dynamic, check_source};
 
-/// Runs `f` on the checked golden `queries.cxs`, on a thread with the stack CrossDB's parser needs.
+/// Runs `f` on the checked golden `queries-pipe.cxs`, on a thread with the stack CrossDB's parser needs.
 fn with_checked(f: impl FnOnce(&orm_query::Checked) + Send + 'static) {
     std::thread::Builder::new()
         .stack_size(4 << 20)
         .spawn(move || {
             let path = concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/../../crates/orm-query/golden/orm-query/v1/queries.cxs"
+                "/../../crates/orm-query/golden/orm-query/v1/queries-pipe.cxs"
             );
             let checked = check_source(&std::fs::read(path).unwrap()).unwrap();
             f(&checked);

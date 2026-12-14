@@ -4,7 +4,7 @@
 use crossdb_bind::bound::{Column, Kind, RelOp, Statement};
 use crossdb_bind::{ScanPolicy, Session, bind_statement};
 use crossdb_catalog::MemoryCatalog;
-use crossdb_crossql::ast::{Param, StatementBody};
+use crossdb_crossql::ast::{Param, Statement as Body};
 use crossdb_crossql::lex::lex_script;
 use crossdb_crossql::parse::{ParsedStatement, param_of, parse};
 use crossdb_crossql::token::{P, Tok};
@@ -69,7 +69,7 @@ pub fn check_text(
     let at = |offset: u32| text::pos(qt, offset as usize);
     // 1. Parse: exactly one statement, of an allowed kind.
     let parsed = parse_one(qt)?;
-    if !allowed_body(&parsed.ast[parsed.root].body) {
+    if !allowed_body(&parsed.ast[parsed.root]) {
         return Err(Error::new(
             code::QUERY_KIND,
             at(parsed.span.start),
@@ -238,20 +238,13 @@ pub fn parse_one(qt: &QueryText) -> Result<ParsedStatement, Error> {
     }
 }
 
-fn allowed_body(b: &StatementBody) -> bool {
-    matches!(
-        b,
-        StatementBody::Query(_)
-            | StatementBody::Gql(_)
-            | StatementBody::Insert(_)
-            | StatementBody::Update(_)
-            | StatementBody::Delete(_)
-            | StatementBody::Merge(_)
-    )
+/// A query or a graph write; the kind of its change, if any, is checked once it is bound ([`kind_of`]).
+fn allowed_body(b: &Body) -> bool {
+    matches!(b, Body::Query(_) | Body::AddNode { .. })
 }
 
 /// The parameter markers of the text, in order: each named marker's name and offset. A positional marker (`?`,
-/// `$1`) or a substituted one (`$$name`) is `query-params`.
+/// `$1`) is `query-params`.
 pub fn markers(qt: &QueryText) -> Result<Vec<(String, u32)>, Error> {
     let mut out = Vec::new();
     for t in lex_script(&qt.text) {
@@ -265,10 +258,7 @@ pub fn markers(qt: &QueryText) -> Result<Vec<(String, u32)>, Error> {
         };
         match t.kind {
             Tok::Param => match param_of(&qt.text[s]) {
-                Param::Named {
-                    name,
-                    substituted: false,
-                } if !name.bytes().all(|b| b.is_ascii_digit()) => {
+                Param::Named(name) if !name.bytes().all(|b| b.is_ascii_digit()) => {
                     out.push((name.to_string(), t.span.start));
                 }
                 _ => return Err(positional()),

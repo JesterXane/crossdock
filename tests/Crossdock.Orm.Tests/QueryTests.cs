@@ -4,7 +4,7 @@ namespace Crossdock.Orm.Tests;
 
 public sealed class QueryTests
 {
-    private const string Text = "SELECT id, name, price, listed FROM item WHERE brand = $1";
+    private const string Text = "FROM item |> WHERE brand = $1 |> SELECT id, name, price, listed";
 
     private static MemBatchBuilder Items(params (long Id, string Name, decimal? Price)[] rows)
     {
@@ -78,10 +78,10 @@ public sealed class QueryTests
     [Fact]
     public async Task Changes_return_the_rows_affected()
     {
-        var exec = new MemExecutor().AnswerChange("DELETE FROM item WHERE id = $1", 1);
+        var exec = new MemExecutor().AnswerChange("FROM item |> WHERE id = $1 |> DELETE", 1);
         var p = OrmParam.Rent(1);
         p[0] = OrmParam.Int64(9);
-        Assert.Equal(1, await Query.ChangeAsync(exec, "DELETE FROM item WHERE id = $1", p, 1, default));
+        Assert.Equal(1, await Query.ChangeAsync(exec, "FROM item |> WHERE id = $1 |> DELETE", p, 1, default));
         Assert.Equal(9L, exec.Calls[0].Parameters[0].Value);
     }
 
@@ -90,7 +90,7 @@ public sealed class QueryTests
     {
         var exec = new MemExecutor();
         await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-            await Query.ChangeAsync(exec, "DELETE FROM item", OrmParam.Rent(0), 0, default));
+            await Query.ChangeAsync(exec, "FROM item |> DELETE", OrmParam.Rent(0), 0, default));
     }
 
     [Fact]

@@ -641,7 +641,7 @@ public static class PimQueries
     }
 
     /// <summary>The run text of <c>item_by_sku</c>.</summary>
-    public const string ItemBySkuText = "SELECT * FROM pim.item WHERE sku = $sku";
+    public const string ItemBySkuText = "FROM pim.item |> WHERE sku = $sku";
 
     /// <summary>One item by SKU, as a tracked entity.</summary>
     public static global::System.Threading.Tasks.ValueTask<global::System.Collections.Generic.List<Item>> ItemBySkuAsync(
@@ -666,7 +666,7 @@ public static class PimQueries
     }
 
     /// <summary>The run text of <c>names</c>.</summary>
-    public const string NamesText = "\n  SELECT i.name, b.name AS brand\n  FROM pim.item i JOIN pim.brand b ON b.id = i.brand_id\n  WHERE i.sku = $sku AND (i.discontinued_on >= $since OR $since IS NULL)\n";
+    public const string NamesText = "\n  FROM pim.item i\n  |> JOIN pim.brand b ON b.id = i.brand_id\n  |> WHERE i.sku = $sku AND (i.discontinued_on >= $since OR $since IS NULL)\n  |> SELECT i.name, b.name AS brand\n";
 
     /// <summary>An item's name and its brand's, as a view; the start date may be NULL.</summary>
     public static global::System.Threading.Tasks.ValueTask<_rt.Rows<NamesRow>> NamesAsync(
@@ -682,7 +682,7 @@ public static class PimQueries
     }
 
     /// <summary>The run text of <c>units</c>.</summary>
-    public const string UnitsText = "SELECT code FROM pim.unit WHERE kind = $kind";
+    public const string UnitsText = "FROM pim.unit |> WHERE kind = $kind |> SELECT code";
 
     /// <summary>
     /// Units of a kind. The planner seeks the exempt path's index, which the compiler always emits, before it would apply
@@ -699,7 +699,7 @@ public static class PimQueries
     }
 
     /// <summary>The run text of <c>add_brand</c>.</summary>
-    public const string AddBrandText = "INSERT INTO pim.brand (id, name) VALUES ($id, $name)";
+    public const string AddBrandText = "VALUES ($id, $name) |> INSERT INTO pim.brand (id, name)";
 
     /// <summary>A new brand.</summary>
     public static global::System.Threading.Tasks.ValueTask<long> AddBrandAsync(
@@ -715,7 +715,7 @@ public static class PimQueries
     }
 
     /// <summary>The run text of <c>rename</c>.</summary>
-    public const string RenameText = "UPDATE pim.item SET name = $name WHERE id = $id";
+    public const string RenameText = "FROM pim.item |> WHERE id = $id |> UPDATE SET name = $name";
 
     /// <summary>Renames an item.</summary>
     public static global::System.Threading.Tasks.ValueTask<long> RenameAsync(
@@ -731,7 +731,7 @@ public static class PimQueries
     }
 
     /// <summary>The run text of <c>remove_brand</c>.</summary>
-    public const string RemoveBrandText = "DELETE FROM pim.brand WHERE id = $id";
+    public const string RemoveBrandText = "FROM pim.brand |> WHERE id = $id |> DELETE";
 
     /// <summary>Removes a brand.</summary>
     public static global::System.Threading.Tasks.ValueTask<long> RemoveBrandAsync(

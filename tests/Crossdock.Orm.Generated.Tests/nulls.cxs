@@ -19,7 +19,7 @@ table holder {
 }
 
 /// A holder by id.
-query holder_by_id(id int64) returns holder = `SELECT * FROM holder WHERE id = $id`
+query holder_by_id(id int64) returns holder = `FROM holder |> WHERE id = $id`
 
 /// Sets a holder's payload, or clears it with NULL.
-query set_payload(id int64, payload binary?) = `UPDATE holder SET payload = $payload WHERE id = $id`
+query set_payload(id int64, payload binary?) = `FROM holder |> WHERE id = $id |> UPDATE SET payload = $payload`

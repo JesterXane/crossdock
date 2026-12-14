@@ -3,7 +3,7 @@
 //! (planned: DB 25), so this is what CrossDB receives at run time.
 
 use crossdb_catalog::Ident;
-use crossdb_crossql::ast::{Insert, Name, Node, PipeStep, SetExpr, StatementBody, TableRef};
+use crossdb_crossql::ast::{ChangeStep, Name, Node, PipeStep, TableRef};
 use crossdb_crossql::parse::ParsedStatement;
 use orm_compile::ddl::ident;
 
@@ -16,20 +16,14 @@ pub fn run_text(cx: &Context, src: &str, st: &ParsedStatement) -> String {
     for n in st.ast.nodes() {
         match n {
             Node::TableRef(TableRef::Named { name, .. }) => names.push(name),
-            Node::SetExpr(SetExpr::Table(name)) => names.push(name),
-            Node::PipeStep(PipeStep::InsertInto { table, .. }) => names.push(table),
-            Node::Statement(s) => match &s.body {
-                StatementBody::Insert(Insert::Sql { table, .. }) => names.push(table),
-                StatementBody::Update(u) => names.push(&u.table),
-                StatementBody::Delete(d) => names.push(&d.table),
-                StatementBody::Merge(m) => names.push(&m.target),
-                _ => {}
-            },
-            Node::Query(q) => {
-                if let Some(w) = &q.with {
-                    ctes.extend(w.tables.iter().map(|t| &t.name));
-                }
+            Node::PipeStep(PipeStep::Change(
+                ChangeStep::Insert { table, .. } | ChangeStep::Upsert { table, .. },
+            )) => names.push(table),
+            Node::PipeStep(PipeStep::Change(ChangeStep::Merge { target, .. })) => {
+                names.push(target)
             }
+            Node::PipeStep(PipeStep::With(w)) => ctes.extend(w.iter().map(|t| &t.name)),
+            Node::Query(q) => ctes.extend(q.with.iter().map(|t| &t.name)),
             _ => {}
         }
     }

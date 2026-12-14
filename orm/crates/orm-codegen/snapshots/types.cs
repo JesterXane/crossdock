@@ -1399,7 +1399,7 @@ public readonly ref struct SampleSummaryRow : _rt.IRowKind<SampleSummaryRow>
 public static class KindsQueries
 {
     /// <summary>The run text of <c>sample_by_id</c>.</summary>
-    public const string SampleByIdText = "SELECT * FROM kinds.sample WHERE id = $id";
+    public const string SampleByIdText = "FROM kinds.sample |> WHERE id = $id";
 
     /// <summary>Samples by id, as tracked entities.</summary>
     public static global::System.Threading.Tasks.ValueTask<global::System.Collections.Generic.List<Sample>> SampleByIdAsync(
@@ -1424,7 +1424,7 @@ public static class KindsQueries
     }
 
     /// <summary>The run text of <c>sample_summary</c>.</summary>
-    public const string SampleSummaryText = "SELECT caption, remark, total, stamp_tz FROM kinds.sample WHERE id = $id";
+    public const string SampleSummaryText = "FROM kinds.sample |> WHERE id = $id |> SELECT caption, remark, total, stamp_tz";
 
     /// <summary>A few columns as a view, one of them nullable and one encoded.</summary>
     public static global::System.Threading.Tasks.ValueTask<_rt.Rows<SampleSummaryRow>> SampleSummaryAsync(
@@ -1438,7 +1438,7 @@ public static class KindsQueries
     }
 
     /// <summary>The run text of <c>set_many</c>.</summary>
-    public const string SetManyText = "\n  UPDATE kinds.sample\n  SET active = $active, caption = $caption, raw_data = $raw_data, on_day = $on_day, total = $total, json_body = $json_body, remark = $remark,\n      unit_price = $unit_price\n  WHERE id = $id\n";
+    public const string SetManyText = "\n  FROM kinds.sample\n  |> WHERE id = $id\n  |> UPDATE SET active = $active, caption = $caption, raw_data = $raw_data, on_day = $on_day, total = $total,\n       json_body = $json_body, remark = $remark, unit_price = $unit_price\n";
 
     /// <summary>Sets many columns at once: more than seven parameters.</summary>
     public static global::System.Threading.Tasks.ValueTask<long> SetManyAsync(

@@ -73,7 +73,7 @@ fn a_getter_clashes_with_a_string_method() {
 #[test]
 fn a_parameter_named_exec_is_refused() {
     let e = refuse(&format!(
-        "{HEAD}table t {{\n  id  uuid  key\n}}\n\nquery q(exec uuid) returns t = `SELECT * FROM t WHERE id = $exec`\n"
+        "{HEAD}table t {{\n  id  uuid  key\n}}\n\nquery q(exec uuid) returns t = `FROM t |> WHERE id = $exec`\n"
     ));
     assert!(e.starts_with("t.cxs(9,7): "), "{e}");
     assert!(
@@ -85,7 +85,7 @@ fn a_parameter_named_exec_is_refused() {
 #[test]
 fn an_unnamed_result_column_is_refused() {
     let e = refuse(&format!(
-        "{HEAD}table t {{\n  id  uuid  key\n  n   int32\n}}\n\nquery q(id uuid) = `SELECT n + 1 FROM t WHERE id = $id`\n"
+        "{HEAD}table t {{\n  id  uuid  key\n  n   int32\n}}\n\nquery q(id uuid) = `FROM t |> WHERE id = $id |> SELECT n + 1`\n"
     ));
     assert!(e.contains("has no name: give it one with AS"), "{e}");
 }
@@ -103,7 +103,7 @@ fn a_bad_namespace_is_refused() {
 #[test]
 fn a_keyword_parameter_gets_an_at_sign() {
     let src = format!(
-        "{HEAD}table t {{\n  id     uuid  key\n  class  text\n\n  path by_class (class)\n}}\n\nquery q(class text) returns t = `SELECT * FROM t WHERE class = $class`\n"
+        "{HEAD}table t {{\n  id     uuid  key\n  class  text\n\n  path by_class (class)\n}}\n\nquery q(class text) returns t = `FROM t |> WHERE class = $class`\n"
     );
     let code = generate(&src, "T.Orm").unwrap();
     assert!(code.contains("string @class"), "{code}");
@@ -114,7 +114,7 @@ fn a_keyword_parameter_gets_an_at_sign() {
 #[test]
 fn checker_errors_print_in_msbuild_format() {
     let e = generate(
-        &format!("{HEAD}table t {{\n  id  uuid  key\n}}\n\nquery q(id uuid) returns t = `SELECT * FROM t WHERE nope = $id`\n"),
+        &format!("{HEAD}table t {{\n  id  uuid  key\n}}\n\nquery q(id uuid) returns t = `FROM t |> WHERE nope = $id`\n"),
         "T.Orm",
     )
     .unwrap_err()

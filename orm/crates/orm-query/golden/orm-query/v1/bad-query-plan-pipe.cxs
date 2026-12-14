@@ -1,0 +1,36 @@
+format 1
+
+schema s
+
+table t {
+  id  uuid  key
+  n   int64
+}
+
+/// A plan over the planner's node limit: each WITH query reads the one before it twice, and the planner plans a
+/// shared WITH query once per reference.
+query q(id uuid) = `
+WITH
+  w0 AS (FROM t |> WHERE id = $id |> SELECT n),
+  w1 AS (FROM w0 x |> CROSS JOIN w0 y |> SELECT x.n),
+  w2 AS (FROM w1 x |> CROSS JOIN w1 y |> SELECT x.n),
+  w3 AS (FROM w2 x |> CROSS JOIN w2 y |> SELECT x.n),
+  w4 AS (FROM w3 x |> CROSS JOIN w3 y |> SELECT x.n),
+  w5 AS (FROM w4 x |> CROSS JOIN w4 y |> SELECT x.n),
+  w6 AS (FROM w5 x |> CROSS JOIN w5 y |> SELECT x.n),
+  w7 AS (FROM w6 x |> CROSS JOIN w6 y |> SELECT x.n),
+  w8 AS (FROM w7 x |> CROSS JOIN w7 y |> SELECT x.n),
+  w9 AS (FROM w8 x |> CROSS JOIN w8 y |> SELECT x.n),
+  w10 AS (FROM w9 x |> CROSS JOIN w9 y |> SELECT x.n),
+  w11 AS (FROM w10 x |> CROSS JOIN w10 y |> SELECT x.n),
+  w12 AS (FROM w11 x |> CROSS JOIN w11 y |> SELECT x.n),
+  w13 AS (FROM w12 x |> CROSS JOIN w12 y |> SELECT x.n),
+  w14 AS (FROM w13 x |> CROSS JOIN w13 y |> SELECT x.n),
+  w15 AS (FROM w14 x |> CROSS JOIN w14 y |> SELECT x.n),
+  w16 AS (FROM w15 x |> CROSS JOIN w15 y |> SELECT x.n),
+  w17 AS (FROM w16 x |> CROSS JOIN w16 y |> SELECT x.n),
+  w18 AS (FROM w17 x |> CROSS JOIN w17 y |> SELECT x.n),
+  w19 AS (FROM w18 x |> CROSS JOIN w18 y |> SELECT x.n),
+  w20 AS (FROM w19 x |> CROSS JOIN w19 y |> SELECT x.n)
+FROM w20 |> SELECT n
+`

@@ -20,7 +20,7 @@ public sealed class TargetTests : IDisposable
         }
 
         /// A product by its SKU.
-        query product_by_sku(sku text) returns product = `SELECT * FROM product WHERE sku = $sku`
+        query product_by_sku(sku text) returns product = `FROM product |> WHERE sku = $sku`
 
         """;
 

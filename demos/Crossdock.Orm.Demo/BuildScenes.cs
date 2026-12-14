@@ -10,9 +10,9 @@ namespace Crossdock.Orm.Demo;
 internal sealed partial class BuildScenes(Narrator n, BuildFixture fixture)
 {
     /// <summary>A declared query with a misspelled column, appended to the schema file by the error scene.</summary>
-    public const string BadQuery = "query item_by_sku(sku text) returns items = `SELECT * FROM items WHERE skew = $sku`";
+    public const string BadQuery = "query item_by_sku(sku text) returns items = `FROM items |> WHERE skew = $sku`";
 
-    public const string GoodQuery = "query item_by_sku(sku text) returns items = `SELECT * FROM items WHERE sku = $sku`";
+    public const string GoodQuery = "query item_by_sku(sku text) returns items = `FROM items |> WHERE sku = $sku`";
 
     /// <summary>The doc comment the skip scene edits, and its edit.</summary>
     public const string Doc = "/// A sellable item. The BASE level of its pack hierarchy is the each.";

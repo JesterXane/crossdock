@@ -1,11 +1,11 @@
 //! The dynamic builder (wiki ORM-Schema-Format, "Dynamic queries"; decisions 11, 24 and 30), over the golden file
-//! `queries.cxs`: brand, unit and item, with item.brand_id -> brand.id.
+//! `queries-pipe.cxs`: brand, unit and item, with item.brand_id -> brand.id.
 #![forbid(unsafe_code)]
 
 use orm_query::dynamic::{Cmp, Dir, Dynamic};
 use orm_query::{Checked, Rows, StatementKind, code, dump};
 
-const FILE: &str = include_str!("../golden/orm-query/v1/queries.cxs");
+const FILE: &str = include_str!("../golden/orm-query/v1/queries-pipe.cxs");
 
 fn on_big_stack(f: impl FnOnce(&Checked) + Send + 'static) {
     std::thread::Builder::new()
@@ -217,7 +217,7 @@ fn a_prepared_signature_dumps_like_a_declared_one() {
 #[test]
 fn the_run_text_binds_against_the_schema_qualified_catalog() {
     use crossdb_bind::{Session, bind_statement};
-        use crossdb_crossql::parse::parse;
+    use crossdb_crossql::parse::parse;
     on_big_stack(|c| {
         let sig = Dynamic::from(c, "item")
             .unwrap()

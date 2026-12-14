@@ -4,7 +4,7 @@
 
 fn main() {
     for schema in [
-        "../../crates/orm-query/golden/orm-query/v1/queries.cxs",
+        "../../crates/orm-query/golden/orm-query/v1/queries-pipe.cxs",
         "../../../src/Modules/Crossdock.Pim/pim.cxs",
         "../../../src/Modules/Crossdock.Messaging/messaging.cxs",
     ] {

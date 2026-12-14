@@ -7,4 +7,4 @@ table brand {
   name  text  unique
 }
 
-query shout(id uuid) = `SELECT upper(name) FROM brand WHERE id = $id`
+query shout(id uuid) = `FROM brand |> WHERE id = $id |> SELECT upper(name)`

@@ -5,8 +5,8 @@
 fn main() {
     for schema in [
         "../../crates/orm-codegen/snapshots/types.cxs",
-        "../../crates/orm-query/golden/orm-query/v1/queries.cxs",
-        "../../crates/orm-query/golden/orm-query/v1/policies.cxs",
+        "../../crates/orm-query/golden/orm-query/v1/queries-pipe.cxs",
+        "../../crates/orm-query/golden/orm-query/v1/policies-pipe.cxs",
         "../../crates/orm-query/golden/orm-query/v1/query-returns-join.cxs",
         "../../../src/Modules/Crossdock.Pim/pim.cxs",
         "../../../src/Modules/Crossdock.Messaging/messaging.cxs",

@@ -46,15 +46,15 @@ table sample {
 }
 
 /// Samples by id, as tracked entities.
-query sample_by_id(id uuid) returns sample = `SELECT * FROM sample WHERE id = $id`
+query sample_by_id(id uuid) returns sample = `FROM sample |> WHERE id = $id`
 
 /// A few columns as a view, one of them nullable and one encoded.
-query sample_summary(id uuid) = `SELECT caption, remark, total, stamp_tz FROM sample WHERE id = $id`
+query sample_summary(id uuid) = `FROM sample |> WHERE id = $id |> SELECT caption, remark, total, stamp_tz`
 
 /// Sets many columns at once: more than seven parameters.
 query set_many(id uuid, active boolean, caption text, raw_data binary, on_day date, total decimal(18, 2), json_body json, remark text?, unit_price decimal(9, 3)?) = `
-  UPDATE sample
-  SET active = $active, caption = $caption, raw_data = $raw_data, on_day = $on_day, total = $total, json_body = $json_body, remark = $remark,
-      unit_price = $unit_price
-  WHERE id = $id
+  FROM sample
+  |> WHERE id = $id
+  |> UPDATE SET active = $active, caption = $caption, raw_data = $raw_data, on_day = $on_day, total = $total,
+       json_body = $json_body, remark = $remark, unit_price = $unit_price
 `

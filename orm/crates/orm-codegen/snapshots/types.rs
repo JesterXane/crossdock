@@ -1549,7 +1549,7 @@ pub mod queries {
     use ::orm_runtime as _rt;
 
     /// The run text of `sample_by_id`.
-    pub const SAMPLE_BY_ID: &str = "SELECT * FROM kinds.sample WHERE id = $id";
+    pub const SAMPLE_BY_ID: &str = "FROM kinds.sample |> WHERE id = $id";
 
     /// Samples by id, as tracked entities.
     pub fn sample_by_id<E: _rt::Execute>(
@@ -1576,7 +1576,7 @@ pub mod queries {
 
     /// The run text of `sample_summary`.
     pub const SAMPLE_SUMMARY: &str =
-        "SELECT caption, remark, total, stamp_tz FROM kinds.sample WHERE id = $id";
+        "FROM kinds.sample |> WHERE id = $id |> SELECT caption, remark, total, stamp_tz";
 
     /// A few columns as a view, one of them nullable and one encoded.
     pub fn sample_summary<E: _rt::Execute>(
@@ -1589,7 +1589,7 @@ pub mod queries {
     }
 
     /// The run text of `set_many`.
-    pub const SET_MANY: &str = "\n  UPDATE kinds.sample\n  SET active = $active, caption = $caption, raw_data = $raw_data, on_day = $on_day, total = $total, json_body = $json_body, remark = $remark,\n      unit_price = $unit_price\n  WHERE id = $id\n";
+    pub const SET_MANY: &str = "\n  FROM kinds.sample\n  |> WHERE id = $id\n  |> UPDATE SET active = $active, caption = $caption, raw_data = $raw_data, on_day = $on_day, total = $total,\n       json_body = $json_body, remark = $remark, unit_price = $unit_price\n";
 
     /// Sets many columns at once: more than seven parameters.
     #[allow(clippy::too_many_arguments)]

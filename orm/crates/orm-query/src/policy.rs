@@ -1,7 +1,7 @@
 //! CHECK expressions' signatures and step 4, the policy texts (wiki ORM-Schema-Format, "Query checking",
 //! "Restricted languages"; decisions 9 and 20).
 //!
-//! A `row_security` predicate is bound as the condition of `SELECT * FROM t WHERE (<text>)`; a `projection`,
+//! A `row_security` predicate is bound as the condition of `FROM t |> WHERE (<text>)`; a `projection`,
 //! `duality` or `downsample` text binds as one query with no parameters. Each is then checked against its
 //! restricted language, a whitelist over the bound tree. Policy texts are not planned.
 
@@ -9,7 +9,7 @@ use crossdb_bind::bound::{Expr, ExprKind, JoinKind, Op, RelId, RelOp, Statement,
 use crossdb_bind::functions::Kind as FnKind;
 use crossdb_bind::{Session, bind_statement};
 use crossdb_catalog::Ident;
-use crossdb_crossql::ast::StatementBody;
+use crossdb_crossql::ast::Statement as Body;
 use crossdb_crossql::parse::parse;
 use crossdb_crossql::span::Span;
 use crossdb_types::ty::Type;
@@ -78,7 +78,11 @@ impl Wrapped<'_> {
 /// A CHECK expression's signature: its type. The DDL step already bound it, so this can't fail on a file that got
 /// that far; an error is still located in its text.
 pub fn check_expr(cx: &Context, t: &Table, name: &Name, qt: &QueryText) -> Result<CheckSig, Error> {
-    let w = Wrapped::new(qt, "SELECT (", &format!("\n) FROM {}", ident(&t.name.text)));
+    let w = Wrapped::new(
+        qt,
+        &format!("FROM {} |> SELECT (", ident(&t.name.text)),
+        "\n)",
+    );
     let st = w.bind(cx, code::CHECK_BIND, code::CHECK_BIND)?;
     let ty = st
         .results
@@ -114,20 +118,21 @@ fn row_security(
 ) -> Result<PolicySig, Error> {
     let w = Wrapped::new(
         qt,
-        &format!("SELECT * FROM {} WHERE (", ident(&table.text)),
+        &format!("FROM {} |> WHERE (", ident(&table.text)),
         "\n)",
     );
     let st = w.bind(cx, code::QUERY_SYNTAX, code::QUERY_BIND)?;
     let restricted =
         |at: u32, why: &str| Error::new(code::POLICY_RESTRICTED, w.pos(at), why.to_string());
-    // The condition must be the whole text: Project over Filter over the table, nothing else.
+    // The condition must be the whole text: a Filter over the pipe's `FROM t` (a Project of the table's columns),
+    // nothing else.
     let tree = &st.tree;
     let shape = st.results.first().and_then(|&root| {
-        let r = tree.rel(root);
-        let f = tree.rel(*r.inputs.first()?);
-        let t = tree.rel(*f.inputs.first()?);
-        (matches!(r.op, RelOp::Project { distinct: false })
-            && matches!(f.op, RelOp::Filter)
+        let f = tree.rel(root);
+        let p = tree.rel(*f.inputs.first()?);
+        let t = tree.rel(*p.inputs.first()?);
+        (matches!(f.op, RelOp::Filter)
+            && matches!(p.op, RelOp::Project { distinct: false })
             && matches!(t.op, RelOp::Table(_))
             && tree.rels.len() == 3)
             .then(|| f.exprs[0])
@@ -156,7 +161,7 @@ fn row_security(
 fn declarative(cx: &Context, p: &Policy, qt: &QueryText) -> Result<PolicySig, Error> {
     let at = |o: u32| text::pos(qt, o as usize);
     let parsed = parse_one(qt)?;
-    if !matches!(parsed.ast[parsed.root].body, StatementBody::Query(_)) {
+    if !matches!(parsed.ast[parsed.root], Body::Query(_)) {
         return Err(Error::new(
             code::QUERY_KIND,
             at(parsed.span.start),
@@ -329,6 +334,7 @@ impl Walk<'_> {
             ExprKind::Current => no("`@`"),
             ExprKind::Subquery { .. } => no("a subquery"),
             ExprKind::PatternColumn { .. } => no("a pattern variable's column"),
+            ExprKind::Local { .. } => no("a path's element"),
             ExprKind::Cast { expr, .. } => self.expr(*expr),
             ExprKind::Collate(x) => self.expr(*x),
             ExprKind::Op { op, args, .. } => {
@@ -410,15 +416,16 @@ fn rel_name(op: &RelOp) -> &'static str {
         RelOp::Limit { .. } => "LIMIT or OFFSET",
         RelOp::SetOp { .. } => "a set operation",
         RelOp::Cte { .. } | RelOp::CteRef => "WITH",
-        RelOp::Match { .. } => "MATCH",
+        RelOp::NodeScan { .. } | RelOp::Expand { .. } | RelOp::PathSearch { .. } => "MATCH",
         RelOp::MatchRecognize(_) => "MATCH_RECOGNIZE",
         RelOp::Sample { .. } => "sampling",
         RelOp::Insert { .. }
         | RelOp::Update { .. }
         | RelOp::Delete { .. }
         | RelOp::Truncate { .. }
+        | RelOp::Upsert { .. }
         | RelOp::Merge { .. }
-        | RelOp::GraphChange { .. }
+        | RelOp::GraphWrite { .. }
         | RelOp::CreateTableAs { .. } => "a data change",
         _ => "this operator",
     }

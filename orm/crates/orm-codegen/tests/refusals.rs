@@ -42,7 +42,7 @@ fn a_getter_clashes_with_a_setter() {
 #[test]
 fn a_result_column_needs_a_name() {
     let e = refuse(&format!(
-        "{HEAD}table t {{\n  id    uuid  key\n  name  text\n}}\n\nquery shout(id uuid) = `SELECT upper(name) FROM t WHERE id = $id`\n"
+        "{HEAD}table t {{\n  id    uuid  key\n  name  text\n}}\n\nquery shout(id uuid) = `FROM t |> WHERE id = $id |> SELECT upper(name)`\n"
     ));
     assert!(e.starts_with("t.cxs:10:7: "), "{e}");
     assert!(
@@ -54,7 +54,7 @@ fn a_result_column_needs_a_name() {
 #[test]
 fn result_columns_need_distinct_names() {
     let e = refuse(&format!(
-        "{HEAD}table t {{\n  id    uuid  key\n  name  text\n}}\n\nquery twice(id uuid) = `SELECT name, name FROM t WHERE id = $id`\n"
+        "{HEAD}table t {{\n  id    uuid  key\n  name  text\n}}\n\nquery twice(id uuid) = `FROM t |> WHERE id = $id |> SELECT name, name`\n"
     ));
     assert!(e.contains("result column 2 (name)"), "{e}");
 }
@@ -62,7 +62,7 @@ fn result_columns_need_distinct_names() {
 #[test]
 fn a_check_refusal_keeps_its_own_code() {
     let src = format!(
-        "{HEAD}table t {{\n  id  uuid  key\n}}\n\nquery q(id uuid) = `SELECT nope FROM t WHERE id = $id`\n"
+        "{HEAD}table t {{\n  id  uuid  key\n}}\n\nquery q(id uuid) = `FROM t |> WHERE id = $id |> SELECT nope`\n"
     );
     let src = src.into_bytes();
     let code = std::thread::Builder::new()
