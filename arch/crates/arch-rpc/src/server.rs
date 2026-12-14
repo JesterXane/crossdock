@@ -192,6 +192,9 @@ fn status_fields(headers: &mut Headers, end: &Result<(), Failure>) {
         Err(f) => {
             headers.set("grpc-status", f.status.0.to_string());
             headers.set("grpc-message", percent_encode(&f.message));
+            if let Some(p) = f.pushback {
+                headers.set(arch_wire::RETRY_PUSHBACK_FIELD, p.write());
+            }
         }
     }
 }

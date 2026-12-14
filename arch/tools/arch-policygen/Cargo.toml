@@ -1,0 +1,17 @@
+[package]
+name = "arch-policygen"
+description = "Generates the resilience policies (Policies.g.cs and arch-resilience's policies.rs) from contracts/policies.cxr, and checks they are current (ARCH 13, JAM-680)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "checks"
+
+[dependencies]
+arch-policy = { path = "../../crates/arch-policy" }
+
+[dev-dependencies]
+arch-resilience = { path = "../../crates/arch-resilience" }

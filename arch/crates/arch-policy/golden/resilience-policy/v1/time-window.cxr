@@ -1,0 +1,12 @@
+format: 1
+
+policies:
+  - name: slow-tolerant
+    breaker:
+      window: time 60s
+      minimum-calls: 10
+      failure-rate: 25%
+      slow-call-rate: 80%
+      slow-call-duration: 250ms
+      open-wait: 5s
+      half-open-calls: 3

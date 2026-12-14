@@ -1,0 +1,27 @@
+# A full bulkhead queues for 30 ms; a released permit goes to the first in the queue; a queued attempt expires as bulkhead-full.
+resilience-vectors: 1
+policy: queue
+seed: 14
+
+0 start a
+  attempt a 1
+1 start b
+  queued b 1
+2 start c
+  queued c 1
+10 end a 1 OK
+  done a OK
+  attempt b 1
+50 tick
+  reject c bulkhead-full
+60 end b 1 OK
+  done b OK
+61 start d
+  attempt d 1
+62 start e
+  queued e 1
+80 cancel d
+  done d CANCELLED
+  attempt e 1
+81 end e 1 OK
+  done e OK

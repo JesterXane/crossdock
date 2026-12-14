@@ -1,0 +1,38 @@
+# Two probes: both must end before the breaker decides; a third attempt is rejected meanwhile. 1 of 2 failed is 50%, which reopens it.
+resilience-vectors: 1
+policy: probes
+seed: 3
+
+0 start a
+  attempt a 1
+1 end a 1 UNAVAILABLE
+  done a UNAVAILABLE
+2 start b
+  attempt b 1
+3 end b 1 UNAVAILABLE
+  done b UNAVAILABLE
+4 start c
+  attempt c 1
+5 end c 1 OK
+  done c OK
+6 start d
+  attempt d 1
+7 end d 1 OK
+  breaker open
+  done d OK
+8 start e
+  reject e breaker-open
+1008 start f
+  breaker half-open
+  attempt f 1
+1009 start g
+  attempt g 1
+1010 start h
+  reject h breaker-open
+1011 end f 1 OK
+  done f OK
+1012 end g 1 UNAVAILABLE
+  breaker open
+  done g UNAVAILABLE
+1013 start i
+  reject i breaker-open

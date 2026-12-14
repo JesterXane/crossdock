@@ -1,0 +1,7 @@
+policy a
+  retry max-attempts=10 initial-backoff=0ms max-backoff=3600000ms multiplier=1.5 jitter=full
+  budget percent=0% min-per-second=0 window=60s
+policy b-2
+  bulkhead max-concurrent=10000 max-wait=3600000ms
+  retry max-attempts=2 initial-backoff=5ms max-backoff=5ms multiplier=2.25 jitter=full
+  budget percent=100% min-per-second=1000 window=1s

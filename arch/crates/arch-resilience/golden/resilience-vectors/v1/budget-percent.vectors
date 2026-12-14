@@ -1,0 +1,36 @@
+# Budget percent 50, no floor: each two first attempts allow one retry in the 1 s window.
+resilience-vectors: 1
+policy: budget
+seed: 13
+
+0 start a
+  attempt a 1
+0 start b
+  attempt b 1
+0 start c
+  attempt c 1
+0 start d
+  attempt d 1
+1 end a 1 UNAVAILABLE
+  wait a 0
+1 end b 1 UNAVAILABLE
+  attempt a 2
+  wait b 0
+1 end c 1 UNAVAILABLE
+  attempt b 2
+  done c UNAVAILABLE budget-exhausted
+1 tick
+2 end a 2 OK
+  done a OK
+2 end b 2 OK
+  done b OK
+1000 start e
+  attempt e 1
+1001 end e 1 UNAVAILABLE
+  done e UNAVAILABLE budget-exhausted
+1002 start f
+  attempt f 1
+1003 start g
+  attempt g 1
+1004 end f 1 UNAVAILABLE
+  wait f 0

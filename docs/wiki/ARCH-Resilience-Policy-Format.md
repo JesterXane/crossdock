@@ -51,7 +51,7 @@ policies:
       multiplier: 2
       jitter: full
     budget:
-      percent: 10
+      percent: 10%
       min-per-second: 10
       window: 10s
   - name: outbox-publish
@@ -229,12 +229,12 @@ An attempt that failed is tried again only if all of these hold (decision 8):
 1. Its status is `UNAVAILABLE`, and it carried no pushback that forbids retries (below). No other status is retried; `RESOURCE_EXHAUSTED` never is.
 2. The call can be replayed. Every unary call can: a query, and a `@command`, which always carries its `IdempotencyKey` as `idempotency-key` (wiki [ARCH-Contract-IDL-Format](ARCH-Contract-IDL-Format), `@command`; CLAUDE.md rule 4). A streaming call can only until it has received its first message. The pipeline keeps the messages it sent, up to the rpc/1 message size limit in all, and sends them again on the next attempt; a call that sent more is not retried.
 3. Fewer than `max-attempts` attempts have been made.
-4. The budget has room ([Retry budget](#retry-budget)); otherwise the call ends with this attempt's status and counts `resilience.rejected` with `reason` `budget-exhausted`.
-5. The wait before the next attempt ends before the call's deadline.
+4. The wait before the next attempt (below) ends before the call's deadline; otherwise the call ends with this attempt's status.
+5. The budget has room ([Retry budget](#retry-budget)); otherwise the call ends with this attempt's status and counts `resilience.rejected` with `reason` `budget-exhausted`. The budget is asked last, so a retry that is not made for another reason takes nothing from it.
 
 The wait is the backoff with jitter ([Backoff and jitter](#backoff-and-jitter)), unless the server sent a pushback:
 
-- **Pushback** (rpc/1 revision 1.2, wiki ARCH-RPC-Format, "Retry pushback"). A trailer `grpc-retry-pushback-ms` that holds a non-negative decimal integer sets the wait to exactly that many milliseconds; the backoff is not used for this wait, and the next backoff continues from where it was. A negative or unparseable value means the server asks the client not to retry, so the call ends with this attempt's status. This is gRPC's rule in [A6: gRPC Retry Design](https://github.com/grpc/proposal/blob/master/A6-client-retries.md), "Pushback".
+- **Pushback** (rpc/1 revision 1.2, wiki ARCH-RPC-Format, "Retry pushback"). A trailer `grpc-retry-pushback-ms` that holds a non-negative decimal integer sets the wait to exactly that many milliseconds, and the backoff of a later retry of the same call starts again from `initial-backoff` ("For subsequent retries, the delay period will be reset to the `initialBackoff` setting"). A negative or unparseable value means the server asks the client not to retry, so the call ends with this attempt's status. This is gRPC's rule in [A6: gRPC Retry Design](https://github.com/grpc/proposal/blob/master/A6-client-retries.md), "Pushback".
 
 Each attempt after the first counts one `resilience.retried`.
 
@@ -250,9 +250,9 @@ With `standard` (10%, 10 per second, 10 s), a dependency that gets 1,000 calls i
 
 ### Backoff and jitter
 
-- **Backoff.** Before attempt n + 1 (n ≥ 1 failed attempts), the backoff is `min(max-backoff, floor(initial-backoff × m^(n−1) / 100^(n−1)))`, where m is the multiplier in hundredths. It is computed exactly in integers, and once a value reaches `max-backoff` every later one is `max-backoff`.
+- **Backoff.** The k-th backoff of a call (k = 0 for its first retry, and back to 0 after a pushback) is `min(max-backoff, floor(initial-backoff × m^k / 100^k))`, where m is the multiplier in hundredths. It is computed exactly in integers, and once a value reaches `max-backoff` every later one is `max-backoff`.
 - **Full jitter.** The wait is a uniformly random whole number of milliseconds from 0 to the backoff, both ends included: `in_range(0, backoff)`.
-- **The generator.** Xoshiro256** seeded through SplitMix64, as `crossdb-prims` implements it (`crossdb/crates/crossdb-prims/src/rng.rs`, `Xoshiro256StarStar::seed_from_u64`), and `in_range(low, high)` is `low + below(high − low + 1)` with Lemire's multiply-and-reject `below` ("Fast Random Integer Generation in an Interval", ACM TOMACS 29(1), 2019), exactly as `rng.rs` does it. The C# twin implements the same three functions bit for bit (decision 2). Each pipeline has its own generator. A process seeds it once from `crossdb_sys::random_bytes` in Rust and `System.Security.Cryptography.RandomNumberGenerator` in C#; tests and demos seed it from the simulation seed. Draws are taken one per scheduled retry, in the order the retries are scheduled.
+- **The generator.** Xoshiro256** seeded through SplitMix64, as `crossdb-prims` implements it (`crossdb/crates/crossdb-prims/src/rng.rs`, `Xoshiro256StarStar::seed_from_u64`), and `in_range(low, high)` is `low + below(high − low + 1)` with Lemire's multiply-and-reject `below` ("Fast Random Integer Generation in an Interval", ACM TOMACS 29(1), 2019), exactly as `rng.rs` does it. The C# twin implements the same three functions bit for bit (decision 2). Each pipeline has its own generator. A process seeds it once from `crossdb_sys::random_bytes` in Rust and `System.Security.Cryptography.RandomNumberGenerator` in C#; tests and demos seed it from the simulation seed. One draw is taken for each backoff used, in the order the retries are scheduled; a wait set by a pushback takes none.
 
 MSG 5 uses the same full jitter through the same generator, with its own stored policy values; its backoff keeps its MSG 5 definition.
 
@@ -295,13 +295,13 @@ seed: 7
 0 start a
   attempt a 1
 5 end a 1 UNAVAILABLE
-  wait a 13
-18 tick
+  wait a 14
+40 tick
   attempt a 2
-20 end a 2 UNAVAILABLE
-  done a UNAVAILABLE
+42 end a 2 UNAVAILABLE
   breaker open
-21 start b
+  done a UNAVAILABLE
+43 start b
   reject b breaker-open
 ```
 
@@ -319,6 +319,8 @@ A step is `<t> <event>`, where t is milliseconds on the simulated clock (a decim
 | `cancel <call>` | The caller cancels the call |
 | `tick` | Nothing happens, apart from what falls due |
 
+**The order of emitted lines.** Each due item, and then the step's own event, is handled in full, one after another. Handling one gives its own lines first: an attempt's `timeout`, then the breaker line its outcome causes, then the call's `wait`, `done` or `reject`. Then, if it gave back a bulkhead permit, the `attempt` line of the queued attempt that takes it. A call's first attempt is decided when it starts: its `reject`, `queued` or `attempt` line. A retry's attempt is decided when its wait ends. An attempt the caller's deadline ends gives `done <call> DEADLINE_EXCEEDED`; a call whose deadline has passed when it starts gives `reject <call> deadline`.
+
 Emitted lines:
 
 | Line | Meaning |
@@ -335,7 +337,7 @@ A file that breaks the grammar is an error in both test suites, with its line nu
 
 ## Golden files
 
-- `arch/crates/arch-policy/golden/resilience-policy/v1/`: `<name>.cxr` catalogs, each with `<name>.expected` (the parsed policies in a fixed text form) or, for names starting with `bad-`, `<name>.error` (`line:column: message`).
+- `arch/crates/arch-policy/golden/resilience-policy/v1/`: `<name>.cxr` catalogs, each with `<name>.expected` (the parsed policies in a fixed text form) or, for names starting with `bad-`, `<name>.error` (the error code, then `line:column`).
 - `arch/crates/arch-resilience/golden/resilience-vectors/v1/`: `policies.cxr` and the `*.vectors` files.
 
 Both folders are append-only and registered in `arch/formats.txt`, so `crossdb-policy formats --root arch` freezes them. Git treats them as binary (`.gitattributes`), so line endings are never converted.

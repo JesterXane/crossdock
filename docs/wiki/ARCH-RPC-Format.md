@@ -136,7 +136,7 @@ Revision 1.2 (ARCH 13) adds one optional response trailer, from gRPC's [A6: gRPC
 - **`grpc-retry-pushback-ms`:** sent only with a status other than `OK`, beside `grpc-status`. Its value is a signed 32-bit decimal integer in ASCII with no unnecessary leading zeros. A non-negative value asks the client to wait exactly that many milliseconds before it retries; a negative value asks it not to retry. A client reads a value that is not of that form as "do not retry", as A6 does.
 - **Server side.** A handler sets it on its failure (`Failure::with_pushback` in Rust, `RpcException.PushbackMs` in C#); the server writes it in the trailers. A server never sends it on its own.
 - **Client side.** The client passes the value it received, or its absence, to the caller with the failure. Only the resilience pipeline acts on it (wiki [ARCH-Resilience-Policy-Format](ARCH-Resilience-Policy-Format), "Retry"). An ARCH 7 or ARCH 8 peer ignores it, since a reader ignores trailer fields it does not know.
-- **Golden cases.** `pushback-<name>.trailers` (the trailer lines, as `meta-<name>.headers` are written) and `pushback-<name>.value` (`wait <ms>`, `no-retry`, or empty when the trailer is absent), appended to `v1/`.
+- **Golden cases.** `pushback-<name>.trailers` (the trailer lines, as `meta-<name>.headers` are written) and `pushback-<name>.pushback` (`wait <ms>`, `no-retry`, or empty when the trailer is absent), appended to `v1/`.
 
 ### Commands
 

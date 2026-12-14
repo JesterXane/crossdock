@@ -77,6 +77,9 @@ impl fmt::Display for Status {
 pub struct Failure {
     pub status: Status,
     pub message: String,
+    /// The server's retry pushback (rpc/1 revision 1.2, `grpc-retry-pushback-ms`): sent by a server whose handler
+    /// set it, and passed to the caller by a client that received it. Only the resilience pipeline acts on it.
+    pub pushback: Option<RetryPushback>,
 }
 
 impl Failure {
@@ -84,6 +87,53 @@ impl Failure {
         Failure {
             status,
             message: message.into(),
+            pushback: None,
+        }
+    }
+
+    /// The same failure with a retry pushback for the client (wiki ARCH-RPC-Format, "Retry pushback").
+    pub fn with_pushback(mut self, pushback: RetryPushback) -> Failure {
+        self.pushback = Some(pushback);
+        self
+    }
+}
+
+/// The trailer field of rpc/1 revision 1.2 (ARCH 13).
+pub const RETRY_PUSHBACK_FIELD: &str = "grpc-retry-pushback-ms";
+
+/// A server's retry pushback ([gRPC A6](https://github.com/grpc/proposal/blob/master/A6-client-retries.md),
+/// "Pushback"; wiki ARCH-RPC-Format, "Retry pushback").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryPushback {
+    /// Retry after exactly this many milliseconds.
+    Wait(u32),
+    /// Do not retry: a negative value, or one that is not a signed 32-bit decimal.
+    NoRetry,
+}
+
+impl RetryPushback {
+    /// Reads a field value: a signed 32-bit decimal in ASCII with no unnecessary leading zeros. A negative value, or
+    /// one not of that form, is [`RetryPushback::NoRetry`], as A6 says.
+    pub fn read(value: &[u8]) -> RetryPushback {
+        let Ok(text) = std::str::from_utf8(value) else {
+            return RetryPushback::NoRetry;
+        };
+        let digits = text.strip_prefix('-').unwrap_or(text);
+        let well_formed = !digits.is_empty()
+            && digits.bytes().all(|b| b.is_ascii_digit())
+            && !(digits.len() > 1 && digits.starts_with('0'))
+            && !(text.starts_with('-') && digits == "0");
+        match text.parse::<i32>() {
+            Ok(v) if well_formed && v >= 0 => RetryPushback::Wait(v as u32),
+            _ => RetryPushback::NoRetry,
+        }
+    }
+
+    /// The field value a server writes: the milliseconds, or `-1` for "do not retry".
+    pub fn write(self) -> String {
+        match self {
+            RetryPushback::Wait(ms) => ms.min(i32::MAX as u32).to_string(),
+            RetryPushback::NoRetry => "-1".to_string(),
         }
     }
 }
@@ -225,6 +275,42 @@ pub fn format_timeout(left: Duration) -> String {
         }
     }
     format!("{MAX}H")
+}
+
+#[cfg(test)]
+mod pushback_tests {
+    use super::RetryPushback;
+
+    #[test]
+    fn pushback_values() {
+        assert_eq!(RetryPushback::read(b"0"), RetryPushback::Wait(0));
+        assert_eq!(RetryPushback::read(b"250"), RetryPushback::Wait(250));
+        assert_eq!(
+            RetryPushback::read(b"2147483647"),
+            RetryPushback::Wait(2_147_483_647)
+        );
+        for bad in [
+            "-1",
+            "-0",
+            "",
+            "007",
+            "1.5",
+            " 1",
+            "2147483648",
+            "+1",
+            "abc",
+            "-2147483648",
+        ] {
+            assert_eq!(
+                RetryPushback::read(bad.as_bytes()),
+                RetryPushback::NoRetry,
+                "{bad:?}"
+            );
+        }
+        assert_eq!(RetryPushback::read(&[0xff]), RetryPushback::NoRetry);
+        assert_eq!(RetryPushback::Wait(250).write(), "250");
+        assert_eq!(RetryPushback::NoRetry.write(), "-1");
+    }
 }
 
 #[cfg(test)]

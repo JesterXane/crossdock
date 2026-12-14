@@ -1,0 +1,40 @@
+# A time window: outcomes older than its 2 s leave it; slow calls (over 30 ms) count toward the slow-call rate, and 3 slow of 6 (50%) open it.
+resilience-vectors: 1
+policy: timed
+seed: 21
+
+0 start a
+  attempt a 1
+40 end a 1 OK
+  done a OK
+100 start b
+  attempt b 1
+200 end b 1 UNAVAILABLE
+  done b UNAVAILABLE
+2100 start c
+  attempt c 1
+2110 end c 1 OK
+  done c OK
+2200 start d
+  attempt d 1
+2210 end d 1 UNAVAILABLE
+  done d UNAVAILABLE
+2300 start e
+  attempt e 1
+2310 end e 1 OK
+  done e OK
+2400 start f
+  attempt f 1
+2440 end f 1 OK
+  done f OK
+2500 start g
+  attempt g 1
+2550 end g 1 OK
+  done g OK
+2600 start h
+  attempt h 1
+2650 end h 1 OK
+  breaker open
+  done h OK
+2700 start i
+  reject i breaker-open

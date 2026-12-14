@@ -1,0 +1,19 @@
+# With max-wait 0ms a full bulkhead rejects at once; a permit given back is free for the next call.
+resilience-vectors: 1
+policy: no-wait
+seed: 15
+
+0 start a
+  attempt a 1
+0 start b
+  attempt b 1
+1 start c
+  reject c bulkhead-full
+2 end a 1 UNAVAILABLE
+  done a UNAVAILABLE
+3 start d
+  attempt d 1
+4 end b 1 OK
+  done b OK
+4 end d 1 OK
+  done d OK

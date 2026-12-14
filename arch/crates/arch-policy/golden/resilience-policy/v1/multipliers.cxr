@@ -1,0 +1,28 @@
+format: 1
+
+policies:
+  - name: a
+    retry:
+      max-attempts: 10
+      initial-backoff: 0ms
+      max-backoff: 3600s
+      multiplier: 1.5
+      jitter: full
+    budget:
+      percent: 0%
+      min-per-second: 0
+      window: 60s
+  - name: b-2
+    retry:
+      max-attempts: 2
+      initial-backoff: 5ms
+      max-backoff: 5ms
+      multiplier: 2.25
+      jitter: full
+    budget:
+      percent: 100%
+      min-per-second: 1000
+      window: 1s
+    bulkhead:
+      max-concurrent: 10000
+      max-wait: 3600s

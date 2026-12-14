@@ -1,0 +1,38 @@
+# Two probes that succeed close the breaker; a probe the caller cancels gives back its place.
+resilience-vectors: 1
+policy: probes
+seed: 4
+
+0 start a
+  attempt a 1
+1 end a 1 UNAVAILABLE
+  done a UNAVAILABLE
+2 start b
+  attempt b 1
+3 end b 1 UNAVAILABLE
+  done b UNAVAILABLE
+4 start c
+  attempt c 1
+5 end c 1 UNAVAILABLE
+  done c UNAVAILABLE
+6 start d
+  attempt d 1
+7 end d 1 UNAVAILABLE
+  breaker open
+  done d UNAVAILABLE
+1007 start e
+  breaker half-open
+  attempt e 1
+1008 start f
+  attempt f 1
+1009 cancel f
+  done f CANCELLED
+1010 start g
+  attempt g 1
+1011 end e 1 OK
+  done e OK
+1012 end g 1 OK
+  breaker closed
+  done g OK
+1013 start h
+  attempt h 1

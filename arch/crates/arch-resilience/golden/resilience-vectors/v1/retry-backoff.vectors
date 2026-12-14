@@ -1,0 +1,33 @@
+# Backoff doubles from 100 ms to its 1 s cap with full jitter (waits up to 100, 200, 400, 800); max-attempts 5 ends the call; INTERNAL and RESOURCE_EXHAUSTED are not retried.
+resilience-vectors: 1
+policy: pushback
+seed: 11
+
+0 start a
+  attempt a 1
+0 end a 1 UNAVAILABLE
+  wait a 22
+1000 tick
+  attempt a 2
+1000 end a 2 UNAVAILABLE
+  wait a 17
+2000 tick
+  attempt a 3
+2000 end a 3 UNAVAILABLE
+  wait a 98
+3000 tick
+  attempt a 4
+3000 end a 4 UNAVAILABLE
+  wait a 355
+4000 tick
+  attempt a 5
+4000 end a 5 UNAVAILABLE
+  done a UNAVAILABLE
+4500 start b
+  attempt b 1
+4500 end b 1 INTERNAL
+  done b INTERNAL
+4501 start c
+  attempt c 1
+4501 end c 1 RESOURCE_EXHAUSTED
+  done c RESOURCE_EXHAUSTED

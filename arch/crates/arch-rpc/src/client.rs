@@ -118,12 +118,19 @@ fn status_in(h: &Headers) -> Option<Result<(), Failure>> {
             ),
         )),
         Some(0) => Ok(()),
-        Some(c) => Err(Failure::new(
-            Status(c),
-            h.get("grpc-message")
-                .map(percent_decode)
-                .unwrap_or_default(),
-        )),
+        Some(c) => {
+            let f = Failure::new(
+                Status(c),
+                h.get("grpc-message")
+                    .map(percent_decode)
+                    .unwrap_or_default(),
+            );
+            // rpc/1 revision 1.2: the server's retry pushback, passed on with the failure.
+            Err(match h.get(arch_wire::RETRY_PUSHBACK_FIELD) {
+                Some(v) => f.with_pushback(arch_wire::RetryPushback::read(v)),
+                None => f,
+            })
+        }
     })
 }
 

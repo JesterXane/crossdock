@@ -88,6 +88,7 @@ dependencies = [
  "arch-chassis",
  "arch-descriptor",
  "arch-msbuild",
+ "arch-policy",
  "arch-problems",
  "arch-topology",
  "crossdb-policy",
@@ -167,10 +168,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "arch-policy"
+version = "0.1.0"
+dependencies = [
+ "decl-lex",
+]
+
+[[package]]
+name = "arch-policygen"
+version = "0.1.0"
+dependencies = [
+ "arch-policy",
+ "arch-resilience",
+]
+
+[[package]]
 name = "arch-problems"
 version = "0.1.0"
 dependencies = [
  "decl-lex",
+]
+
+[[package]]
+name = "arch-resilience"
+version = "0.1.0"
+dependencies = [
+ "arch-chassis",
+ "arch-http",
+ "arch-policy",
+ "arch-rpc",
+ "arch-wire",
+ "arch-wire-compile",
+ "arch-wire-compile-kernel",
+ "arch-wire-compile-sample",
+ "crossdb-prims",
+ "crossdb-rt",
+ "crossdb-sys",
+ "crossdb-types",
 ]
 
 [[package]]
