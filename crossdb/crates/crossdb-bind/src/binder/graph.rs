@@ -10,8 +10,8 @@ use crossdb_types::ty::Type;
 
 use super::{Binder, Cx, Entry, Result, Scope, ident, name};
 use crate::bound::{
-    Action, Column, Count, EdgeTest, ExprId, ExprKind, GraphWrite, HopStep, LabelTree,
-    Model, NodeTest, ObjectRef, PathMode, PathSelect, RelId, RelOp, Repeat,
+    Action, Column, Count, EdgeTest, ExprId, ExprKind, GraphWrite, HopStep, LabelTree, Model,
+    NodeTest, ObjectRef, PathMode, PathSelect, RelId, RelOp, Repeat,
 };
 use crate::error::Code;
 use crate::types::Ty;
@@ -28,7 +28,12 @@ struct Unit {
 
 impl Binder<'_> {
     /// The graph a step reads: its `ON`, else the graph `|> USE` set, else `CQ-GRAPH-0002` (decision 24q).
-    fn step_graph(&self, on: Option<&ast::Name>, span: Span, word: &str) -> Result<Arc<PropertyGraph>> {
+    fn step_graph(
+        &self,
+        on: Option<&ast::Name>,
+        span: Span,
+        word: &str,
+    ) -> Result<Arc<PropertyGraph>> {
         if let Some(n) = on {
             return self.graph_named(&name(n), n.span);
         }
@@ -42,7 +47,7 @@ impl Binder<'_> {
     }
 
     /// A label expression as a tree (decision 24h).
-    fn label_tree(&self, le: ast::Id<LabelExpr>) -> LabelTree {
+    pub fn label_tree(&self, le: ast::Id<LabelExpr>) -> LabelTree {
         match &self.ast[le] {
             LabelExpr::Name(n) => LabelTree::Name(ident(n)),
             LabelExpr::Any => LabelTree::Wildcard,
@@ -250,9 +255,10 @@ impl Binder<'_> {
                 format!("{word} starts at the node the last graph step bound, and no graph step comes before it"),
             ));
         };
-        let found = self.columns(rel).iter().enumerate().find(|(_, c)| {
-            c.ty == Type::Node && c.name.as_ref().is_some_and(|n| n.matches(&v))
-        });
+        let found =
+            self.columns(rel).iter().enumerate().find(|(_, c)| {
+                c.ty == Type::Node && c.name.as_ref().is_some_and(|n| n.matches(&v))
+            });
         match found.and_then(|(i, c)| self.elems_of(c).map(|(g, t)| (i, g, t))) {
             Some(x) => Ok(x),
             None => Err(self.err(
@@ -328,9 +334,10 @@ impl Binder<'_> {
         let to_labels = hop.to_filter.labels.map(|l| self.label_tree(l));
         let v = ident(&hop.to);
         // FOLLOW to a node already bound closes a cycle (decision 24e).
-        let bound = self.columns(rel).iter().position(|c| {
-            c.name.as_ref().is_some_and(|n| n.matches(&v))
-        });
+        let bound = self
+            .columns(rel)
+            .iter()
+            .position(|c| c.name.as_ref().is_some_and(|n| n.matches(&v)));
         let mut to_tables = Self::tables_of_labels(&g, false, to_labels.as_ref(), ends.into_iter());
         if let Some(k) = bound {
             let c = self.columns(rel)[k].clone();
@@ -577,7 +584,8 @@ impl Binder<'_> {
         let to = ident(&st.to);
         self.fresh(&to, st.to.span)?;
         let to_labels = st.to_labels.map(|l| self.label_tree(l));
-        let to_tables = Self::tables_of_labels(&g, false, to_labels.as_ref(), unit.ends.iter().copied());
+        let to_tables =
+            Self::tables_of_labels(&g, false, to_labels.as_ref(), unit.ends.iter().copied());
         let mut cols = self.columns(rel).to_vec();
         let to_col = Self::element_column(
             &g,
@@ -929,7 +937,10 @@ impl Binder<'_> {
                 return Err(self.err(
                     Code::Graph0006,
                     t.span,
-                    format!("the label {l} isn't on {kind} table {tn} of graph {}", g.name),
+                    format!(
+                        "the label {l} isn't on {kind} table {tn} of graph {}",
+                        g.name
+                    ),
                 ));
             }
         }
@@ -955,7 +966,10 @@ impl Binder<'_> {
                 self.err(
                     Code::Name0002,
                     p.span,
-                    format!("property {f} of {} is computed, not a column: it can't be written", t.alias),
+                    format!(
+                        "property {f} of {} is computed, not a column: it can't be written",
+                        t.alias
+                    ),
                 )
             }),
             None => Err(self.err(
@@ -1043,21 +1057,13 @@ impl Binder<'_> {
             .iter()
             .position(|c| c.name.as_ref().is_some_and(|x| x.matches(&n)))
         else {
-            return Err(self.err(
-                Code::Name0002,
-                v.span,
-                format!("no variable is named {n}"),
-            ));
+            return Err(self.err(Code::Name0002, v.span, format!("no variable is named {n}")));
         };
         let c = &self.columns(rel)[k];
         let want = if edge { Type::Edge } else { Type::Node };
         if c.ty != want {
             let what = if edge { "an edge" } else { "a node" };
-            return Err(self.err(
-                Code::Graph0004,
-                v.span,
-                format!("{n} isn't {what}"),
-            ));
+            return Err(self.err(Code::Graph0004, v.span, format!("{n} isn't {what}")));
         }
         let (g, tables) = self.elems_of(c).ok_or_else(|| {
             self.err(
@@ -1086,14 +1092,23 @@ impl Binder<'_> {
             return Err(self.err(
                 Code::Graph0004,
                 to.span,
-                format!("{} and {} are nodes of different graphs", ident(from), ident(to)),
+                format!(
+                    "{} and {} are nodes of different graphs",
+                    ident(from),
+                    ident(to)
+                ),
             ));
         }
         let k = self.write_table(&g, true, label, table)?;
         let e = g.edges[k].clone();
         if let Some((src, dst)) = &e.endpoints {
-            for (var, tables, end, word) in [(from, &f_tables, src, "source"), (to, &t_tables, dst, "destination")] {
-                let ok = tables.iter().any(|&i| g.vertices[i].alias.matches(&end.vertex));
+            for (var, tables, end, word) in [
+                (from, &f_tables, src, "source"),
+                (to, &t_tables, dst, "destination"),
+            ] {
+                let ok = tables
+                    .iter()
+                    .any(|&i| g.vertices[i].alias.matches(&end.vertex));
                 if !ok {
                     return Err(self.err(
                         Code::Type0001,
@@ -1156,9 +1171,10 @@ impl Binder<'_> {
         set: &[(ast::Ident, ast::Id<ast::Expr>)],
         span: Span,
     ) -> Result<RelId> {
-        let edge = self.columns(rel).iter().any(|c| {
-            c.ty == Type::Edge && c.name.as_ref().is_some_and(|n| n.matches(&ident(var)))
-        });
+        let edge = self
+            .columns(rel)
+            .iter()
+            .any(|c| c.ty == Type::Edge && c.name.as_ref().is_some_and(|n| n.matches(&ident(var))));
         let (k, g, tables) = self.write_var(rel, var, edge)?;
         let mut items = Vec::new();
         let mut exprs = Vec::new();
@@ -1167,7 +1183,10 @@ impl Binder<'_> {
             for &i in &tables {
                 let et = if edge { &g.edges[i] } else { &g.vertices[i] };
                 let c = self.property_column(et, p)?;
-                let t = self.catalog.table(&et.table).map(|t| t.columns[c].ty.clone());
+                let t = self
+                    .catalog
+                    .table(&et.table)
+                    .map(|t| t.columns[c].ty.clone());
                 if ty.is_none() {
                     ty = t;
                 }

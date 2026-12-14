@@ -422,7 +422,8 @@ impl Binder<'_> {
                 };
                 if !same {
                     let shown = |x: &Option<Ident>| {
-                        x.as_ref().map_or("no name".to_owned(), |i| format!("the name {i}"))
+                        x.as_ref()
+                            .map_or("no name".to_owned(), |i| format!("the name {i}"))
                     };
                     return Err(self.err(
                         Code::Qry0010,

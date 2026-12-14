@@ -351,7 +351,10 @@ impl Binder<'_> {
                     return Err(self.err(
                         Code::Dml0008,
                         s,
-                        format!("UPSERT's key isn't a primary key or unique key of {}", t.name),
+                        format!(
+                            "UPSERT's key isn't a primary key or unique key of {}",
+                            t.name
+                        ),
                     ));
                 }
                 ks
@@ -362,7 +365,10 @@ impl Binder<'_> {
                     return Err(self.err(
                         Code::Dml0008,
                         span,
-                        format!("{} has no primary key: name UPSERT's key with ON KEY (...)", t.name),
+                        format!(
+                            "{} has no primary key: name UPSERT's key with ON KEY (...)",
+                            t.name
+                        ),
                     ));
                 }
             },
@@ -415,7 +421,11 @@ impl Binder<'_> {
             names(&columns),
             span,
         );
-        let updated: Vec<usize> = columns.iter().copied().filter(|c| !key.contains(c)).collect();
+        let updated: Vec<usize> = columns
+            .iter()
+            .copied()
+            .filter(|c| !key.contains(c))
+            .collect();
         self.need(
             ObjectRef::Table(t.name.to_string()),
             Action::Update,

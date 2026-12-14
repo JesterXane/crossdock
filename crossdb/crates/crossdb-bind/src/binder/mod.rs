@@ -134,8 +134,6 @@ pub(crate) struct Binder<'a> {
     pub results: Vec<RelId>,
     /// Pipe nesting: 0 at the statement's own pipeline.
     pub depth: u32,
-    /// Window definitions of the SELECT being bound.
-    pub windows: Vec<(Ident, ast::WindowSpec)>,
     /// The aggregates bound in the current grouping context.
     pub aggregates: Vec<ExprId>,
     /// The span of the statement's first change step, and whether it is a graph write, for the one-change rule
@@ -377,7 +375,6 @@ pub fn bind_statement(
         privileges: BTreeMap::new(),
         results: Vec::new(),
         depth: 0,
-        windows: Vec::new(),
         aggregates: Vec::new(),
         change: None,
         source: None,
@@ -462,11 +459,7 @@ pub fn bind_statement(
 
 impl Binder<'_> {
     /// A statement's kind and root relation.
-    fn statement(
-        &mut self,
-        body: &ast::Statement,
-        span: Span,
-    ) -> Result<(Kind, Option<RelId>)> {
+    fn statement(&mut self, body: &ast::Statement, span: Span) -> Result<(Kind, Option<RelId>)> {
         use ast::Statement as S;
         Ok(match body {
             S::Query(q) => {
@@ -599,13 +592,15 @@ impl Binder<'_> {
 
     /// A query statement's kind: a change when a change step ran, the pipe `CREATE TABLE`'s DDL, else a query.
     fn query_kind(&mut self, r: RelId) -> Result<Kind> {
-        Ok(if matches!(self.tree.rel(r).op, RelOp::CreateTableAs { .. }) {
-            self.pipe_create_ddl(r)?
-        } else if self.change.is_some() {
-            Kind::Change
-        } else {
-            Kind::Query
-        })
+        Ok(
+            if matches!(self.tree.rel(r).op, RelOp::CreateTableAs { .. }) {
+                self.pipe_create_ddl(r)?
+            } else if self.change.is_some() {
+                Kind::Change
+            } else {
+                Kind::Query
+            },
+        )
     }
 
     /// Binds a subquery or a common table's query in a scope of its own, outer scopes visible.

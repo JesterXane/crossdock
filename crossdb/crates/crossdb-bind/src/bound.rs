@@ -89,8 +89,8 @@ pub enum Op {
     IsUnknown,
     /// `IS [NOT] DISTINCT FROM`.
     IsDistinctFrom,
-    /// `x IS [NOT] LABELED l`, `x : l`: the label expression as text.
-    Labeled(String),
+    /// `x IS [NOT] l` (decision 24ac): the label expression.
+    Labeled(LabelTree),
     IsTyped(Type),
     IsSourceOf,
     IsDestinationOf,
@@ -261,10 +261,7 @@ pub enum ExprKind {
     /// `@` in a NAVIGATE filter.
     Current,
     /// A local column of a [`RelOp::PathSearch`]: one repetition's edge or node (decision 25am).
-    Local {
-        rel: RelId,
-        index: usize,
-    },
+    Local { rel: RelId, index: usize },
     /// A MATCH_RECOGNIZE input column qualified by a pattern variable or subset (`d.qty`): the column at the last
     /// row mapped to `var` (DB 41 decision 51). `var` is folded to lowercase unless it was quoted.
     PatternColumn {

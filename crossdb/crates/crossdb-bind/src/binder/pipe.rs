@@ -47,7 +47,9 @@ impl Binder<'_> {
                 let message = if terminal {
                     format!("{word} must be the last step of the statement, outside subqueries")
                 } else {
-                    format!("{word} changes rows: it can only be a step of the statement's own pipeline, outside subqueries and subpipelines")
+                    format!(
+                        "{word} changes rows: it can only be a step of the statement's own pipeline, outside subqueries and subpipelines"
+                    )
                 };
                 out = Err(self.err(Code::Pipe0005, span, message));
                 break;
@@ -107,14 +109,20 @@ impl Binder<'_> {
 
     /// The table an `UPDATE` or `DELETE` step changes: the pipeline's `FROM` table, with only row-keeping steps
     /// before it (decisions 25q, 25bh), else `CQ-DML-0009`.
-    fn change_target(&self, before: &[ast::Id<PipeStep>], at: ast::Id<PipeStep>) -> Result<Arc<Table>> {
+    fn change_target(
+        &self,
+        before: &[ast::Id<PipeStep>],
+        at: ast::Id<PipeStep>,
+    ) -> Result<Arc<Table>> {
         let span = self.step_span(at);
         let word = self.step_word(span);
         let Some(t) = self.source.clone() else {
             return Err(self.err(
                 Code::Dml0009,
                 span,
-                format!("{word} changes the rows of the pipe's table: start the pipe with FROM a table"),
+                format!(
+                    "{word} changes the rows of the pipe's table: start the pipe with FROM a table"
+                ),
             ));
         };
         for b in before {

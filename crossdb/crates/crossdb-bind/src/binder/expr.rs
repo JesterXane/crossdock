@@ -11,12 +11,12 @@ use crossdb_types::ty::Type;
 use super::{Binder, Cx, Result, ident};
 use crate::bound::{
     Action, DocPath, DocStep, Expr, ExprId, ExprKind, Frame, FrameBound, FrameExclude, FrameUnits,
-    JsonDetail, JsonOn, Model, ObjectRef, Op, SortKey, SubqueryKind, Window,
+    Model, ObjectRef, Op, SortKey, SubqueryKind, Window,
 };
 use crate::collation::{self, Coll};
 use crate::error::Code;
 use crate::functions::{self, Kind as FnKind};
-use crate::types::{self, Arith, Ty, family};
+use crate::types::{self, Arith, Ty};
 
 /// How a bare or qualified name resolved.
 pub(crate) enum Found {
@@ -460,10 +460,7 @@ impl Binder<'_> {
 
     /// A literal's source text, from its first token to its last.
     fn literal_text(&self, l: &ast::Literal) -> String {
-        match (l.parts.first(), l.parts.last()) {
-            (Some(a), Some(b)) => self.src[a.start as usize..b.end as usize].to_owned(),
-            _ => String::new(),
-        }
+        self.text(l.span).to_owned()
     }
 
     /// An interval qualifier as written: `DAY(2) TO SECOND(3)`.
@@ -492,9 +489,7 @@ impl Binder<'_> {
     pub(crate) fn literal(&mut self, l: &ast::Literal, span: Span) -> Result<ExprId> {
         let text = self.text(span).to_string();
         let (ty, nullable) = match l.kind {
-            LiteralKind::String | LiteralKind::National | LiteralKind::Unicode => {
-                (Ty::Unknown, false)
-            }
+            LiteralKind::String | LiteralKind::Unicode => (Ty::Unknown, false),
             LiteralKind::Binary => (Ty::Known(Type::Binary), false),
             LiteralKind::Exact | LiteralKind::Approximate => match types::literal(&text) {
                 Some(t) => (Ty::Known(t), false),
@@ -536,17 +531,6 @@ impl Binder<'_> {
                 Ok(self.mk(ExprKind::Current, Ty::Unknown, true, span))
             }
             E::Name(n) => {
-                if self.dialect == crossdb_crossql::lex::Dialect::Gql
-                    && n.quoted
-                    && self.text(span).starts_with('"')
-                {
-                    return Ok(self.mk(
-                        ExprKind::Literal(self.text(span).into()),
-                        Ty::Unknown,
-                        false,
-                        span,
-                    ));
-                }
                 let n = ident(n);
                 if cx.navigate {
                     let at = self.mk(ExprKind::Current, Ty::Unknown, true, span);
@@ -779,12 +763,6 @@ impl Binder<'_> {
                 self.negate(e, *not);
                 Ok(e)
             }
-            E::LabelTest { expr, labels } => {
-                let x = self.expr(*expr, cx)?;
-                self.element_operand(x)?;
-                let text = self.text(self.ast.span(*labels)).to_string();
-                Ok(self.op(Op::Labeled(text), vec![x], Ty::Known(Type::Boolean), span))
-            }
             E::Navigate { base, path, ty } => {
                 let b = self.document_operand(*base, span, cx)?;
                 let mut args = vec![b];
@@ -826,19 +804,14 @@ impl Binder<'_> {
                 }
                 Ok(e)
             }
-            E::List { items, .. } | E::Array(items) => {
+            E::List(items) | E::Array(items) => {
                 let mut es = Vec::new();
                 for i in items {
                     es.push(self.expr(*i, cx)?);
                 }
                 let (es, t) = self.unify(&es, span, true)?;
                 let elem = t.known().cloned().unwrap_or(Type::Text);
-                let which = if matches!(&ast[id], E::Array(_)) {
-                    Op::Array
-                } else {
-                    Op::List
-                };
-                let e = self.op(which, es, Ty::Known(Type::Array(Box::new(elem))), span);
+                let e = self.op(Op::Array, es, Ty::Known(Type::Array(Box::new(elem))), span);
                 self.tree.expr_mut(e).nullable = false;
                 Ok(e)
             }
@@ -856,16 +829,7 @@ impl Binder<'_> {
                     span,
                 ))
             }
-            E::Path(items) => {
-                let mut es = Vec::new();
-                for i in items {
-                    let e = self.expr(*i, cx)?;
-                    self.element_operand(e)?;
-                    es.push(e);
-                }
-                Ok(self.op(Op::Path, es, Ty::Known(Type::Path), span))
-            }
-            E::Record { fields, .. } => {
+            E::Record(fields) => {
                 let mut es = Vec::new();
                 let mut names = Vec::new();
                 for (n, v) in fields {
@@ -885,7 +849,7 @@ impl Binder<'_> {
                 whens,
                 else_,
             } => self.case(*operand, whens, *else_, span, cx),
-            E::Cast { expr, ty } => {
+            E::Cast { expr, ty, .. } => {
                 let x = self.expr(*expr, cx)?;
                 let to = self.ast_type(*ty)?;
                 match self.ty(x).clone() {
@@ -899,89 +863,6 @@ impl Binder<'_> {
                         format!("{} can't be cast to {}", from.name(), to.name()),
                     )),
                 }
-            }
-            E::Extract { field, from } => {
-                let x = self.expr(*from, cx)?;
-                let ok = matches!(
-                    self.ty(x).known().map(family),
-                    Some(
-                        types::Family::Datetime
-                            | types::Family::Time
-                            | types::Family::IntervalYm
-                            | types::Family::IntervalDs
-                    )
-                );
-                if !ok {
-                    return Err(self.type_error(
-                        span,
-                        format!(
-                            "EXTRACT needs a datetime or an interval, found {}",
-                            self.ty(x).name()
-                        ),
-                    ));
-                }
-                let t = if field.text() == "SECOND" {
-                    Type::Decimal {
-                        precision: 9,
-                        scale: 7,
-                    }
-                } else {
-                    Type::Int32
-                };
-                Ok(self.op(
-                    Op::Extract(field.text().into()),
-                    vec![x],
-                    Ty::Known(t),
-                    span,
-                ))
-            }
-            E::Substring { expr, from, for_ } => {
-                let x = self.expr(*expr, cx)?;
-                let mut es = vec![self.coerce(x, &Type::Text)?];
-                let f = self.integer(*from, cx)?;
-                es.push(f);
-                if let Some(n) = for_ {
-                    es.push(self.integer(*n, cx)?);
-                }
-                let coll = self.collate(&es[..1], span, false)?;
-                let e = self.op(Op::Substring, es, Ty::Known(Type::Text), span);
-                self.tree.expr_mut(e).collation = coll;
-                Ok(e)
-            }
-            E::Trim { side, chars, from } => {
-                let x = self.expr(*from, cx)?;
-                let mut es = vec![self.coerce(x, &Type::Text)?];
-                if let Some(c) = chars {
-                    let c = self.expr(*c, cx)?;
-                    es.push(self.coerce(c, &Type::Text)?);
-                }
-                let coll = self.collate(&es, span, false)?;
-                let e = self.op(
-                    Op::Trim(side.map(|k| k.text().to_string())),
-                    es,
-                    Ty::Known(Type::Text),
-                    span,
-                );
-                self.tree.expr_mut(e).collation = coll;
-                Ok(e)
-            }
-            E::Overlay {
-                expr,
-                placing,
-                from,
-                for_,
-            } => {
-                let x = self.expr(*expr, cx)?;
-                let p = self.expr(*placing, cx)?;
-                let mut es = vec![self.coerce(x, &Type::Text)?, self.coerce(p, &Type::Text)?];
-                es.push(self.integer(*from, cx)?);
-                if let Some(n) = for_ {
-                    es.push(self.integer(*n, cx)?);
-                }
-                let coll = self.collate(&es[..2], span, false)?;
-                let e = self.op(Op::Overlay, es, Ty::Known(Type::Text), span);
-                self.tree.expr_mut(e).collation = coll;
-                Ok(e)
             }
             E::CurrentDatetime(k) => {
                 let t = match k.text() {
@@ -1044,21 +925,7 @@ impl Binder<'_> {
                     span,
                 ))
             }
-            E::Exists(body) => self.exists(body, span),
-            E::ValueBlock(body) => {
-                let r = self.with_scope(super::Scope::default(), |b| b.gql_body(body))?;
-                let t = self.one_column(r, span)?;
-                Ok(self.mk(
-                    ExprKind::Subquery {
-                        kind: SubqueryKind::Scalar,
-                        rel: r,
-                        operand: None,
-                    },
-                    Ty::Known(t),
-                    true,
-                    span,
-                ))
-            }
+            E::Exists(q) => self.exists(*q, span),
             E::Default => Ok(self.mk(
                 ExprKind::Op {
                     op: Op::Default,
@@ -1069,7 +936,12 @@ impl Binder<'_> {
                 true,
                 span,
             )),
-            E::Json(j) => self.json(*j, span, cx),
+            E::Document(x) => {
+                // DOCUMENT(text) behaves as CAST(text AS DOCUMENT) (decision 25au).
+                let x = self.expr(*x, cx)?;
+                let x = self.coerce(x, &Type::Text)?;
+                Ok(self.cast(x, &Type::Document, false))
+            }
         }
     }
 
@@ -1395,35 +1267,10 @@ impl Binder<'_> {
                 };
                 self.op(o, vec![e], b, span)
             }
-            IsTest::Json { kind, unique } => {
-                match self.ty(e).clone() {
-                    Ty::Known(Type::Text | Type::Json | Type::Document) => {}
-                    Ty::Unknown => self.set_type(e, &Type::Text),
-                    t => {
-                        return Err(self.type_error(
-                            span,
-                            format!("IS JSON needs text or a document, found {}", t.name()),
-                        ));
-                    }
-                }
-                self.op(
-                    Op::IsJson {
-                        kind: kind.as_ref().map(|k| k.text().to_owned()),
-                        unique: *unique == Some(true),
-                    },
-                    vec![e],
-                    b,
-                    span,
-                )
-            }
             IsTest::Labeled(l) => {
                 self.element_operand(e)?;
-                let text = self.text(self.ast.span(*l)).to_string();
-                self.op(Op::Labeled(text), vec![e], b, span)
-            }
-            IsTest::Directed => {
-                self.element_operand(e)?;
-                self.op(Op::IsDirected, vec![e], b, span)
+                let lt = self.label_tree(*l);
+                self.op(Op::Labeled(lt), vec![e], b, span)
             }
             IsTest::Typed(t) => {
                 let t = self.ast_type(*t)?;
@@ -1530,29 +1377,8 @@ impl Binder<'_> {
         Ok(e)
     }
 
-    fn exists(&mut self, body: &ast::ExistsBody, span: Span) -> Result<ExprId> {
-        let r = match body {
-            ast::ExistsBody::Query(q) => self.subquery(*q)?,
-            ast::ExistsBody::Matches(ms) => {
-                let g = self.default_graph(span)?;
-                self.with_scope(super::Scope::default(), |b| {
-                    let mut rel = None;
-                    for m in ms {
-                        rel = Some(b.pattern_rel(&g, m.pattern, rel, false, span)?);
-                    }
-                    Ok(rel.expect("one MATCH at least"))
-                })?
-            }
-            ast::ExistsBody::Pattern(p) => {
-                let g = self.default_graph(span)?;
-                self.with_scope(super::Scope::default(), |b| {
-                    b.pattern_rel(&g, *p, None, false, span)
-                })?
-            }
-            ast::ExistsBody::Gql(body) => {
-                self.with_scope(super::Scope::default(), |b| b.gql_body(body))?
-            }
-        };
+    fn exists(&mut self, q: ast::Id<ast::Query>, span: Span) -> Result<ExprId> {
+        let r = self.subquery(q)?;
         Ok(self.mk(
             ExprKind::Subquery {
                 kind: SubqueryKind::Exists,
@@ -1600,41 +1426,7 @@ impl Binder<'_> {
 
     /// A window's specification. `aggregates`: the window's query is grouped, so its keys may aggregate (ISO SQL
     /// evaluates windows over the grouped rows).
-    fn window(&mut self, over: &ast::Over, span: Span, aggregates: bool) -> Result<Window> {
-        let spec = match over {
-            ast::Over::Spec(s) => (**s).clone(),
-            ast::Over::Named(n) => {
-                let n = ident(n);
-                self.windows
-                    .iter()
-                    .find(|(w, _)| w.matches(&n))
-                    .map(|(_, s)| s.clone())
-                    .ok_or_else(|| {
-                        self.err(Code::Name0002, span, format!("no window is named {n}"))
-                    })?
-            }
-        };
-        let mut spec = spec;
-        if let Some(base) = &spec.base {
-            let n = ident(base);
-            let b = self
-                .windows
-                .iter()
-                .find(|(w, _)| w.matches(&n))
-                .map(|(_, s)| s.clone())
-                .ok_or_else(|| {
-                    self.err(Code::Name0002, base.span, format!("no window is named {n}"))
-                })?;
-            if spec.partition_by.is_empty() {
-                spec.partition_by = b.partition_by;
-            }
-            if spec.order_by.is_empty() {
-                spec.order_by = b.order_by;
-            }
-            if spec.frame.is_none() {
-                spec.frame = b.frame;
-            }
-        }
+    fn window(&mut self, spec: &ast::WindowSpec, span: Span, aggregates: bool) -> Result<Window> {
         let cx = Cx {
             aggregates,
             ..Cx::plain()
@@ -2088,342 +1880,6 @@ impl Binder<'_> {
         }
         Ok(())
     }
-
-    fn json_output(
-        &self,
-        o: &Option<ast::JsonOutputType>,
-        default: Type,
-        span: Span,
-    ) -> Result<Type> {
-        match o {
-            None => Ok(default),
-            Some(t) => {
-                let words: Vec<&str> = t.words.iter().map(|k| k.text()).collect();
-                let text = words.join(" ");
-                Type::parse(&text)
-                    .map_err(|e| self.type_error(span, format!("{text} isn't a type: {e}")))
-            }
-        }
-    }
-
-    fn json_context(&mut self, c: &ast::JsonContext, cx: Cx) -> Result<ExprId> {
-        let e = self.expr(c.expr, cx)?;
-        match self.ty(e).clone() {
-            Ty::Known(Type::Json | Type::Document | Type::Text) => Ok(e),
-            Ty::Unknown => {
-                self.set_type(e, &Type::Text);
-                Ok(e)
-            }
-            Ty::Known(t) => Err(self.type_error(
-                self.span_of(e),
-                format!(
-                    "a SQL/JSON function needs JSON, a DOCUMENT or text, found {}",
-                    t.name()
-                ),
-            )),
-        }
-    }
-
-    fn json_path_arg(&mut self, p: ast::Id<ast::Expr>, cx: Cx) -> Result<ExprId> {
-        let e = self.expr(p, cx)?;
-        self.coerce(e, &Type::Text)
-    }
-
-    fn passing(&mut self, ps: &[(ast::Id<ast::Expr>, ast::Ident)], cx: Cx) -> Result<Vec<ExprId>> {
-        let mut out = Vec::new();
-        for (e, _) in ps {
-            let x = self.expr(*e, cx)?;
-            if *self.ty(x) == Ty::Unknown {
-                self.set_type(x, &Type::Text);
-            }
-            out.push(x);
-        }
-        Ok(out)
-    }
-
-    /// A `JSON_TABLE` path: a text literal or a parameter, as a `TEXT` expression.
-    pub(crate) fn json_table_path(&mut self, p: &ast::JsonTablePath, span: Span) -> Result<ExprId> {
-        let e = match p {
-            ast::JsonTablePath::String(l) => {
-                let at = match (l.parts.first(), l.parts.last()) {
-                    (Some(a), Some(b)) => Span {
-                        start: a.start,
-                        end: b.end,
-                    },
-                    _ => span,
-                };
-                self.literal(l, at)?
-            }
-            ast::JsonTablePath::Param(prm) => {
-                let i = self.param(prm, span)?;
-                let ty = self.params[i].ty.clone();
-                self.mk(ExprKind::Param(i), ty, true, span)
-            }
-        };
-        self.coerce(e, &Type::Text)
-    }
-
-    /// Binds `ON EMPTY` and `ON ERROR` behaviors into `d`, returning their `DEFAULT` expressions in order.
-    pub(crate) fn behaviors(
-        &mut self,
-        bs: &[ast::JsonBehavior],
-        to: &Type,
-        cx: Cx,
-        d: &mut JsonDetail,
-    ) -> Result<Vec<ExprId>> {
-        let mut out = Vec::new();
-        for b in bs {
-            let on = match b.kind.text() {
-                "DEFAULT" => match b.default {
-                    Some(x) => {
-                        let e = self.expr(x, cx)?;
-                        let e = self.coerce(e, to)?;
-                        out.push(e);
-                        JsonOn::Default(e)
-                    }
-                    None => JsonOn::Null,
-                },
-                "NULL" => JsonOn::Null,
-                "EMPTY" => match b.empty.as_ref().map(|k| k.text()) {
-                    Some("OBJECT") => JsonOn::EmptyObject,
-                    _ => JsonOn::EmptyArray,
-                },
-                "TRUE" => JsonOn::True,
-                "FALSE" => JsonOn::False,
-                "UNKNOWN" => JsonOn::Unknown,
-                _ => JsonOn::Error,
-            };
-            if b.on.text() == "EMPTY" {
-                d.on_empty = Some(on);
-            } else {
-                d.on_error = Some(on);
-            }
-        }
-        Ok(out)
-    }
-
-    /// The `PASSING` names into `d`, and the values.
-    fn passing_detail(
-        &mut self,
-        ps: &[(ast::Id<ast::Expr>, ast::Ident)],
-        cx: Cx,
-        d: &mut JsonDetail,
-    ) -> Result<Vec<ExprId>> {
-        d.passing = ps.iter().map(|(_, n)| n.value.to_string()).collect();
-        self.passing(ps, cx)
-    }
-
-    fn json_value(&mut self, v: ast::Id<ast::Expr>, cx: Cx) -> Result<ExprId> {
-        let e = self.expr(v, cx)?;
-        if *self.ty(e) == Ty::Unknown {
-            self.set_type(e, &Type::Text);
-        }
-        Ok(e)
-    }
-
-    fn json(&mut self, j: ast::Id<ast::JsonFunction>, span: Span, cx: Cx) -> Result<ExprId> {
-        use ast::JsonFunction as J;
-        let ast = self.ast;
-        let mut d = JsonDetail::default();
-        let (name, args, ty, aggregate): (&'static str, Vec<ExprId>, Type, bool) = match &ast[j] {
-            J::Value {
-                context,
-                path,
-                passing,
-                returning,
-                behaviors,
-            } => {
-                let c = self.json_context(context, cx)?;
-                if context.format_json {
-                    d.format_json.push(c);
-                }
-                let mut a = vec![c, self.json_path_arg(*path, cx)?];
-                a.extend(self.passing_detail(passing, cx, &mut d)?);
-                let t = match returning {
-                    Some(t) => self.ast_type(*t)?,
-                    None => Type::Text,
-                };
-                a.extend(self.behaviors(behaviors, &t, cx, &mut d)?);
-                ("JSON_VALUE", a, t, false)
-            }
-            J::Query {
-                context,
-                path,
-                passing,
-                returning,
-                wrapper,
-                quotes,
-                behaviors,
-            } => {
-                let c = self.json_context(context, cx)?;
-                if context.format_json {
-                    d.format_json.push(c);
-                }
-                let mut a = vec![c, self.json_path_arg(*path, cx)?];
-                a.extend(self.passing_detail(passing, cx, &mut d)?);
-                let t = self.json_output(returning, Type::Document, span)?;
-                a.extend(self.behaviors(behaviors, &t, cx, &mut d)?);
-                d.wrapper = wrapper.as_ref().map(wrapper_word);
-                d.keep_quotes = quotes.as_ref().map(|q| q.keep);
-                ("JSON_QUERY", a, t, false)
-            }
-            J::Exists {
-                context,
-                path,
-                passing,
-                behavior,
-            } => {
-                let c = self.json_context(context, cx)?;
-                if context.format_json {
-                    d.format_json.push(c);
-                }
-                let mut a = vec![c, self.json_path_arg(*path, cx)?];
-                a.extend(self.passing_detail(passing, cx, &mut d)?);
-                a.extend(self.behaviors(behavior.as_slice(), &Type::Boolean, cx, &mut d)?);
-                ("JSON_EXISTS", a, Type::Boolean, false)
-            }
-            J::Object { members, options } => {
-                let mut a = Vec::new();
-                for m in members {
-                    let k = self.expr(m.key, cx)?;
-                    a.push(self.coerce(k, &Type::Text)?);
-                    let v = self.json_value(m.value, cx)?;
-                    if m.format_json {
-                        d.format_json.push(v);
-                    }
-                    a.push(v);
-                }
-                json_options(options, &mut d);
-                let t = self.json_output(&options.returning, Type::Document, span)?;
-                ("JSON_OBJECT", a, t, false)
-            }
-            J::Array { elements, options } => {
-                let mut a = Vec::new();
-                for (e, f) in elements {
-                    let v = self.json_value(*e, cx)?;
-                    if *f {
-                        d.format_json.push(v);
-                    }
-                    a.push(v);
-                }
-                json_options(options, &mut d);
-                let t = self.json_output(&options.returning, Type::Document, span)?;
-                ("JSON_ARRAY", a, t, false)
-            }
-            J::ArrayQuery { query, returning } => {
-                let r = self.subquery(*query)?;
-                self.one_column(r, span)?;
-                let t = self.json_output(returning, Type::Document, span)?;
-                return Ok(self.mk(
-                    ExprKind::Subquery {
-                        kind: SubqueryKind::Array,
-                        rel: r,
-                        operand: None,
-                    },
-                    Ty::Known(t),
-                    false,
-                    span,
-                ));
-            }
-            J::ObjectAgg { member, options } => {
-                self.json_aggregate_allowed(span, cx)?;
-                let inner = Cx {
-                    aggregates: false,
-                    windows: false,
-                    in_aggregate: true,
-                    ..cx
-                };
-                let k = self.expr(member.key, inner)?;
-                let v = self.json_value(member.value, inner)?;
-                if member.format_json {
-                    d.format_json.push(v);
-                }
-                let a = vec![self.coerce(k, &Type::Text)?, v];
-                json_options(options, &mut d);
-                let t = self.json_output(&options.returning, Type::Document, span)?;
-                ("JSON_OBJECTAGG", a, t, true)
-            }
-            J::ArrayAgg {
-                expr,
-                format_json,
-                order_by,
-                options,
-            } => {
-                self.json_aggregate_allowed(span, cx)?;
-                let inner = Cx {
-                    aggregates: false,
-                    windows: false,
-                    in_aggregate: true,
-                    ..cx
-                };
-                let v = self.json_value(*expr, inner)?;
-                if *format_json {
-                    d.format_json.push(v);
-                }
-                let mut a = vec![v];
-                let keys = self.sort_keys(order_by, inner)?;
-                a.extend(keys.iter().map(|k| k.expr));
-                d.order_by = keys;
-                json_options(options, &mut d);
-                let t = self.json_output(&options.returning, Type::Document, span)?;
-                ("JSON_ARRAYAGG", a, t, true)
-            }
-            J::Serialize {
-                expr,
-                format_json,
-                returning,
-            } => {
-                let v = self.expr(*expr, cx)?;
-                if *format_json {
-                    d.format_json.push(v);
-                }
-                let t = self.json_output(returning, Type::Text, span)?;
-                ("JSON_SERIALIZE", vec![v], t, false)
-            }
-            J::Scalar(e) => {
-                let a = vec![self.json_value(*e, cx)?];
-                ("JSON_SCALAR", a, Type::Document, false)
-            }
-            J::Parse {
-                expr,
-                format_json,
-                unique_keys,
-            } => {
-                let e = self.expr(*expr, cx)?;
-                let v = self.coerce(e, &Type::Text)?;
-                if *format_json {
-                    d.format_json.push(v);
-                }
-                d.unique_keys = *unique_keys;
-                ("JSON", vec![v], Type::Document, false)
-            }
-        };
-        let e = self.op(
-            Op::Json {
-                name,
-                detail: Box::new(d),
-            },
-            args,
-            Ty::Known(ty),
-            span,
-        );
-        if aggregate {
-            self.tree.expr_mut(e).nullable = true;
-            self.aggregates.push(e);
-        }
-        Ok(e)
-    }
-
-    fn json_aggregate_allowed(&self, span: Span, cx: Cx) -> Result<()> {
-        if !cx.aggregates || cx.in_aggregate {
-            return Err(self.err(
-                Code::Qry0006,
-                span,
-                "a JSON aggregate is used where aggregates aren't allowed",
-            ));
-        }
-        Ok(())
-    }
 }
 
 /// The bound comparison of an AST operator.
@@ -2437,18 +1893,4 @@ pub(crate) fn comparison(op: BinaryOp) -> Option<Op> {
         BinaryOp::GtEq => Op::GtEq,
         _ => return None,
     })
-}
-
-/// `WITHOUT`, `CONDITIONAL` or `UNCONDITIONAL`: `WITH ARRAY WRAPPER` alone is unconditional.
-pub(crate) fn wrapper_word(w: &ast::JsonWrapper) -> String {
-    match (&w.with, w.condition.as_ref().map(|k| k.text())) {
-        (false, _) => "WITHOUT".into(),
-        (true, Some("CONDITIONAL")) => "CONDITIONAL".into(),
-        (true, _) => "UNCONDITIONAL".into(),
-    }
-}
-
-fn json_options(o: &ast::JsonOptions, d: &mut JsonDetail) {
-    d.null_on_null = o.null_on_null;
-    d.unique_keys = o.unique_keys;
 }
