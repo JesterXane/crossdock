@@ -158,7 +158,9 @@ fn scene_window(db: &mut Db) -> bool {
 }
 
 fn scene_changes(db: &mut Db) -> bool {
-    heading("5. INSERT, UPDATE, MERGE and DELETE, with RETURNING * and constraint errors");
+    heading(
+        "5. INSERT, UPDATE, MERGE and DELETE, each passing on the rows it changed, and constraint errors",
+    );
     let mut ok = true;
     for (what, sql, fails) in CHANGES {
         println!("\n   {BOLD}{what}{RESET}");
@@ -189,7 +191,7 @@ fn scene_changes(db: &mut Db) -> bool {
             (Err(e), None) => ok &= check(false, &e.to_string()),
         }
     }
-    let item = db.run("SELECT price, with_tax FROM items WHERE id = 100");
+    let item = db.run("FROM items |> WHERE id = 100 |> SELECT price, with_tax");
     ok &= check(
         item.is_ok_and(|o| o.rows == [["100".to_owned(), "110".to_owned()]]),
         "the inserted item took the default price 100 and with_tax 110",

@@ -113,7 +113,7 @@ fn the_changes_and_their_errors_behave() {
             }
         }
         let items = db
-            .run("SELECT id, price, with_tax FROM items WHERE id IN (1, 2, 100, 200) ORDER BY id")
+            .run("FROM items |> WHERE id IN (1, 2, 100, 200) |> SELECT id, price, with_tax |> ORDER BY id")
             .unwrap();
         // SKU-001 and SKU-002 took the feed's prices; item 100 the default; item 200 was inserted, then deleted.
         assert_eq!(
@@ -127,20 +127,16 @@ fn the_changes_and_their_errors_behave() {
 fn returning_reads_the_rows_as_written() {
     with_db("returning", |db| {
         let o = db
-            .run("UPDATE items SET price = 200 WHERE id = 3 RETURNING *")
+            .run("FROM items |> WHERE id = 3 |> UPDATE SET price = 200")
             .unwrap();
         assert_eq!(o.affected, Some(1));
         assert_eq!(o.rows.len(), 1);
         assert!(o.rows[0].contains(&"200".to_owned()) && o.rows[0].contains(&"220".to_owned()));
         assert_eq!(o.written.get("update"), Some(&1));
-        let d = db
-            .run("DELETE FROM stock_days WHERE d <= 2 RETURNING *")
-            .unwrap();
+        let d = db.run("FROM stock_days |> WHERE d <= 2 |> DELETE").unwrap();
         assert_eq!(d.rows.len(), 2);
-        assert!(
-            db.run("INSERT INTO price_feed VALUES ('x', 1) RETURNING *")
-                .is_err()
-        );
+        let i = db.run("VALUES ('x', 1) |> INSERT INTO price_feed").unwrap();
+        assert_eq!(i.rows, [["x", "1"]]);
     });
 }
 
@@ -154,16 +150,19 @@ fn the_repl_keeps_its_tables_between_statements() {
                 .contains("ok")
         );
         assert!(
-            r.statement("INSERT INTO t VALUES (1, 10), (2, 20)")
+            r.statement("VALUES (1, 10), (2, 20) |> INSERT INTO t")
                 .contains("2 rows changed")
         );
-        let out = r.statement("SELECT SUM(v) FROM t");
+        let out = r.statement("FROM t |> AGGREGATE SUM(v)");
         assert!(out.contains("30"), "{out}");
         assert!(out.contains("plan:"), "{out}");
-        assert!(r.statement("INSERT INTO t VALUES (1, 0)").contains("23505"));
+        assert!(
+            r.statement("VALUES (1, 0) |> INSERT INTO t")
+                .contains("23505")
+        );
         assert!(r.command("\\tables").unwrap().contains("t: 2 rows"));
         assert_eq!(r.command("\\plan").unwrap(), "plans off");
-        assert!(!r.statement("SELECT v FROM t").contains("plan:"));
+        assert!(!r.statement("FROM t |> SELECT v").contains("plan:"));
         assert_eq!(r.command("\\q"), None);
     });
 }

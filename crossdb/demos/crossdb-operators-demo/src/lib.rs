@@ -7,15 +7,13 @@
 //! 3. The mark Apply: `IN` and `NOT IN` over a subquery with a NULL give TRUE, FALSE or NULL ([`MARK`]).
 //! 4. Segment-tree frames: framed window aggregates checked against the same sums recomputed by a self-join
 //!    ([`WINDOW`], [`RECOMPUTED`]).
-//! 5. Data changes: INSERT with a default and a generated column, UPDATE, MERGE and DELETE with `RETURNING *`, and
-//!    constraint errors that leave the table as it was ([`Db::run`]).
+//! 5. Data changes: INSERT with a default and a generated column, UPDATE, MERGE and DELETE, each passing on
+//!    the rows it changed as written (decision 25s), and constraint errors that leave the table as it was ([`Db::run`]).
 //! 6. The logic oracles: fixed-budget TLP, NoREC and PQS runs on CrossDB, and the differential check against SQLite
 //!    and PostgreSQL when they are configured ([`oracles`]).
 //!
 //! Every statement reports its plan and its per-operator counters (DB 42 decisions 10 and 24). `--repl` runs typed
-//! statements against the same tables, which keep their rows between statements ([`Repl`]). CrossQL has no
-//! `RETURNING` (decision 15), so [`Db::run`] takes a trailing `RETURNING *` on UPDATE, DELETE and MERGE by adding
-//! it to the lowered IR, as a future dialect would.
+//! statements against the same tables, which keep their rows between statements ([`Repl`]).
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
@@ -69,98 +67,99 @@ pub const LINES: i64 = 3_000;
 pub const DAYS: i64 = 400;
 
 /// Scene 1: the inputs arrive ordered on the key (index scans under `ORDER BY`), so the planner picks a merge join.
-pub const MERGE_JOIN: &str = "SELECT i.sku, o.id, o.qty FROM (SELECT id, sku FROM items ORDER BY id) i \
-     JOIN (SELECT id, item, qty FROM order_lines ORDER BY item) o ON i.id = o.item";
+pub const MERGE_JOIN: &str = "FROM (FROM items |> SELECT id, sku |> ORDER BY id) AS i \
+     |> JOIN (FROM order_lines |> SELECT id, item, qty |> ORDER BY item) AS o ON i.id = o.item \
+     |> SELECT i.sku, o.id, o.qty";
 /// Scene 1: the same join with unordered inputs: a hash join.
 pub const HASH_JOIN: &str =
-    "SELECT i.sku, o.id, o.qty FROM items i JOIN order_lines o ON o.item + 0 = i.id";
+    "FROM items i |> JOIN order_lines o ON o.item + 0 = i.id |> SELECT i.sku, o.id, o.qty";
 
 /// Scene 2's queries.
 pub const GROUPING: &[(&str, &str)] = &[
     (
         "ROLLUP: per region and category, per region, and the grand total",
-        "SELECT o.region, i.category, GROUPING(o.region, i.category) AS g, SUM(o.qty) AS units \
-         FROM order_lines o JOIN items i ON i.id = o.item GROUP BY ROLLUP (o.region, i.category) \
-         ORDER BY g, o.region, i.category",
+        "FROM order_lines o |> JOIN items i ON i.id = o.item \
+         |> AGGREGATE GROUPING(o.region, i.category) AS g, SUM(o.qty) AS units GROUP BY ROLLUP (o.region, i.category) \
+         |> ORDER BY g, region, category",
     ),
     (
         "CUBE: every combination, counted",
-        "SELECT g, COUNT(*) AS sets FROM (SELECT GROUPING(o.region, i.category) AS g, \
-         SUM(o.qty) AS units FROM order_lines o JOIN items i ON i.id = o.item \
-         GROUP BY CUBE (o.region, i.category)) x GROUP BY g ORDER BY g",
+        "FROM order_lines o |> JOIN items i ON i.id = o.item \
+         |> AGGREGATE GROUPING(o.region, i.category) AS g, SUM(o.qty) AS units GROUP BY CUBE (o.region, i.category) \
+         |> AGGREGATE COUNT(*) AS sets GROUP BY g |> ORDER BY g",
     ),
     (
         "GROUPING SETS with the empty set ()",
-        "SELECT region, COUNT(*) AS n FROM order_lines GROUP BY GROUPING SETS ((region), ()) ORDER BY region",
+        "FROM order_lines |> AGGREGATE COUNT(*) AS n GROUP BY GROUPING SETS ((region), ()) |> ORDER BY region",
     ),
 ];
 
 /// Scene 3: order lines with no item (a NULL `item`) make `NOT IN` unknown for every item that was never ordered.
-pub const MARK: &str = "SELECT sku, id IN (SELECT item FROM order_lines WHERE region = 'north' AND item IS NOT NULL) AS north, \
-     id NOT IN (SELECT item FROM order_lines WHERE qty > 9) AS never_big, \
-     EXISTS (SELECT 1 FROM order_lines o WHERE o.item = items.id AND o.qty = 10) AS has_ten \
-     FROM items ORDER BY id";
+pub const MARK: &str = "FROM items |> ORDER BY id \
+     |> SELECT sku, id IN (FROM order_lines |> WHERE region = 'north' AND item IS NOT NULL |> SELECT item) AS north, \
+     id NOT IN (FROM order_lines |> WHERE qty > 9 |> SELECT item) AS never_big, \
+     EXISTS (FROM order_lines o |> WHERE o.item = items.id AND o.qty = 10) AS has_ten";
 
 /// Scene 4: framed aggregates, each read from a segment tree.
-pub const WINDOW: &str = "SELECT d, SUM(qty) OVER (ORDER BY d ROWS BETWEEN 3 PRECEDING AND 3 FOLLOWING) AS week, \
-     MIN(qty) OVER (ORDER BY d ROWS BETWEEN 3 PRECEDING AND 3 FOLLOWING) AS low FROM stock_days ORDER BY d";
+pub const WINDOW: &str = "FROM stock_days \
+     |> SELECT d, SUM(qty) OVER (ORDER BY d ROWS BETWEEN 3 PRECEDING AND 3 FOLLOWING) AS week, \
+     MIN(qty) OVER (ORDER BY d ROWS BETWEEN 3 PRECEDING AND 3 FOLLOWING) AS low |> ORDER BY d";
 /// Scene 4: the same numbers recomputed row by row with a self-join (the days have no gaps).
-pub const RECOMPUTED: &str = "SELECT a.d, SUM(b.qty) AS week, MIN(b.qty) AS low FROM stock_days a \
-     JOIN stock_days b ON b.d BETWEEN a.d - 3 AND a.d + 3 GROUP BY a.d ORDER BY a.d";
+pub const RECOMPUTED: &str = "FROM stock_days a |> JOIN stock_days b ON b.d BETWEEN a.d - 3 AND a.d + 3 \
+     |> AGGREGATE SUM(b.qty) AS week, MIN(b.qty) AS low GROUP BY a.d |> ORDER BY d";
 
 /// Scene 5's statements, in order: what each shows, the statement, and the SQLSTATE it must fail with, if any.
 pub const CHANGES: &[(&str, &str, Option<&str>)] = &[
     (
         "INSERT: price takes its DEFAULT, with_tax is generated",
-        "INSERT INTO items (id, sku, category) VALUES (100, 'SKU-NEW', 'gears')",
+        "VALUES (100, 'SKU-NEW', 'gears') |> INSERT INTO items (id, sku, category)",
         None,
     ),
     (
-        "UPDATE ... RETURNING *: the rows as written, with_tax recomputed",
-        "UPDATE items SET price = price + 50 WHERE category = 'seals' RETURNING *",
+        "UPDATE: the rows as written, with_tax recomputed",
+        "FROM items |> WHERE category = 'seals' |> UPDATE SET price = price + 50",
         None,
     ),
     (
-        "MERGE ... RETURNING *: matched SKUs take the feed's price, a new SKU is inserted",
-        "MERGE INTO items t USING price_feed f ON t.sku = f.sku \
+        "MERGE: matched SKUs take the feed's price, a new SKU is inserted",
+        "FROM price_feed f |> MERGE INTO items AS t ON t.sku = f.sku \
          WHEN MATCHED THEN UPDATE SET price = f.price \
-         WHEN NOT MATCHED THEN INSERT (id, sku, category, price) VALUES (200, f.sku, 'springs', f.price) \
-         RETURNING *",
+         WHEN NOT MATCHED THEN INSERT (id, sku, category, price) VALUES (200, f.sku, 'springs', f.price)",
         None,
     ),
     (
-        "DELETE ... RETURNING *: the deleted row",
-        "DELETE FROM items WHERE id = 200 RETURNING *",
+        "DELETE: the deleted row",
+        "FROM items |> WHERE id = 200 |> DELETE",
         None,
     ),
     (
         "a duplicate primary key",
-        "INSERT INTO items (id, sku, category) VALUES (101, 'SKU-A', 'gears'), (100, 'SKU-B', 'gears')",
+        "VALUES (101, 'SKU-A', 'gears'), (100, 'SKU-B', 'gears') |> INSERT INTO items (id, sku, category)",
         Some("23505"),
     ),
     (
         "a foreign key with no parent",
-        "INSERT INTO order_lines VALUES (900000, 999, 1, 'east')",
+        "VALUES (900000, 999, 1, 'east') |> INSERT INTO order_lines",
         Some("23503"),
     ),
     (
         "deleting a parent that order lines reference",
-        "DELETE FROM items WHERE id = 1",
+        "FROM items |> WHERE id = 1 |> DELETE",
         Some("23503"),
     ),
     (
         "a CHECK that is false",
-        "UPDATE items SET price = price - 1000 WHERE id = 2",
+        "FROM items |> WHERE id = 2 |> UPDATE SET price = price - 1000",
         Some("23514"),
     ),
     (
         "a NOT NULL column set to NULL",
-        "UPDATE items SET category = NULL WHERE id = 3",
+        "FROM items |> WHERE id = 3 |> UPDATE SET category = NULL",
         Some("23502"),
     ),
     (
         "a value for a GENERATED ALWAYS column",
-        "INSERT INTO items (id, sku, category, with_tax) VALUES (102, 'SKU-C', 'gears', 1)",
+        "VALUES (102, 'SKU-C', 'gears', 1) |> INSERT INTO items (id, sku, category, with_tax)",
         Some("428C9"),
     ),
 ];
@@ -225,49 +224,6 @@ fn render(src: &str, e: &ScriptError) -> String {
     }
 }
 
-/// Splits a trailing `RETURNING *` off a statement.
-fn split_returning(sql: &str) -> (&str, bool) {
-    let t = sql.trim_end().trim_end_matches(';').trim_end();
-    let lower = t.to_ascii_lowercase();
-    match lower.strip_suffix("returning *") {
-        Some(rest) if rest.ends_with(char::is_whitespace) => (t[..rest.len()].trim_end(), true),
-        _ => (t, false),
-    }
-}
-
-/// Adds `returning(...)` over the target's scanned columns to the data change of an IR text: the row as written
-/// (IR Text Format, DB 42 decision 20).
-fn add_returning(text: &str) -> Option<String> {
-    fn change(line: &str) -> Option<&str> {
-        let (_, rest) = line.split_once(" = ")?;
-        let mut words = rest.split_whitespace();
-        if !matches!(words.next(), Some("Update" | "Delete" | "Merge")) {
-            return None;
-        }
-        let t = rest.split(" table(").nth(1)?;
-        t.split(')').next()
-    }
-    let target = text.lines().find_map(change)?.to_owned();
-    let mut cols = None;
-    for line in text.lines() {
-        if line.contains(&format!("= Scan table({target}) cols(")) {
-            let rest = line.split(" cols(").nth(1)?;
-            cols = rest.split(')').next().map(str::to_owned);
-            break;
-        }
-    }
-    let cols = cols?;
-    let mut out = String::new();
-    for line in text.lines() {
-        out.push_str(line);
-        if change(line).is_some() {
-            let _ = write!(out, " returning({cols})");
-        }
-        out.push('\n');
-    }
-    Some(out)
-}
-
 impl Db {
     /// An empty database, on `workers` workers; spill files go under `spill_root`.
     pub fn empty(spill_root: impl Into<PathBuf>, workers: usize) -> Db {
@@ -297,12 +253,10 @@ impl Db {
                 )
             })
             .collect();
-        db.run(
-            &format!("INSERT INTO items VALUES {}", items.join(", ")).replace(
-                "INSERT INTO items VALUES",
-                "INSERT INTO items (id, sku, category, price) VALUES",
-            ),
-        )?;
+        db.run(&format!(
+            "VALUES {} |> INSERT INTO items (id, sku, category, price)",
+            items.join(", ")
+        ))?;
         for chunk in (1..=LINES).collect::<Vec<_>>().chunks(500) {
             let rows: Vec<String> = chunk
                 .iter()
@@ -321,7 +275,7 @@ impl Db {
                 })
                 .collect();
             db.run(&format!(
-                "INSERT INTO order_lines VALUES {}",
+                "VALUES {} |> INSERT INTO order_lines",
                 rows.join(", ")
             ))?;
         }
@@ -329,10 +283,12 @@ impl Db {
             .map(|d| format!("({d}, {})", 50 + (d * 37) % 41 - (d % 7) * 3))
             .collect();
         db.run(&format!(
-            "INSERT INTO stock_days VALUES {}",
+            "VALUES {} |> INSERT INTO stock_days",
             days.join(", ")
         ))?;
-        db.run("INSERT INTO price_feed VALUES ('SKU-001', 10), ('SKU-002', 20), ('SKU-NEXT', 30)")?;
+        db.run(
+            "VALUES ('SKU-001', 10), ('SKU-002', 20), ('SKU-NEXT', 30) |> INSERT INTO price_feed",
+        )?;
         Ok(db)
     }
 
@@ -371,11 +327,10 @@ impl Db {
     }
 
     /// Runs one statement. DDL changes the catalog and the tables follow it; a query or data change runs through
-    /// the planner and the executor. A trailing `RETURNING *` on UPDATE, DELETE or MERGE returns the rows as
-    /// written. Needs [`STACK`].
-    pub fn run(&mut self, sql: &str) -> Result<Outcome, Failure> {
+    /// the planner and the executor. A data change returns the rows it changed, as written (decision 25s).
+    /// Needs [`STACK`].
+    pub fn run(&mut self, text: &str) -> Result<Outcome, Failure> {
         let start = Instant::now();
-        let (text, returning) = split_returning(sql);
         let mut cat = self.cat.clone();
         let mut session = self.session.clone();
         let mut sts =
@@ -409,20 +364,7 @@ impl Db {
                 Ok(Outcome::default())
             }
             Kind::Query | Kind::Change => {
-                let mut ir = crossdb_lower::lower(&st).map_err(|e| internal(e.to_string()))?;
-                if returning {
-                    let t = crossdb_ir::text::write(
-                        &ir,
-                        crossdb_ir::text::WriteOptions {
-                            names: true,
-                            props: false,
-                        },
-                    );
-                    let with = add_returning(&t).ok_or_else(|| {
-                        internal("RETURNING * is for UPDATE, DELETE and MERGE".into())
-                    })?;
-                    ir = crossdb_ir::text::read(&with).map_err(|e| internal(e.to_string()))?;
-                }
+                let ir = crossdb_lower::lower(&st).map_err(|e| internal(e.to_string()))?;
                 let plan =
                     crossdb_opt::plan(&ir, &self.cat).map_err(|e| internal(e.to_string()))?;
                 let ops = plan
@@ -696,8 +638,7 @@ pub fn oracles(cases: u64) -> Vec<OracleRun> {
 }
 
 /// The REPL's help.
-pub const HELP: &str =
-    "Type CrossQL statements ending in ';' (UPDATE, DELETE and MERGE take a trailing RETURNING *).
+pub const HELP: &str = "Type CrossQL statements ending in ';' (a change shows the rows it changed).
 \\tables      the tables and their rows
 \\plan        show or hide each statement's plan (shown at first)
 \\metrics     show or hide each statement's per-operator counters (shown at first)
@@ -771,25 +712,5 @@ impl Repl {
                 out
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn returning_is_split_off_and_added_to_the_ir() {
-        assert_eq!(
-            split_returning("DELETE FROM t WHERE a = 1 returning *;"),
-            ("DELETE FROM t WHERE a = 1", true)
-        );
-        assert_eq!(split_returning("SELECT 1"), ("SELECT 1", false));
-        let text = "%1 = Scan table(t) cols(#1, #2) rowid(#3)\n%2 = Delete %1 table(t) rowid(#3)\n";
-        assert_eq!(
-            add_returning(text).unwrap(),
-            "%1 = Scan table(t) cols(#1, #2) rowid(#3)\n%2 = Delete %1 table(t) rowid(#3) returning(#1, #2)\n"
-        );
-        assert_eq!(add_returning("%1 = Values cols(#1)\n"), None);
     }
 }
