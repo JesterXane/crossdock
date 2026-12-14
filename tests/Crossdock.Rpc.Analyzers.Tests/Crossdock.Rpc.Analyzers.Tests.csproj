@@ -21,6 +21,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Crossdock.Rpc.Analyzers\Crossdock.Rpc.Analyzers.csproj" />
+    <!-- The Done-when check: a loop over the real generated IItemCatalog.GetBySkuAsync fails the build. -->
+    <ProjectReference Include="..\..\src\Crossdock.Pim.Contracts\Crossdock.Pim.Contracts.csproj" />
   </ItemGroup>
 
   <ItemGroup>
