@@ -11,6 +11,7 @@ mod hll;
 pub mod keywords;
 pub mod lex;
 pub mod literal;
+pub mod locate;
 pub mod metrics;
 pub mod parse;
 pub mod print;

@@ -43,7 +43,7 @@ internal unsafe struct crossdb_trace
     public fixed byte reserved[7];
 }
 
-/// <summary>16 bytes, since 1.0.</summary>
+/// <summary>32 bytes, since 1.0.</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct crossdb_open_options
 {
@@ -52,6 +52,9 @@ internal unsafe struct crossdb_open_options
     public ushort abi_minor;
     public uint flags;
     public uint reserved;
+    public ulong statement_memory;
+    public uint workers;
+    public uint reserved2;
 }
 
 /// <summary>40 bytes, since 1.0.</summary>
@@ -73,7 +76,7 @@ internal unsafe struct crossdb_error_field
     public ulong value_len;
 }
 
-/// <summary>96 bytes, since 1.0.</summary>
+/// <summary>136 bytes, since 1.0.</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct crossdb_error_info
 {
@@ -93,6 +96,12 @@ internal unsafe struct crossdb_error_info
     public crossdb_error_field* fields;
     public uint field_count;
     public uint transient;
+    public uint pipe_step;
+    public uint reserved2;
+    public byte* pipe_step_keyword;
+    public ulong pipe_step_keyword_len;
+    public byte* model;
+    public ulong model_len;
 }
 
 /// <summary>40 bytes, since 1.0.</summary>
@@ -199,7 +208,7 @@ internal static unsafe partial class CrossDbNative
     public const string Library = "crossdb";
 
     public const uint CROSSDB_ABI_MAJOR = 1u;
-    public const uint CROSSDB_ABI_MINOR = 0u;
+    public const uint CROSSDB_ABI_MINOR = 1u;
     public const int CROSSDB_OK = 0;
     public const int CROSSDB_DONE = 1;
     public const int CROSSDB_TIMEOUT = 2;
@@ -282,6 +291,10 @@ internal static unsafe partial class CrossDbNative
     [LibraryImport(Library, EntryPoint = "crossdb_execute")]
     public static partial int crossdb_execute(crossdb_stmt* stmt, crossdb_exec_options* options);
 
+    /// <summary>Since 1.1.</summary>
+    [LibraryImport(Library, EntryPoint = "crossdb_changes")]
+    public static partial int crossdb_changes(crossdb_stmt* stmt, ulong* out_changes);
+
     /// <summary>Since 1.0.</summary>
     [LibraryImport(Library, EntryPoint = "crossdb_fetch")]
     public static partial int crossdb_fetch(crossdb_stmt* stmt, crossdb_batch** out_batch);
@@ -358,12 +371,15 @@ internal static unsafe partial class CrossDbNative
         {
             crossdb_open_options v_crossdb_open_options = default;
             byte* b = (byte*)&v_crossdb_open_options;
-            rows.Add(("crossdb_open_options", sizeof(crossdb_open_options), 16));
+            rows.Add(("crossdb_open_options", sizeof(crossdb_open_options), 32));
             rows.Add(("crossdb_open_options.size", (int)((byte*)&v_crossdb_open_options.size - b), 0));
             rows.Add(("crossdb_open_options.abi_major", (int)((byte*)&v_crossdb_open_options.abi_major - b), 4));
             rows.Add(("crossdb_open_options.abi_minor", (int)((byte*)&v_crossdb_open_options.abi_minor - b), 6));
             rows.Add(("crossdb_open_options.flags", (int)((byte*)&v_crossdb_open_options.flags - b), 8));
             rows.Add(("crossdb_open_options.reserved", (int)((byte*)&v_crossdb_open_options.reserved - b), 12));
+            rows.Add(("crossdb_open_options.statement_memory", (int)((byte*)&v_crossdb_open_options.statement_memory - b), 16));
+            rows.Add(("crossdb_open_options.workers", (int)((byte*)&v_crossdb_open_options.workers - b), 24));
+            rows.Add(("crossdb_open_options.reserved2", (int)((byte*)&v_crossdb_open_options.reserved2 - b), 28));
         }
         {
             crossdb_exec_options v_crossdb_exec_options = default;
@@ -383,7 +399,7 @@ internal static unsafe partial class CrossDbNative
         {
             crossdb_error_info v_crossdb_error_info = default;
             byte* b = (byte*)&v_crossdb_error_info;
-            rows.Add(("crossdb_error_info", sizeof(crossdb_error_info), 96));
+            rows.Add(("crossdb_error_info", sizeof(crossdb_error_info), 136));
             rows.Add(("crossdb_error_info.size", (int)((byte*)&v_crossdb_error_info.size - b), 0));
             rows.Add(("crossdb_error_info.status", (int)((byte*)&v_crossdb_error_info.status - b), 4));
             rows.Add(("crossdb_error_info.sqlstate", (int)((byte*)v_crossdb_error_info.sqlstate - b), 8));
@@ -397,6 +413,10 @@ internal static unsafe partial class CrossDbNative
             rows.Add(("crossdb_error_info.fields", (int)((byte*)&v_crossdb_error_info.fields - b), 80));
             rows.Add(("crossdb_error_info.field_count", (int)((byte*)&v_crossdb_error_info.field_count - b), 88));
             rows.Add(("crossdb_error_info.transient", (int)((byte*)&v_crossdb_error_info.transient - b), 92));
+            rows.Add(("crossdb_error_info.pipe_step", (int)((byte*)&v_crossdb_error_info.pipe_step - b), 96));
+            rows.Add(("crossdb_error_info.reserved2", (int)((byte*)&v_crossdb_error_info.reserved2 - b), 100));
+            rows.Add(("crossdb_error_info.pipe_step_keyword", (int)((byte*)&v_crossdb_error_info.pipe_step_keyword - b), 104));
+            rows.Add(("crossdb_error_info.model", (int)((byte*)&v_crossdb_error_info.model - b), 120));
         }
         {
             crossdb_value v_crossdb_value = default;

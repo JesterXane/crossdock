@@ -1099,8 +1099,9 @@ pub fn csharp(abi: &Abi) -> String {
 
 /// The golden check of `c-abi` (wiki CrossDB-C-ABI, "Golden files and the format gate"): every constant, handle,
 /// struct and export of an older minor version's declarations `old` is in `current` and declared the same. A struct
-/// may only grow at its end: its old fields are a prefix of its current ones, at the same offsets. Returns one
-/// problem per difference.
+/// may only grow at its end: its old fields are a prefix of its current ones, at the same offsets. Its alignment may
+/// grow only when no struct holds it by value, so no other layout moves (JAM-1057 decision 25cg). The constant
+/// `CROSSDB_ABI_MINOR` is the file's minor version, so it grows with it. Returns one problem per difference.
 pub fn compatible(old: &Abi, current: &Abi) -> Vec<String> {
     let mut problems = Vec::new();
     if old.version.major != current.version.major {
@@ -1118,6 +1119,11 @@ pub fn compatible(old: &Abi, current: &Abi) -> Vec<String> {
     for c in &old.consts {
         match current.consts.iter().find(|x| x.name == c.name) {
             None => problems.push(format!("constant {} is gone", c.name)),
+            Some(x)
+                if c.name == "CROSSDB_ABI_MINOR"
+                    && x.ty == c.ty
+                    && x.value == i128::from(current.version.minor)
+                    && x.value >= c.value => {}
             Some(x) if x != c => problems.push(format!("constant {} changed", c.name)),
             Some(_) => {}
         }
@@ -1133,7 +1139,13 @@ pub fn compatible(old: &Abi, current: &Abi) -> Vec<String> {
             Some(x) => {
                 let prefix = x.fields.len() >= st.fields.len()
                     && x.fields[..st.fields.len()] == st.fields[..];
-                if !prefix || x.since != st.since || x.size < st.size || x.align != st.align {
+                let held = current.structs.iter().any(|o| {
+                    o.fields
+                        .iter()
+                        .any(|f| f.ty == Type::Named(st.name.clone()))
+                });
+                let align_ok = x.align == st.align || (x.align > st.align && !held);
+                if !prefix || x.since != st.since || x.size < st.size || !align_ok {
                     problems.push(format!(
                         "struct {} changed: an old field moved, changed or went away",
                         st.name
@@ -1183,7 +1195,7 @@ mod tests {
     fn real_file_parses() {
         let text = include_str!("../../../crates/crossdb-ffi/abi/crossdb.abi");
         let abi = parse(text).unwrap_or_else(|p| panic!("{p:?}"));
-        assert_eq!(abi.exports.len(), 29);
+        assert_eq!(abi.exports.len(), 30);
     }
 
     #[test]
@@ -1317,12 +1329,49 @@ mod tests {
         let mut gone = abi.clone();
         gone.exports.retain(|e| e.name != "crossdb_metrics");
         assert_eq!(compatible(&abi, &gone), ["export crossdb_metrics is gone"]);
+        // An unheld struct's alignment may grow; one another struct holds by value may not.
+        let mut aligned = abi.clone();
+        let trace = aligned
+            .structs
+            .iter()
+            .position(|s| s.name == "crossdb_trace")
+            .unwrap();
+        aligned.structs[trace].align = 8;
+        let mut older = abi.clone();
+        older.structs[trace].align = 1;
+        assert_eq!(
+            compatible(&older, &aligned),
+            ["struct crossdb_trace changed: an old field moved, changed or went away"]
+        );
+        let options = abi
+            .structs
+            .iter()
+            .position(|s| s.name == "crossdb_open_options")
+            .unwrap();
+        let mut older = abi.clone();
+        older.structs[options].align = 4;
+        assert!(compatible(&older, &abi).is_empty());
+        // The minor-version constant grows with the file's minor version, and only with it.
+        let mut bumped = abi.clone();
+        bumped.version.minor = 2;
+        let minor = bumped
+            .consts
+            .iter()
+            .position(|c| c.name == "CROSSDB_ABI_MINOR")
+            .unwrap();
+        bumped.consts[minor].value = 2;
+        assert!(compatible(&abi, &bumped).is_empty());
+        bumped.consts[minor].value = 3;
+        assert_eq!(
+            compatible(&abi, &bumped),
+            ["constant CROSSDB_ABI_MINOR changed"]
+        );
         let mut grown = abi.clone();
-        grown.version.minor = 1;
+        grown.version.minor = 2;
         assert!(compatible(&abi, &grown).is_empty());
         assert_eq!(
             compatible(&grown, &abi),
-            ["minor version 0 is older than the snapshot's 1"]
+            ["minor version 1 is older than the snapshot's 2"]
         );
     }
 }

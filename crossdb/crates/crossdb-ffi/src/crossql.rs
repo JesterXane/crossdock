@@ -37,7 +37,7 @@ pub enum Outcome {
     Done,
     /// An `EXPLAIN` or `EXPLAIN ANALYZE`: the plan's rows.
     Plan(Vec<PlanRow>),
-    /// A query or data change: its result columns and rows (none for a change without `RETURNING`), and for a
+    /// A query or data change: its result columns and rows (none for a change no read step follows, decision 25s), and for a
     /// change the rows it inserted, updated or deleted.
     Rows {
         columns: Vec<ColumnSpec>,

@@ -9,7 +9,7 @@ pub use crate::handles::{crossdb_db, crossdb_conn, crossdb_stmt, crossdb_reply, 
 pub type crossdb_status = i32;
 
 pub const CROSSDB_ABI_MAJOR: u32 = 1;
-pub const CROSSDB_ABI_MINOR: u32 = 0;
+pub const CROSSDB_ABI_MINOR: u32 = 1;
 pub const CROSSDB_OK: i32 = 0;
 pub const CROSSDB_DONE: i32 = 1;
 pub const CROSSDB_TIMEOUT: i32 = 2;
@@ -64,7 +64,7 @@ const _: () = assert!(core::mem::offset_of!(crossdb_trace, span_id) == 16);
 const _: () = assert!(core::mem::offset_of!(crossdb_trace, flags) == 24);
 const _: () = assert!(core::mem::offset_of!(crossdb_trace, reserved) == 25);
 
-/// 16 bytes, since 1.0.
+/// 32 bytes, since 1.0.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct crossdb_open_options {
@@ -73,6 +73,9 @@ pub struct crossdb_open_options {
     pub abi_minor: u16,
     pub flags: u32,
     pub reserved: u32,
+    pub statement_memory: u64,
+    pub workers: u32,
+    pub reserved2: u32,
 }
 
 impl crossdb_open_options {
@@ -84,16 +87,22 @@ impl crossdb_open_options {
             abi_minor: 0,
             flags: 0,
             reserved: 0,
+            statement_memory: 0,
+            workers: 0,
+            reserved2: 0,
         }
     }
 }
 
-const _: () = assert!(core::mem::size_of::<crossdb_open_options>() == 16);
+const _: () = assert!(core::mem::size_of::<crossdb_open_options>() == 32);
 const _: () = assert!(core::mem::offset_of!(crossdb_open_options, size) == 0);
 const _: () = assert!(core::mem::offset_of!(crossdb_open_options, abi_major) == 4);
 const _: () = assert!(core::mem::offset_of!(crossdb_open_options, abi_minor) == 6);
 const _: () = assert!(core::mem::offset_of!(crossdb_open_options, flags) == 8);
 const _: () = assert!(core::mem::offset_of!(crossdb_open_options, reserved) == 12);
+const _: () = assert!(core::mem::offset_of!(crossdb_open_options, statement_memory) == 16);
+const _: () = assert!(core::mem::offset_of!(crossdb_open_options, workers) == 24);
+const _: () = assert!(core::mem::offset_of!(crossdb_open_options, reserved2) == 28);
 
 /// 40 bytes, since 1.0.
 #[repr(C)]
@@ -146,7 +155,7 @@ const _: () = assert!(core::mem::size_of::<crossdb_error_field>() == 32);
 const _: () = assert!(core::mem::offset_of!(crossdb_error_field, key) == 0);
 const _: () = assert!(core::mem::offset_of!(crossdb_error_field, value) == 16);
 
-/// 96 bytes, since 1.0.
+/// 136 bytes, since 1.0.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct crossdb_error_info {
@@ -166,6 +175,12 @@ pub struct crossdb_error_info {
     pub fields: *const crossdb_error_field,
     pub field_count: u32,
     pub transient: u32,
+    pub pipe_step: u32,
+    pub reserved2: u32,
+    pub pipe_step_keyword: *const u8,
+    pub pipe_step_keyword_len: u64,
+    pub model: *const u8,
+    pub model_len: u64,
 }
 
 impl crossdb_error_info {
@@ -188,11 +203,17 @@ impl crossdb_error_info {
             fields: core::ptr::null(),
             field_count: 0,
             transient: 0,
+            pipe_step: 0,
+            reserved2: 0,
+            pipe_step_keyword: core::ptr::null(),
+            pipe_step_keyword_len: 0,
+            model: core::ptr::null(),
+            model_len: 0,
         }
     }
 }
 
-const _: () = assert!(core::mem::size_of::<crossdb_error_info>() == 96);
+const _: () = assert!(core::mem::size_of::<crossdb_error_info>() == 136);
 const _: () = assert!(core::mem::offset_of!(crossdb_error_info, size) == 0);
 const _: () = assert!(core::mem::offset_of!(crossdb_error_info, status) == 4);
 const _: () = assert!(core::mem::offset_of!(crossdb_error_info, sqlstate) == 8);
@@ -206,6 +227,10 @@ const _: () = assert!(core::mem::offset_of!(crossdb_error_info, span_end_column)
 const _: () = assert!(core::mem::offset_of!(crossdb_error_info, fields) == 80);
 const _: () = assert!(core::mem::offset_of!(crossdb_error_info, field_count) == 88);
 const _: () = assert!(core::mem::offset_of!(crossdb_error_info, transient) == 92);
+const _: () = assert!(core::mem::offset_of!(crossdb_error_info, pipe_step) == 96);
+const _: () = assert!(core::mem::offset_of!(crossdb_error_info, reserved2) == 100);
+const _: () = assert!(core::mem::offset_of!(crossdb_error_info, pipe_step_keyword) == 104);
+const _: () = assert!(core::mem::offset_of!(crossdb_error_info, model) == 120);
 
 /// 40 bytes, since 1.0.
 #[repr(C)]
@@ -496,6 +521,7 @@ const _: unsafe extern "C" fn(*mut crossdb_stmt, u32, *const crossdb_value) -> c
 const _: unsafe extern "C" fn(*mut crossdb_stmt, u32, *const u8, u64, *const u8, u64) -> crossdb_status = crate::exports::crossdb_bind_text;
 const _: unsafe extern "C" fn(*mut crossdb_stmt) -> crossdb_status = crate::exports::crossdb_clear_bindings;
 const _: unsafe extern "C" fn(*mut crossdb_stmt, *const crossdb_exec_options) -> crossdb_status = crate::exports::crossdb_execute;
+const _: unsafe extern "C" fn(*mut crossdb_stmt, *mut u64) -> crossdb_status = crate::exports::crossdb_changes;
 const _: unsafe extern "C" fn(*mut crossdb_stmt, *mut *mut crossdb_batch) -> crossdb_status = crate::exports::crossdb_fetch;
 const _: unsafe extern "C" fn(*mut crossdb_conn, *const u8, u64, *const crossdb_exec_options, *mut *mut crossdb_batch) -> crossdb_status = crate::exports::crossdb_explain;
 const _: unsafe extern "C" fn(*mut crossdb_conn, *const crossdb_submission) -> crossdb_status = crate::exports::crossdb_submit;

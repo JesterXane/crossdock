@@ -11,7 +11,8 @@ use crate::abi::{
     crossdb_error_field, crossdb_error_info,
 };
 
-/// The CrossQL part of a failure: its catalogue code and its span as 1-based lines and columns.
+/// The CrossQL part of a failure: its catalogue code, its span as 1-based lines and columns, and (since C ABI 1.1)
+/// the pipe step that holds the span's start and the code's model (JAM-1057 decisions 10, 25cd and 25ce).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CrossQlDetail {
     pub code: &'static str,
@@ -19,6 +20,12 @@ pub struct CrossQlDetail {
     pub start_column: u32,
     pub end_line: u32,
     pub end_column: u32,
+    /// 0 for no step.
+    pub pipe_step: u32,
+    /// The step's name; empty for none.
+    pub pipe_step_keyword: &'static str,
+    /// Empty for none.
+    pub model: &'static str,
 }
 
 /// Why a call failed.
@@ -115,6 +122,7 @@ impl Failure {
         let index = crossdb_crossql::span::LineIndex::new(src);
         let start = index.line_col(span.start);
         let end = index.line_col(span.end);
+        let step = crossdb_crossql::locate::pipe_step_at(src, span.start);
         let mut f = Failure::new(CROSSDB_ERROR, Code::CrossQlError, message);
         f.sqlstate = sqlstate;
         f.crossql = Some(Box::new(CrossQlDetail {
@@ -123,6 +131,9 @@ impl Failure {
             start_column: start.column,
             end_line: end.line,
             end_column: end.column,
+            pipe_step: step.map_or(0, |s| s.index),
+            pipe_step_keyword: step.map_or("", |s| s.name),
+            model: crossdb_crossql::locate::model_of(code).unwrap_or(""),
         }));
         f
     }
@@ -184,6 +195,8 @@ impl ErrorRecord {
         let empty: &'static str = "";
         info.code = empty.as_ptr();
         info.message = empty.as_ptr();
+        info.pipe_step_keyword = empty.as_ptr();
+        info.model = empty.as_ptr();
         let Some(f) = &self.failure else {
             info.status = CROSSDB_OK;
             return info;
@@ -202,6 +215,11 @@ impl ErrorRecord {
             info.span_start_column = c.start_column;
             info.span_end_line = c.end_line;
             info.span_end_column = c.end_column;
+            info.pipe_step = c.pipe_step;
+            info.pipe_step_keyword = c.pipe_step_keyword.as_ptr();
+            info.pipe_step_keyword_len = c.pipe_step_keyword.len() as u64;
+            info.model = c.model.as_ptr();
+            info.model_len = c.model.len() as u64;
         }
         if !self.fields.is_empty() {
             info.fields = self.fields.as_ptr();

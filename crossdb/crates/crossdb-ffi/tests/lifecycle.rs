@@ -152,7 +152,7 @@ fn close(db: *mut crossdb_db) {
 #[cfg_attr(miri, ignore = "calls the OS: opens a data directory")]
 fn another_major_or_a_newer_minor_version_is_refused() {
     let dir = scratch("version");
-    for (major, minor) in [(2, 0), (1, 1)] {
+    for (major, minor) in [(2, 0), (1, 2)] {
         let (s, db) = open_as(&dir, major, minor);
         assert_eq!(s, CROSSDB_VERSION_MISMATCH);
         assert!(!db.is_null(), "a failed open still writes a handle");
@@ -163,7 +163,7 @@ fn another_major_or_a_newer_minor_version_is_refused() {
         );
         assert_eq!(
             message,
-            format!("this library is C ABI 1.0; the caller was built for {major}.{minor}")
+            format!("this library is C ABI 1.1; the caller was built for {major}.{minor}")
         );
         let mut c = std::ptr::null_mut();
         // SAFETY: `db` is a live (failed) handle.

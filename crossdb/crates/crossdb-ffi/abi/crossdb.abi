@@ -1,4 +1,4 @@
-abi 1.0
+abi 1.1
 
 # CrossDB's embedded-mode C ABI, c-abi/1 (DB 27, JAM-754). Specified on the wiki page CrossDB-C-ABI; the syntax is in
 # its section "ABI declaration file". crossdb-abigen generates crossdb.h, the Rust structs and signature checks
@@ -6,7 +6,7 @@ abi 1.0
 
 # Versions.
 const CROSSDB_ABI_MAJOR: u32 = 1
-const CROSSDB_ABI_MINOR: u32 = 0
+const CROSSDB_ABI_MINOR: u32 = 1
 
 # Status codes (crossdb_status).
 const CROSSDB_OK: i32 = 0
@@ -55,12 +55,15 @@ struct crossdb_trace size 32 since 1.0
   flags: u8
   reserved: u8[7]
 
-struct crossdb_open_options size 16 since 1.0
+struct crossdb_open_options size 32 since 1.0
   size: u32
   abi_major: u16
   abi_minor: u16
   flags: u32
   reserved: u32
+  statement_memory: u64 since 1.1
+  workers: u32 since 1.1
+  reserved2: u32 since 1.1
 
 struct crossdb_exec_options size 40 since 1.0
   size: u32
@@ -71,7 +74,7 @@ struct crossdb_error_field size 32 since 1.0
   key: str
   value: str
 
-struct crossdb_error_info size 96 since 1.0
+struct crossdb_error_info size 136 since 1.0
   size: u32
   status: i32
   sqlstate: u8[8]
@@ -85,6 +88,10 @@ struct crossdb_error_info size 96 since 1.0
   fields: *const crossdb_error_field
   field_count: u32
   transient: u32
+  pipe_step: u32 since 1.1
+  reserved2: u32 since 1.1
+  pipe_step_keyword: str since 1.1
+  model: str since 1.1
 
 struct crossdb_value size 40 since 1.0
   size: u32
@@ -222,6 +229,11 @@ export crossdb_clear_bindings since 1.0
 export crossdb_execute since 1.0
   in stmt: *mut crossdb_stmt
   in options: *const crossdb_exec_options
+  returns crossdb_status
+
+export crossdb_changes since 1.1
+  in stmt: *mut crossdb_stmt
+  out out_changes: *mut u64
   returns crossdb_status
 
 export crossdb_fetch since 1.0

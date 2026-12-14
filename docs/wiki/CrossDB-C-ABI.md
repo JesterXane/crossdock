@@ -557,7 +557,7 @@ The step script and the transcript are a test protocol, not a format (decision 4
 
 ## Golden files and the format gate
 
-`c-abi 1` is registered in `crossdb/formats.txt`, owned by `crossdb-ffi`. Its golden directory, `crossdb/crates/crossdb-ffi/golden/c-abi/v1/`, holds one snapshot of `crossdb.abi` per released minor version (`crossdb-1.0.abi`, and `crossdb-1.1.abi` from JAM-1057), listed in `DIGESTS`. The golden check, in `crossdb-golden`, parses each snapshot and the current `crossdb.abi`, and fails if any constant, handle, struct or export of a snapshot is missing from the current file or declared differently. So a minor version can only add.
+`c-abi 1` is registered in `crossdb/formats.txt`, owned by `crossdb-ffi`. Its golden directory, `crossdb/crates/crossdb-ffi/golden/c-abi/v1/`, holds one snapshot of `crossdb.abi` per released minor version (`crossdb-1.0.abi`, and `crossdb-1.1.abi` from JAM-1057), listed in `DIGESTS`. The golden check, in `crossdb-golden`, parses each snapshot and the current `crossdb.abi`, and fails if any constant, handle, struct or export of a snapshot is missing from the current file or declared differently. So a minor version can only add. Two things may grow: `CROSSDB_ABI_MINOR`, which is the file's minor version, and the alignment of a struct that no other struct holds by value, so no other layout moves (JAM-1057 decision 25cg). Minor 1 needs the second: `crossdb_open_options` gains a `uint64_t` and so goes from 4-byte to 8-byte alignment, and the library reads it by byte copy whatever its alignment.
 
 The robustness fuzz target of the declaration reader and of the corpus version 2 reader are machinery, deferred under rule 22 to DB 27m (JAM-1011): the registry names them `pending:JAM-1011`.
 

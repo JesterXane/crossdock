@@ -91,28 +91,65 @@ unsafe fn utf8<'a>(ptr: *const u8, len: u64, what: &str) -> Result<&'a str, Fail
     std::str::from_utf8(b).map_err(|e| Failure::invalid(format!("{what} is not valid UTF-8: {e}")))
 }
 
-/// Reads a caller's input struct that starts with a `uint32_t size`. `None` for a null pointer.
+/// The 1.0 sizes of the input structs that grew in a later minor version.
+const OPEN_OPTIONS_1_0: usize = 16;
+/// The 1.0 size of `crossdb_error_info`.
+const ERROR_INFO_1_0: usize = 96;
+
+/// Reads a caller's input struct that starts with a `uint32_t size` (wiki CrossDB-C-ABI, "Conventions"). `None` for
+/// a null pointer. `min` is the struct's 1.0 size: a smaller `size` is refused. Fields past the caller's `size` read
+/// as zero, and fields past this library's struct are ignored.
 ///
 /// # Safety
 ///
 /// A non-null `ptr` points to at least `size` readable bytes, where `size` is the struct's first field.
-unsafe fn input<T: Copy>(ptr: *const T, what: &str) -> Result<Option<T>, Failure> {
+unsafe fn input<T: Copy + Zeroed>(
+    ptr: *const T,
+    min: usize,
+    what: &str,
+) -> Result<Option<T>, Failure> {
     if ptr.is_null() {
         return Ok(None);
     }
     // SAFETY: every input struct starts with a u32 `size`, readable by the caller's contract; any alignment is
     // tolerated.
     let size = unsafe { ptr.cast::<u32>().read_unaligned() };
-    if (size as usize) < size_of::<T>() {
+    if (size as usize) < min {
         return Err(Failure::invalid(format!(
-            "{what}.size is {size}, smaller than the {} bytes of its version 1.0",
-            size_of::<T>()
+            "{what}.size is {size}, smaller than the {min} bytes of its version 1.0"
         )));
     }
-    // SAFETY: the caller's struct is at least `size_of::<T>()` bytes (checked above); fields past it, from a later
-    // minor version, are ignored.
-    Ok(Some(unsafe { ptr.read_unaligned() }))
+    let n = (size as usize).min(size_of::<T>());
+    let mut value = T::zeroed();
+    // SAFETY: the caller's struct has at least `size` readable bytes and `n <= size`; `value` is a `T`, so it has
+    // `size_of::<T>() >= n` writable bytes; the two don't overlap. Every field of these structs is an integer or a
+    // pointer, so any bytes, and zero, are valid values.
+    unsafe {
+        std::ptr::copy_nonoverlapping(ptr.cast::<u8>(), (&raw mut value).cast::<u8>(), n);
+    }
+    Ok(Some(value))
 }
+
+/// An input struct that can start as all zeros.
+trait Zeroed {
+    fn zeroed() -> Self;
+}
+
+macro_rules! zeroed {
+    ($($t:ty),*) => {$(
+        impl Zeroed for $t {
+            fn zeroed() -> Self {
+                <$t>::zeroed()
+            }
+        }
+    )*};
+}
+zeroed!(
+    crossdb_open_options,
+    crossdb_exec_options,
+    crossdb_value,
+    crossdb_submission
+);
 
 /// Writes an out parameter.
 ///
@@ -135,11 +172,16 @@ unsafe fn write_info(out: *mut crossdb_error_info, record: &ErrorRecord) -> cros
     }
     // SAFETY: the caller set `size`, the struct's first field.
     let size = unsafe { out.cast::<u32>().read_unaligned() };
-    if (size as usize) < size_of::<crossdb_error_info>() {
+    if (size as usize) < ERROR_INFO_1_0 {
         return CROSSDB_INVALID_ARGUMENT;
     }
-    // SAFETY: the caller's struct is at least as large as ours (checked).
-    unsafe { write(out, record.info()) };
+    // A 1.0 caller's struct is shorter than ours: only its own bytes are written, and `size` says how many.
+    let n = (size as usize).min(size_of::<crossdb_error_info>());
+    let mut info = record.info();
+    info.size = n as u32;
+    // SAFETY: the caller's struct has at least `size >= n` writable bytes (its contract); `info` is a
+    // `crossdb_error_info`, so it has `n` readable bytes; the two don't overlap.
+    unsafe { std::ptr::copy_nonoverlapping((&raw const info).cast::<u8>(), out.cast::<u8>(), n) };
     CROSSDB_OK
 }
 
@@ -178,7 +220,14 @@ unsafe fn exec_options(
     options: *const crossdb_exec_options,
 ) -> Result<Option<TraceContext>, Failure> {
     // SAFETY: the caller's contract, passed on.
-    let Some(o) = (unsafe { input(options, "crossdb_exec_options") })? else {
+    let Some(o) = (unsafe {
+        input(
+            options,
+            size_of::<crossdb_exec_options>(),
+            "crossdb_exec_options",
+        )
+    })?
+    else {
         return Ok(None);
     };
     if o.flags != 0 {
@@ -389,9 +438,9 @@ fn open_database(path: &str, options: Option<crossdb_open_options>) -> Result<Db
             ),
         ));
     }
-    if o.flags != 0 || o.reserved != 0 {
+    if o.flags != 0 || o.reserved != 0 || o.reserved2 != 0 {
         return Err(Failure::invalid(
-            "crossdb_open_options.flags and .reserved must be 0 in C ABI 1.0",
+            "crossdb_open_options.flags, .reserved and .reserved2 must be 0",
         ));
     }
     if path.is_empty() {
@@ -436,7 +485,9 @@ fn open_database(path: &str, options: Option<crossdb_open_options>) -> Result<Db
     std::fs::create_dir_all(&spill).map_err(|e| io("create", e))?;
     let pool = Arc::clone(engine.pool());
     let pool_budget = pool.options().budget;
-    let run = crate::handles::RunConfig::new(pool, pool_budget, 0, 0, spill);
+    // 0 is the default for each (decision 21): a quarter of the pool, and one worker per available CPU.
+    let run =
+        crate::handles::RunConfig::new(pool, pool_budget, o.statement_memory, o.workers, spill);
     Ok(DbShared::new(
         engine,
         telemetry,
@@ -467,7 +518,7 @@ pub unsafe extern "C" fn crossdb_open(
             // SAFETY: the export's contract.
             let path = unsafe { utf8(path, path_len, "path") }?;
             // SAFETY: the export's contract.
-            let options = unsafe { input(options, "crossdb_open_options") }?;
+            let options = unsafe { input(options, OPEN_OPTIONS_1_0, "crossdb_open_options") }?;
             open_database(path, options)
         }))
         .unwrap_or_else(|payload| Err(panic_failure(true, &panic_message(&*payload))));
@@ -825,7 +876,7 @@ pub unsafe extern "C" fn crossdb_bind(
         let body = |_: &crossdb_conn, st: &mut ConnState, id: u64| {
             check_index(index)?;
             // SAFETY: the export's contract.
-            let v = unsafe { input(value, "crossdb_value") }?
+            let v = unsafe { input(value, size_of::<crossdb_value>(), "crossdb_value") }?
                 .ok_or_else(|| Failure::invalid("value is null"))?;
             if v.is_null > 1 {
                 return Err(Failure::invalid("crossdb_value.is_null must be 0 or 1"));
@@ -976,6 +1027,32 @@ pub unsafe extern "C" fn crossdb_fetch(
     })
 }
 
+/// The rows the statement's last execute changed (since C ABI 1.1; JAM-1057 decision 19).
+///
+/// # Safety
+///
+/// `stmt` is null or a live statement handle; `out_changes` is null or writable.
+// SAFETY: every exported symbol starts with `crossdb_` and is defined once in the library.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crossdb_changes(
+    stmt: *mut crossdb_stmt,
+    out_changes: *mut u64,
+) -> crossdb_status {
+    guard(|| {
+        let body = |_: &crossdb_conn, st: &mut ConnState, id: u64| {
+            if out_changes.is_null() {
+                return Err(Failure::invalid("out_changes is null"));
+            }
+            let entry = st.stmts.get(&id).expect("checked by stmt_call");
+            // SAFETY: `out_changes` is non-null (checked) and writable by the contract.
+            unsafe { write(out_changes, entry.changes) };
+            Ok(CROSSDB_OK)
+        };
+        // SAFETY: the export's contract.
+        unsafe { stmt_call(stmt, Access::Normal, body) }
+    })
+}
+
 /// A CrossQL statement's plan, as one batch of `crossdb-plan/1` rows.
 ///
 /// # Safety
@@ -1043,8 +1120,14 @@ pub unsafe extern "C" fn crossdb_submit(
     guard(|| {
         let body = |c: &crossdb_conn, st: &mut ConnState| {
             // SAFETY: the export's contract.
-            let s = unsafe { input(submission, "crossdb_submission") }?
-                .ok_or_else(|| Failure::invalid("submission is null"))?;
+            let s = unsafe {
+                input(
+                    submission,
+                    size_of::<crossdb_submission>(),
+                    "crossdb_submission",
+                )
+            }?
+            .ok_or_else(|| Failure::invalid("submission is null"))?;
             let n = s.statement_count;
             match s.kind {
                 CROSSDB_SUBMIT_STATEMENT if n != 1 => {

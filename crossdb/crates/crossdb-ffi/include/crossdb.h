@@ -23,7 +23,7 @@ extern "C" {
 typedef int32_t crossdb_status;
 
 #define CROSSDB_ABI_MAJOR UINT32_C(1)
-#define CROSSDB_ABI_MINOR UINT32_C(0)
+#define CROSSDB_ABI_MINOR UINT32_C(1)
 #define CROSSDB_OK INT32_C(0)
 #define CROSSDB_DONE INT32_C(1)
 #define CROSSDB_TIMEOUT INT32_C(2)
@@ -69,20 +69,26 @@ CROSSDB_STATIC_ASSERT(offsetof(crossdb_trace, span_id) == 16, "crossdb_trace.spa
 CROSSDB_STATIC_ASSERT(offsetof(crossdb_trace, flags) == 24, "crossdb_trace.flags is at 24");
 CROSSDB_STATIC_ASSERT(offsetof(crossdb_trace, reserved) == 25, "crossdb_trace.reserved is at 25");
 
-/* 16 bytes, since 1.0. */
+/* 32 bytes, since 1.0. */
 typedef struct crossdb_open_options {
     uint32_t size;
     uint16_t abi_major;
     uint16_t abi_minor;
     uint32_t flags;
     uint32_t reserved;
+    uint64_t statement_memory; /* since 1.1 */
+    uint32_t workers; /* since 1.1 */
+    uint32_t reserved2; /* since 1.1 */
 } crossdb_open_options;
-CROSSDB_STATIC_ASSERT(sizeof(crossdb_open_options) == 16, "crossdb_open_options is 16 bytes");
+CROSSDB_STATIC_ASSERT(sizeof(crossdb_open_options) == 32, "crossdb_open_options is 32 bytes");
 CROSSDB_STATIC_ASSERT(offsetof(crossdb_open_options, size) == 0, "crossdb_open_options.size is at 0");
 CROSSDB_STATIC_ASSERT(offsetof(crossdb_open_options, abi_major) == 4, "crossdb_open_options.abi_major is at 4");
 CROSSDB_STATIC_ASSERT(offsetof(crossdb_open_options, abi_minor) == 6, "crossdb_open_options.abi_minor is at 6");
 CROSSDB_STATIC_ASSERT(offsetof(crossdb_open_options, flags) == 8, "crossdb_open_options.flags is at 8");
 CROSSDB_STATIC_ASSERT(offsetof(crossdb_open_options, reserved) == 12, "crossdb_open_options.reserved is at 12");
+CROSSDB_STATIC_ASSERT(offsetof(crossdb_open_options, statement_memory) == 16, "crossdb_open_options.statement_memory is at 16");
+CROSSDB_STATIC_ASSERT(offsetof(crossdb_open_options, workers) == 24, "crossdb_open_options.workers is at 24");
+CROSSDB_STATIC_ASSERT(offsetof(crossdb_open_options, reserved2) == 28, "crossdb_open_options.reserved2 is at 28");
 
 /* 40 bytes, since 1.0. */
 typedef struct crossdb_exec_options {
@@ -106,7 +112,7 @@ CROSSDB_STATIC_ASSERT(sizeof(crossdb_error_field) == 32, "crossdb_error_field is
 CROSSDB_STATIC_ASSERT(offsetof(crossdb_error_field, key) == 0, "crossdb_error_field.key is at 0");
 CROSSDB_STATIC_ASSERT(offsetof(crossdb_error_field, value) == 16, "crossdb_error_field.value is at 16");
 
-/* 96 bytes, since 1.0. */
+/* 136 bytes, since 1.0. */
 typedef struct crossdb_error_info {
     uint32_t size;
     int32_t status;
@@ -124,8 +130,14 @@ typedef struct crossdb_error_info {
     const crossdb_error_field *fields;
     uint32_t field_count;
     uint32_t transient;
+    uint32_t pipe_step; /* since 1.1 */
+    uint32_t reserved2; /* since 1.1 */
+    const uint8_t *pipe_step_keyword; /* since 1.1 */
+    uint64_t pipe_step_keyword_len; /* since 1.1 */
+    const uint8_t *model; /* since 1.1 */
+    uint64_t model_len; /* since 1.1 */
 } crossdb_error_info;
-CROSSDB_STATIC_ASSERT(sizeof(crossdb_error_info) == 96, "crossdb_error_info is 96 bytes");
+CROSSDB_STATIC_ASSERT(sizeof(crossdb_error_info) == 136, "crossdb_error_info is 136 bytes");
 CROSSDB_STATIC_ASSERT(offsetof(crossdb_error_info, size) == 0, "crossdb_error_info.size is at 0");
 CROSSDB_STATIC_ASSERT(offsetof(crossdb_error_info, status) == 4, "crossdb_error_info.status is at 4");
 CROSSDB_STATIC_ASSERT(offsetof(crossdb_error_info, sqlstate) == 8, "crossdb_error_info.sqlstate is at 8");
@@ -139,6 +151,10 @@ CROSSDB_STATIC_ASSERT(offsetof(crossdb_error_info, span_end_column) == 76, "cros
 CROSSDB_STATIC_ASSERT(offsetof(crossdb_error_info, fields) == 80, "crossdb_error_info.fields is at 80");
 CROSSDB_STATIC_ASSERT(offsetof(crossdb_error_info, field_count) == 88, "crossdb_error_info.field_count is at 88");
 CROSSDB_STATIC_ASSERT(offsetof(crossdb_error_info, transient) == 92, "crossdb_error_info.transient is at 92");
+CROSSDB_STATIC_ASSERT(offsetof(crossdb_error_info, pipe_step) == 96, "crossdb_error_info.pipe_step is at 96");
+CROSSDB_STATIC_ASSERT(offsetof(crossdb_error_info, reserved2) == 100, "crossdb_error_info.reserved2 is at 100");
+CROSSDB_STATIC_ASSERT(offsetof(crossdb_error_info, pipe_step_keyword) == 104, "crossdb_error_info.pipe_step_keyword is at 104");
+CROSSDB_STATIC_ASSERT(offsetof(crossdb_error_info, model) == 120, "crossdb_error_info.model is at 120");
 
 /* 40 bytes, since 1.0. */
 typedef struct crossdb_value {
@@ -310,6 +326,8 @@ CROSSDB_API crossdb_status crossdb_bind_text(crossdb_stmt *stmt, uint32_t index,
 CROSSDB_API crossdb_status crossdb_clear_bindings(crossdb_stmt *stmt);
 /* Since 1.0. */
 CROSSDB_API crossdb_status crossdb_execute(crossdb_stmt *stmt, const crossdb_exec_options *options);
+/* Since 1.1. */
+CROSSDB_API crossdb_status crossdb_changes(crossdb_stmt *stmt, uint64_t *out_changes);
 /* Since 1.0. */
 CROSSDB_API crossdb_status crossdb_fetch(crossdb_stmt *stmt, crossdb_batch **out_batch);
 /* Since 1.0. */
