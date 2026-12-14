@@ -63,13 +63,13 @@ impl Scene {
 fn scene_1() -> bool {
     let mut s = Scene::new(
         1,
-        "the handshake: version 1.0, and a caller built for another version is refused",
+        "the handshake: version 1.1, and a caller built for another version is refused",
     );
     let (major, minor) = abi_version();
     s.say(format!("crossdb_abi_version() = {major}.{minor}"));
-    s.check("the library is C ABI 1.0", (major, minor) == (1, 0));
+    s.check("the library is C ABI 1.1", (major, minor) == (1, 1));
     let dir = scratch("handshake");
-    for (maj, min) in [(2u16, 0u16), (1, 1)] {
+    for (maj, min) in [(2u16, 0u16), (1, 2)] {
         match Db::open_as(&dir, maj, min) {
             Ok(db) => {
                 let _ = db.close();
@@ -84,12 +84,17 @@ fn scene_1() -> bool {
             }
         }
     }
-    match Db::open_as(&dir, 1, 0) {
-        Ok(db) => {
-            s.say("open as 1.0 -> CROSSDB_OK");
-            s.check("a 1.0 caller opens and closes", db.close().is_ok());
+    for min in [0u16, 1] {
+        match Db::open_as(&dir, 1, min) {
+            Ok(db) => {
+                s.say(format!("open as 1.{min} -> CROSSDB_OK"));
+                s.check(
+                    &format!("a 1.{min} caller opens and closes"),
+                    db.close().is_ok(),
+                );
+            }
+            Err(f) => s.check(&format!("a 1.{min} caller opens: {}", f.line()), false),
         }
-        Err(f) => s.check(&format!("a 1.0 caller opens: {}", f.line()), false),
     }
     let _ = std::fs::remove_dir_all(&dir);
     s.end()

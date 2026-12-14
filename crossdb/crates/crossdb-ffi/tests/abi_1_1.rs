@@ -60,9 +60,9 @@ fn disconnect(c: *mut crossdb_conn) {
 /// Prepares CrossQL `q`: the statement, or the status.
 fn prepare(c: *mut crossdb_conn, q: &str) -> Result<*mut crossdb_stmt, i32> {
     let mut s = std::ptr::null_mut();
+    let (text, len) = (q.as_ptr(), q.len() as u64);
     // SAFETY: `c` is live, the text is live for the call and `s` writable.
-    let st =
-        unsafe { crossdb_prepare(c, CROSSDB_LANG_CROSSQL, q.as_ptr(), q.len() as u64, &mut s) };
+    let st = unsafe { crossdb_prepare(c, CROSSDB_LANG_CROSSQL, text, len, &mut s) };
     if st == CROSSDB_OK { Ok(s) } else { Err(st) }
 }
 
@@ -88,10 +88,8 @@ fn conn_error_sized(c: *mut crossdb_conn, size: u32) -> (crossdb_error_info, Vec
     buf[..4].copy_from_slice(&size.to_ne_bytes());
     let mut info = crossdb_error_info::zeroed();
     // SAFETY: `buf` has 160 writable bytes, more than `size` (at most 136).
-    assert_eq!(
-        unsafe { crossdb_conn_error(c, buf.as_mut_ptr().cast()) },
-        CROSSDB_OK
-    );
+    let st = unsafe { crossdb_conn_error(c, buf.as_mut_ptr().cast()) };
+    assert_eq!(st, CROSSDB_OK);
     let n = (size as usize).min(size_of::<crossdb_error_info>());
     // SAFETY: `info` has `size_of::<crossdb_error_info>() >= n` writable bytes; `buf` has `n` readable ones.
     unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), (&raw mut info).cast::<u8>(), n) };
@@ -126,10 +124,8 @@ fn a_1_0_caller_opens_and_reads_errors_with_its_1_0_sizes() {
     let mut small = crossdb_error_info::zeroed();
     small.size = 95;
     // SAFETY: `small` is writable.
-    assert_eq!(
-        unsafe { crossdb_conn_error(c, &mut small) },
-        CROSSDB_INVALID_ARGUMENT
-    );
+    let st = unsafe { crossdb_conn_error(c, &mut small) };
+    assert_eq!(st, CROSSDB_INVALID_ARGUMENT);
     disconnect(c);
     close(db);
     let (s, db) = open_sized(&dir, 15, 0, |_| {});
@@ -224,10 +220,8 @@ fn changes_counts_the_rows_the_last_execute_changed() {
     assert_eq!(changes("FROM t |> WHERE id = 2 |> SELECT a"), 0);
     let s = prepare(c, "FROM t |> WHERE id = 2 |> SELECT a").unwrap();
     // SAFETY: `s` is live; a null out pointer is refused.
-    assert_eq!(
-        unsafe { crossdb_changes(s, std::ptr::null_mut()) },
-        CROSSDB_INVALID_ARGUMENT
-    );
+    let st = unsafe { crossdb_changes(s, std::ptr::null_mut()) };
+    assert_eq!(st, CROSSDB_INVALID_ARGUMENT);
     finalize(s);
     disconnect(c);
     close(db);

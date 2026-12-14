@@ -38,7 +38,7 @@ fn scene(n: &str) -> String {
 #[cfg_attr(miri, ignore = "runs the demo as a process")]
 fn scene_1_refuses_other_versions() {
     let out = scene("1");
-    assert!(out.contains("crossdb_abi_version() = 1.0"), "{out}");
+    assert!(out.contains("crossdb_abi_version() = 1.1"), "{out}");
     assert!(
         out.contains("open as 2.0 -> CROSSDB_VERSION_MISMATCH 0A000 AbiVersionMismatch"),
         "{out}"
