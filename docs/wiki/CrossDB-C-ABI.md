@@ -1,8 +1,8 @@
 # CrossDB C ABI
 
-_Last updated: 2026-12-12, during JAM-754 (DB 27)._
+_Last updated: 2026-12-14, during JAM-1057 (DB 46b and DB 167a): minor version 1, and CrossQL queries, data changes and `EXPLAIN ANALYZE` through the ABI. Before that 2026-12-12, during JAM-754 (DB 27)._
 
-**Status: built (DB 27, JAM-754).** This page is the specification of `c-abi/1`, CrossDB's embedded-mode C interface. It was written before the code (rule 14). The decisions behind it are numbers 1 to 49 on JAM-754, approved by the user from 2026-12-09 to 2026-12-12, and listed in [`docs/proof/JAM-754.md`](https://github.com/JesterXane/crossdock/blob/main/docs/proof/JAM-754.md).
+**Status: minor 0 built (DB 27, JAM-754); minor 1 being built (JAM-1057).** This page is the specification of `c-abi/1`, CrossDB's embedded-mode C interface. It was written before the code (rule 14). The decisions behind minor 0 are numbers 1 to 49 on JAM-754, approved by the user from 2026-12-09 to 2026-12-12, and listed in [`docs/proof/JAM-754.md`](https://github.com/JesterXane/crossdock/blob/main/docs/proof/JAM-754.md). Minor 1's are JAM-1057's decisions 10, 19 to 22 and 25cd to 25cf, approved by the user on 2026-12-13 and 2026-12-14, and listed in `docs/proof/JAM-1057.md`.
 
 CrossDB runs inside the calling process through one shared library, `crossdb.dll` on Windows and `libcrossdb.so` on Linux, built from the crate `crossdb/crates/crossdb-ffi`. Every language that can call C can use it: the C header is `crossdb.h`, and .NET calls it through `LibraryImport` declarations in `src/Crossdock.CrossDb.Native`. All three are generated from one declaration file, `crossdb/crates/crossdb-ffi/abi/crossdb.abi`, by `crossdb-abigen` ([ABI declaration file](#abi-declaration-file)).
 
@@ -42,7 +42,7 @@ The model is SQLite's: one library, linked into the application, with a lock on 
 
 ## Versions
 
-`c-abi/1` is the ABI's major version 1. Its minor version starts at 0.
+`c-abi/1` is the ABI's major version 1. Its minor version started at 0; JAM-1057 adds minor 1 (`CROSSDB_ABI_MINOR` is 1). Minor 1 adds, at the ends of their structs: `crossdb_error_info`'s `pipe_step`, `pipe_step_keyword` and `model` ([Errors](#errors)), and `crossdb_open_options`'s `statement_memory` and `workers` ([Opening a database](#opening-a-database)); and one export, `crossdb_changes` ([Statements](#statements)). A caller built for 1.0 keeps working unchanged: it passes the 1.0 sizes, and the library reads and writes only that many bytes.
 
 - `crossdb_abi_version()` returns `(major << 16) | minor`.
 - A caller passes the major and minor version it was compiled against in `crossdb_open_options`. `crossdb_open` refuses a different major version with `CROSSDB_VERSION_MISMATCH`, and the error message names both versions: `this library is C ABI 1.0; the caller was built for 2.0`. A caller built for a newer minor version of the same major is also refused with `CROSSDB_VERSION_MISMATCH`, because it may call exports this library does not have. An older minor is accepted.
@@ -108,6 +108,13 @@ typedef struct crossdb_error_info {
     const crossdb_error_field *fields;  /* key=value details, for example the lock holder's pid */
     uint32_t field_count;
     uint32_t transient;          /* 1 when retrying may succeed (DB 11's transient flag) */
+    /* Since 1.1. */
+    uint32_t pipe_step;          /* the pipe step the CrossQL error is in: 1 is the first |> step; 0 for none */
+    uint32_t reserved2;
+    const uint8_t *pipe_step_keyword;   /* that step's name, for example "WHERE"; empty when pipe_step is 0 */
+    uint64_t pipe_step_keyword_len;
+    const uint8_t *model;        /* "relational", "graph", "document" or "hierarchy"; empty for none */
+    uint64_t model_len;
 } crossdb_error_info;
 
 typedef struct crossdb_error_field {
@@ -119,6 +126,10 @@ typedef struct crossdb_error_field {
 ```
 
 - `crossdb_db_error(db, &info)`, `crossdb_conn_error(conn, &info)` and `crossdb_reply_error(reply, i, &info)` fill `info`. The pointers in it stay valid until the next call on the same handle, or until the handle is freed.
+- **Sizes.** The caller sets `info.size` to the size of the struct it was compiled with: 96 bytes for 1.0, 136 for 1.1. A size smaller than 96 is `CROSSDB_INVALID_ARGUMENT`. The library writes the first `min(info.size, 136)` bytes and sets `size` to the number it wrote, so a 1.0 caller's memory past 96 bytes is never touched, and a 1.1 caller can tell a 1.0 library's record (size 96) from a 1.1 one (decision 10).
+- **The pipe step** (JAM-1057 decisions 10 and 25cd). For a CrossQL error with a span, `pipe_step` and `pipe_step_keyword` name the pipe step that holds the span's start, so a caller can say "step 3, FOLLOW" without parsing the text. Steps are counted in the **innermost** pipe that holds the error: the `|>` tokens inside the same parentheses, brackets or braces, before the error, counted from 1. A pipe's source (`FROM`, `VALUES`, `MATCH ON g`, `ADD NODE`) is not a step. When the innermost brackets hold no `|>` before the error (an error in a subquery's source, or in the first hop of a `REACH` repeat unit), the step of the next pipe out is given. An error outside every step, or with no span, has `pipe_step` 0 and an empty keyword. Errors raised while a statement runs carry the whole statement's span, so they have no step.
+- **The step's name** (decision 25cd) is one of a closed list, in upper case, with modifiers such as `LEFT`, `OPTIONAL`, `OUTER` and `ALL` left out: `SELECT`, `EXTEND`, `SET`, `DROP`, `RENAME`, `AS`, `WHERE`, `AGGREGATE`, `DISTINCT`, `JOIN`, `UNION`, `INTERSECT`, `EXCEPT`, `RECURSIVE UNION`, `ORDER BY`, `LIMIT`, `TABLESAMPLE`, `WITH`, `PIVOT`, `UNPIVOT`, `MATCH_RECOGNIZE`, `UNNEST`, `ANCESTORS`, `DESCENDANTS`, `ASSERT`, `DESCRIBE`, `IF`, `TEE`, `FORK`, `FINISH`, `CREATE TABLE`, `EXPORT DATA`, `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `UPSERT`, `MATCH`, `FOLLOW`, `REACH`, `USE`, `ADD NODE`, `CONNECT`, `CHANGE`, `DISCONNECT` and `REMOVE NODE` (the steps of [CrossDB-CrossQL-Reference, "Pipe syntax"](CrossDB-CrossQL-Reference#pipe-syntax) and its graph steps). When the words after `|>` are no step (a syntax error), the keyword is empty and `pipe_step` still counts the step.
+- **The model** (decisions 10 and 25ce). `model` is the model the error's CrossQL code belongs to in the [error catalogue](CrossDB-CrossQL-Reference#error-catalogue): `relational`, `graph`, `document` or `hierarchy`, the same words as the bind metrics' `model` attribute. It is empty for a code the catalogue gives no model (`-`) and for an error that is not a CrossQL one.
 - After a successful call the record holds `status = CROSSDB_OK` and empty strings.
 - `crossdb_db_error` and `crossdb_conn_error` work on a poisoned or failed handle: they are how the caller reads why it was poisoned.
 - Batches keep no error record. A failed `crossdb_batch_info`, `crossdb_value_fetch` or `crossdb_value_text` is told by its status alone: `CROSSDB_INVALID_ARGUMENT` for a null pointer, an index past the end or a buffer too small.
@@ -146,13 +157,19 @@ typedef struct crossdb_open_options {
     uint16_t abi_minor;      /* CROSSDB_ABI_MINOR */
     uint32_t flags;          /* 0; no flags in 1.0 */
     uint32_t reserved;
+    /* Since 1.1. */
+    uint64_t statement_memory;  /* bytes one statement may use; 0: a quarter of the buffer pool */
+    uint32_t workers;           /* threads a statement runs on; 0: one per available CPU */
+    uint32_t reserved2;
 } crossdb_open_options;
 
 crossdb_status crossdb_open(const uint8_t *path, uint64_t path_len,
                             const crossdb_open_options *options, crossdb_db **out_db);
 ```
 
-- `options` is required: a null `options`, or a `size` smaller than the 1.0 struct, is `CROSSDB_INVALID_ARGUMENT`.
+- `options` is required: a null `options`, or a `size` smaller than the 1.0 struct (16 bytes), is `CROSSDB_INVALID_ARGUMENT`. With a 1.0 size, `statement_memory` and `workers` are 0. The 1.1 struct is 32 bytes.
+- **Memory and workers** (JAM-1057 decisions 21 and 25cf). A CrossQL statement's memory comes from the engine's buffer-pool budget (DB 41 decision 8). `statement_memory` caps one statement's grant, in bytes; 0 means a quarter of the buffer pool's budget. `workers` is the number of threads a statement's operators run on; 0 means one per available CPU (Rust's `std::thread::available_parallelism`, or 1 when it is unknown). An operator over its grant spills.
+- **The spill directory** (decision 20) is `<path>/spill`, under the data directory's lock. `crossdb_open` empties it of whatever an earlier process left there (the lock means no other process uses it), and creates it if it is missing.
 - `crossdb_open` creates the directory if it does not exist, opens its storage in embedded mode (DB 17a's lock, DB 13's self-test) and opens the engine, which runs recovery (DB 17).
 - Like `sqlite3_open_v2`, it writes a handle to `*out_db` even when it fails, except for `CROSSDB_INVALID_ARGUMENT` on a null `out_db` ([SQLite, "Opening A New Database Connection"](https://www.sqlite.org/c3ref/open.html)). That handle holds the error record: read it with `crossdb_db_error`, then free it with `crossdb_close`. Every other call on a failed handle returns `CROSSDB_MISUSE`.
 - `crossdb_close(db)` takes the engine's shutdown checkpoint, drops every file and releases the directory lock. If the checkpoint fails, `crossdb_close` returns the error and leaves the handle open, with the engine already dropped and the lock released, so the error record can be read; the next `crossdb_close` frees it. Recovery (DB 17) restores the last committed state at the next open.
@@ -171,10 +188,19 @@ crossdb_status crossdb_finalize(crossdb_stmt *stmt);
 Statements are generic and frozen in 1.0: prepare, bind, execute and fetch (decision 1).
 
 - **Language** (decision 31): `CROSSDB_LANG_CROSSQL` (1) or `CROSSDB_LANG_COMMAND` (2). Any other value is `CROSSDB_INVALID_ARGUMENT`.
-  - **CrossQL** text is parsed and bound against the database's in-memory catalog (DB 35, DB 36), with the connection's session settings. A DDL statement changes the catalog when it executes, and returns no batch. An `EXPLAIN` statement returns its plan ([Explain](#explain)). Any other statement is refused at execute with `FeatureNotSupported` (`0A000`), until CrossQL runs (DB 167a, JAM-970). Prepare reports lex, parse and bind errors with their CrossQL code and span.
+  - **CrossQL** text is parsed and bound against the database's in-memory catalog (DB 35, DB 36), with the connection's session settings. A DDL statement changes the catalog when it executes, and returns no batch. An `EXPLAIN` statement returns its plan ([Explain](#explain)). Prepare reports lex, parse and bind errors with their CrossQL code and span.
+  - Since JAM-1057, queries and data changes run: each is lowered to the IR (DB 37), planned under the session's scan policy (DB 46) and run by DB 41's executor, in its own transaction. Their rows live in the database's **row store**. Until DB 18 (JAM-745) provides durable table storage, a database has no row store, and a query or data change is refused at execute with `FeatureNotSupported` (`0A000`); the `mem-rows` Cargo feature, for tests and demos only, gives each database DB 42's in-memory tables instead, lost on close. Transaction control (`START TRANSACTION`, `COMMIT`, …) is refused with `FeatureNotSupported` until DB 25's durable transactions.
+  - A query returns its rows as batches. A data change returns batches only when read steps follow its change step (`… |> UPDATE SET … |> SELECT id`, CrossQL decision 25s); either way, `crossdb_changes` gives the rows it changed.
+  - **Named parameters** (decision 22). The ABI binds by number only, so a statement that uses `$name` is refused at execute with `InvalidArgument`, naming the parameter and telling the caller to use `$1`, `$2` or `?`.
   - **Command** text is one of the [built-in commands](#built-in-commands).
 - One statement per prepare. CrossQL text with several statements is refused with `InvalidArgument`.
 - `crossdb_execute` runs the statement on the calling thread, with the parameters bound at that moment. `crossdb_fetch` then returns its result batches in order: `CROSSDB_OK` and a batch, until `CROSSDB_DONE`. A statement with no result returns `CROSSDB_DONE` at once. Executing again discards the batches not yet fetched. `crossdb_fetch` before the first `crossdb_execute` is `CROSSDB_MISUSE`.
+- **Changed rows** (since 1.1; JAM-1057 decision 19). `crossdb_changes(stmt, &n)` writes the number of rows the last `crossdb_execute` of `stmt` inserted, updated or deleted: 0 for a statement that changes nothing, and for a statement not yet executed. Like SQLite's `sqlite3_changes` ([SQLite, "Count The Number Of Rows Modified"](https://www.sqlite.org/c3ref/changes.html)), it counts only the rows the statement itself changed. A null `stmt` or out pointer is `CROSSDB_INVALID_ARGUMENT`.
+
+```c
+crossdb_status crossdb_changes(crossdb_stmt *stmt, uint64_t *out_changes);   /* since 1.1 */
+```
+
 - `options` may be null, which means no trace context and no flags:
 
 ```c
@@ -373,6 +399,8 @@ Specified by DB 46 (JAM-773, decision 10) and built here (decision 30). `crossdb
 
 Executing a CrossQL statement whose plan needs a full scan of a permanent table, under the session's default `SCAN POLICY FORBID`, fails with `CQ-PLAN-0001` (SQLSTATE `42Z01`) through the normal error path, before the statement would run.
 
+Since JAM-1057, preparing and executing `EXPLAIN ANALYZE <statement>` runs the statement and returns the same plan rows, with `actual_rows` filled for each node: the total over every run of the node, and NULL for a node that never ran (decisions 4 and 7; [CrossDB-Plan-Format](CrossDB-Plan-Format)). A data change under `EXPLAIN ANALYZE` is applied, as in PostgreSQL, and `crossdb_changes` counts it (decision 2). It is refused with `CQ-PLAN-0001` exactly when the statement alone would be (decision 3). `crossdb_explain` never runs the statement: given `EXPLAIN ANALYZE` text, it returns the plain plan.
+
 ## Built-in commands
 
 The statements of `CROSSDB_LANG_COMMAND` (decisions 1 and 31). They exist so that every part of the ABI can be tested before CrossQL runs; they stay afterwards as the ABI's test surface. A command is one line: a name, then arguments separated by single spaces. Names and keywords are lowercase. Parameters are `$1`, `$2`, ….
@@ -419,7 +447,7 @@ metric=ffi abi.version=<n> handles.open.database=<n> handles.open.connection=<n>
 
 ## Exports
 
-Every export of `c-abi/1` minor 0. `crossdb.abi` is the authoritative list; this table gives each one's purpose.
+Every export of `c-abi/1`: minor 0's, and `crossdb_changes`, added in minor 1. `crossdb.abi` is the authoritative list; this table gives each one's purpose.
 
 | Export | Purpose |
 | -- | -- |
@@ -432,6 +460,7 @@ Every export of `c-abi/1` minor 0. `crossdb.abi` is the authoritative list; this
 | `crossdb_prepare`, `crossdb_finalize` | Create and free a statement. |
 | `crossdb_bind`, `crossdb_bind_text`, `crossdb_clear_bindings` | Parameters. |
 | `crossdb_execute`, `crossdb_fetch` | Run a statement on the calling thread and read its batches. |
+| `crossdb_changes` | The rows the last execute changed (since 1.1). |
 | `crossdb_explain` | A statement's plan. |
 | `crossdb_submit`, `crossdb_poll`, `crossdb_wait`, `crossdb_wait_handle` | The completion queue. |
 | `crossdb_reply_count`, `crossdb_reply_status`, `crossdb_reply_error`, `crossdb_reply_batch`, `crossdb_reply_release` | A completion's results. |
@@ -528,7 +557,7 @@ The step script and the transcript are a test protocol, not a format (decision 4
 
 ## Golden files and the format gate
 
-`c-abi 1` is registered in `crossdb/formats.txt`, owned by `crossdb-ffi`. Its golden directory, `crossdb/crates/crossdb-ffi/golden/c-abi/v1/`, holds one snapshot of `crossdb.abi` per released minor version (`crossdb-1.0.abi`, …), listed in `DIGESTS`. The golden check, in `crossdb-golden`, parses each snapshot and the current `crossdb.abi`, and fails if any constant, handle, struct or export of a snapshot is missing from the current file or declared differently. So a minor version can only add.
+`c-abi 1` is registered in `crossdb/formats.txt`, owned by `crossdb-ffi`. Its golden directory, `crossdb/crates/crossdb-ffi/golden/c-abi/v1/`, holds one snapshot of `crossdb.abi` per released minor version (`crossdb-1.0.abi`, and `crossdb-1.1.abi` from JAM-1057), listed in `DIGESTS`. The golden check, in `crossdb-golden`, parses each snapshot and the current `crossdb.abi`, and fails if any constant, handle, struct or export of a snapshot is missing from the current file or declared differently. So a minor version can only add.
 
 The robustness fuzz target of the declaration reader and of the corpus version 2 reader are machinery, deferred under rule 22 to DB 27m (JAM-1011): the registry names them `pending:JAM-1011`.
 
@@ -537,3 +566,4 @@ The robustness fuzz target of the declaration reader and of the corpus version 2
 | Version | Since | Change |
 | -- | -- | -- |
 | `c-abi/1` minor 0 | DB 27 (JAM-754) | First version. |
+| `c-abi/1` minor 1 | DB 46b and DB 167a (JAM-1057) | `crossdb_error_info` gains `pipe_step`, `pipe_step_keyword` and `model` (96 to 136 bytes); `crossdb_open_options` gains `statement_memory` and `workers` (16 to 32 bytes); the export `crossdb_changes`. |
