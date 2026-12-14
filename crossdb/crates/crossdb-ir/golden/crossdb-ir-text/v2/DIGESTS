@@ -58,3 +58,5 @@ txn-04.cxir len=98 xxh64=ce112ff79f1a8f6a
 txn-05.cxir len=96 xxh64=0cde03ad179aad3f
 txn-06.cxir len=90 xxh64=b07dd05f08176f7b
 graph-04.cxir len=1842 xxh64=ab8ca01f4c973908
+graph-05.cxir len=861 xxh64=f23a82a867278a5f
+graph-06.cxir len=318 xxh64=1b4b7632ba402966

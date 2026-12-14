@@ -1,0 +1,9 @@
+crossdb-ir-text 2
+param $1 INT64 not-null
+col #1 "id" INT64 not-null
+col #2 "x" NODE not-null
+%1 = Values cols(#1) rows(($1))
+  {keys: (); card: 1..1; nonnull: #1}
+%2 = Insert %1 table(supply.customer) map(#1 -> id) returning(#2 := element<NODE>('supply', 'supply.customer', #1))
+  {card: 1..1; nonnull: #2}
+return %2

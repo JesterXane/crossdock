@@ -249,6 +249,12 @@ funcs! {
     NullIf = "nullif", false, [V, V];
     Level = "level", false, [V];
     Member = "member", false, [V, N];
+    /// A graph element from its element table's key columns (JAM-1057, decision 25bn):
+    /// `element<NODE>('graph', 'table', k1, …)`.
+    Element = "element", false, [N, N, Vs(1)];
+    /// One key column of a graph element of the named element table (decision 25bn):
+    /// `element_key<T>(x, 'table', 'column')`; null when the element is from another table.
+    ElementKey = "element_key", false, [V, N, N];
     Subscript = "subscript", false, [V, V];
     AtTimeZone = "at_time_zone", false, [V, V];
     AtLocal = "at_local", false, [V];

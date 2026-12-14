@@ -1,0 +1,14 @@
+crossdb-ir-text 2
+col #1 "c" NODE not-null
+col #2 "id" INT64 not-null base supply.customer.id
+col #3 "credit" INT64 not-null base supply.customer.credit
+col #4 "rowid" INT64 not-null base supply.customer.rowid
+%1 = NodeScan graph(supply) node(#1) labels("Customer")
+  {card: 0..inf; nonnull: #1}
+%2 = Scan table(supply.customer) cols(#2, #3) rowid(#4) keys((#2))
+  {keys: (#2) (#4); card: 0..inf; nonnull: #2, #3, #4; prov: #2 supply.customer, #3 supply.customer, #4 supply.customer; rowids: supply.customer}
+%3 = Join %1 %2 kind(inner) on(eq(#2, element_key<INT64>(#1, 'supply.customer', 'id')))
+  {card: 0..inf; nonnull: #1, #2, #3, #4; prov: #2 supply.customer, #3 supply.customer, #4 supply.customer; rowids: supply.customer}
+%4 = Update %3 table(supply.customer) rowid(#4) set(credit := lit(INT64, 0)) returning(#1)
+  {card: 0..inf; nonnull: #1}
+return %4

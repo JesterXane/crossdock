@@ -164,6 +164,8 @@ Scalar expressions are written in one prefix form, so each has exactly one spell
 | `level` | one `HIERARCHY` |
 | `case` | see above |
 | `member` | a document, record, row or graph element; a name |
+| `element` | the graph's name; the element table's name; its key columns' values, in key order. The `NODE` or `EDGE` that row is (JAM-1057, decision 25bn): graph writes return it |
+| `element_key` | a node or edge; an element table's name; one of its key columns' names. That key column's value, null when the element is from another table (decision 25bn): graph writes find the row behind an element, and fill an edge's endpoint columns, with it |
 | `subscript` | an array, multiset or document; an index |
 | `at_time_zone` | a time or timestamp; a zone |
 | `at_local` | a time or timestamp |
