@@ -29,6 +29,10 @@ pub enum ObjectKind {
     /// A secondary index being built online (decision 124): it becomes [`ObjectKind::Secondary`] when it is ready,
     /// and its pages are freed when the database opens.
     Building = 4,
+    /// An adjacency index's delta (decisions 49 and 233).
+    AdjacencyDelta = 5,
+    /// An adjacency index's directory of `CSR` pages (decisions 57 and 232).
+    AdjacencyDirectory = 6,
 }
 
 impl ObjectKind {
@@ -38,6 +42,8 @@ impl ObjectKind {
             2 => Some(ObjectKind::Secondary),
             3 => Some(ObjectKind::CoAccess),
             4 => Some(ObjectKind::Building),
+            5 => Some(ObjectKind::AdjacencyDelta),
+            6 => Some(ObjectKind::AdjacencyDirectory),
             _ => None,
         }
     }
@@ -48,6 +54,8 @@ impl ObjectKind {
             ObjectKind::Primary => LeafKind::Primary,
             ObjectKind::Secondary | ObjectKind::Building => LeafKind::Secondary,
             ObjectKind::CoAccess => LeafKind::CoAccess,
+            ObjectKind::AdjacencyDelta => LeafKind::AdjacencyDelta,
+            ObjectKind::AdjacencyDirectory => LeafKind::AdjacencyDirectory,
         }
     }
 }

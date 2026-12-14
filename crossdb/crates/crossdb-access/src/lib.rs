@@ -14,9 +14,12 @@
 //! - [`locator`]: the Locator, each record's UID to its coordinate (decisions 31 to 34 and 75).
 //! - [`uid`]: record UIDs, handed out from blocks of 4,096 (decision 31).
 //! - [`directory`]: the object directory, each object ID to its tree (decisions 77 and 79 to 81).
+//! - [`adjacency`]: adjacency indexes, `CSR` pages plus a delta B+tree per edge table and direction (decisions 49,
+//!   56, 57 and 232 to 234).
 //! - [`doc`]: chains of `DOC` pages holding values too large to store inline (decisions 44, 188, 189 and 193).
 #![forbid(unsafe_code)]
 
+pub mod adjacency;
 pub mod alloc;
 pub mod anchor;
 pub mod bulk;
@@ -35,6 +38,7 @@ pub mod uid;
 pub mod usage;
 pub mod writes;
 
+pub use adjacency::{Adjacency, Rebuilt};
 pub use bulk::{BulkLoader, BulkOptions};
 pub use coaccess::{CoAccessTree, Placed, Record};
 pub use diff::TreeDiff;
