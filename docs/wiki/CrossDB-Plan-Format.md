@@ -1,16 +1,16 @@
 # CrossDB Plan Format
 
-_Last updated: 2026-12-12, during JAM-769 (DB 42)._
+_Last updated: 2026-12-14, during JAM-1057 (DB 46b and the CrossQL redesign)._
 
-`crossdb-plan/2` is the shape of a **query plan as a result set**: what `EXPLAIN` returns, what the Rust plan API returns, and what the C ABI call `crossdb_explain` (planned, DB 27) will return. There is one row per plan node, and the rows are typed columns, so tools and tests read a plan as data rather than parsing text. This page defines the columns, what goes in each one, the order of the rows, and the text form used by the golden files.
+`crossdb-plan/3` is the shape of a **query plan as a result set**: what `EXPLAIN` returns, what the Rust plan API returns, and what the C ABI call `crossdb_explain` (planned, DB 27) will return. There is one row per plan node, and the rows are typed columns, so tools and tests read a plan as data rather than parsing text. This page defines the columns, what goes in each one, the order of the rows, and the text form used by the golden files.
 
-Rule 14 applies (DB 46 decision 4). This page was written before any code produced the format. Version 1 is registered in `crossdb/formats.txt` as `crossdb-plan 1`, with its golden directory at `crossdb/crates/crossdb-opt/golden/crossdb-plan/v1/`; version 2 (DB 42, JAM-769, decision 16) as `crossdb-plan 2`, at `crossdb/crates/crossdb-opt/golden/crossdb-plan/v2/`. Before CrossDB's first release, epoch 1 writes version 2 (see [Version 2](#version-2)). Committed golden files are frozen, and every later version must read them.
+Rule 14 applies (DB 46 decision 4). This page was written before any code produced the format. Version 1 is registered in `crossdb/formats.txt` as `crossdb-plan 1`, with its golden directory at `crossdb/crates/crossdb-opt/golden/crossdb-plan/v1/`; version 2 (DB 42, JAM-769, decision 16) as `crossdb-plan 2`, at `crossdb/crates/crossdb-opt/golden/crossdb-plan/v2/`; version 3 (JAM-1057, decision 25bs) as `crossdb-plan 3`, at `crossdb/crates/crossdb-opt/golden/crossdb-plan/v3/`. Before CrossDB's first release, epoch 1 writes version 3 (see [Version 3](#version-3)). Committed golden files are frozen, and every later version must read them.
 
 - A column is never removed, renamed, retyped or reordered.
 - The meaning of an existing value never changes.
-- New columns, and new values in the `operator`, `access` and `scan_check` domains, need a new version. Version 2 added two `operator` values and one `access` value.
+- New columns, and new values in the `operator`, `access` and `scan_check` domains, need a new version. Version 2 added two `operator` values and one `access` value; version 3 added three `operator` values.
 
-`estimate_rows` and `actual_rows` already exist and are always null in versions 1 and 2. DB 46a (JAM-1007) and DB 46b (JAM-1057) fill them without a new version (DB 46 decision 5).
+`estimate_rows` and `actual_rows` already exist and are always null in versions 1 to 3 unless DB 46a or DB 46b fills them. DB 46a (JAM-1007) and DB 46b (JAM-1057) fill them without a new version (DB 46 decision 5).
 
 How the planner picks each access is on [CrossDB CrossQL Reference, "Plans and EXPLAIN"](CrossDB-CrossQL-Reference#plans-and-explain).
 
@@ -63,7 +63,7 @@ The rows are a **tree**: `node` and `parent` link each row to the node it feeds,
 - A `MergeJoin`'s inputs, like a `Join`'s, are listed in IR input order: left, then right.
 - An `IndexNestedLoopJoin`'s inputs are listed in IR input order. The input whose `Scan` or `ElementScan` seeks on the other input's columns is the inner side, the one looked up for each row of the other.
 - A chain of three or more inner and cross joins, or a cross join whose inputs a `WHERE` equality links, is planned as a whole (DB 42 decision 26), so its rows follow the planner's order, not the IR's. The chain becomes one join row fewer than it has inputs, as in the IR, but each `Join` or `IndexNestedLoopJoin` row joins the joins so far (its first input) to the next input the planner chose (its second): one an equality links to those already joined, one it can look up through an index first; only when none is linked, the next in written order (a cross product). The first input is one read through an index, or failing that one a conjunct restricts, or failing that the first. Each row's `predicate` holds the conjuncts applied at that join: the chain's `ON` conjuncts and the `WHERE` conjuncts whose columns its two inputs first provide. The `Filter` above the chain stays and still applies its own.
-- An `ElementScan` row's parent is its `Match` (see [Operators](#operators)). A `Match`'s `ElementScan` rows come after its input subtree, in the order the planner reads the elements.
+- An `ElementScan` row's parent is the graph node that reads it: a `Match` (versions 1 and 2), or since version 3 a `NodeScan`, `Expand` or `PathSearch` (see [Operators](#operators)). Its `ElementScan` rows come after its input subtree, in the order the planner reads the elements.
 
 ## Operators
 
@@ -76,6 +76,16 @@ Every node of the statement's logical IR is one row, named as on [CrossDB IR Tex
 | `MergeJoin` | 2 | replaces a `Join` row | Both inputs arrive ordered on the join's equality columns, in the same direction, NULL placement and collation, and the join reads them side by side. The rest of the condition is tested on each pair. |
 | `SortedAggregate` | 2 | replaces an `Aggregate` row | The input arrives ordered on the grouping columns (in some order of them), so each group's rows are next to each other and the aggregation keeps one group at a time. |
 
+Version 3 adds the three IR graph operators that lowering emits for CrossQL's graph steps since JAM-1057 (decision 25az): `NodeScan` (`MATCH`), `Expand` (`FOLLOW`) and `PathSearch` (`REACH`). They are logical IR nodes, one row each, and each has `ElementScan` rows under it for the element tables it reads (decision 25bs):
+
+| Operator | Its `ElementScan` rows, in this order |
+| -- | -- |
+| `NodeScan` | One per node table whose labels match the step's label expression. |
+| `Expand` | One per edge table whose labels match, then, when the step binds a new node (its `TO` names no input column), one per node table that edge table's far endpoint references and whose labels match the target's. An edge searched in both directions (`EITHER`) has one row per endpoint. |
+| `PathSearch` | The same as an `Expand` of its repeat unit: for an edge unit, its edge tables and their far node tables; for a unit of `FOLLOW` hops, each hop's in turn. |
+
+The query states where a path starts, so the planner reads each step from the node the query gives it; unlike a version 1 or 2 `Match`, a graph step is never read backwards.
+
 A `Join` or `Aggregate` row that stays as it is runs as a hash join or hash aggregation.
 
 A statement that reads no table, such as `CREATE TABLE`, `START TRANSACTION` or `SET SESSION`, still has rows: one per IR node, with `access` null (DB 46 decision 31).
@@ -85,7 +95,7 @@ A statement that reads no table, such as `CREATE TABLE`, `START TRANSACTION` or 
 - A **table**, graph, index or schema name is printed as its name parts joined by `.`, each part as stored, with no quotes: `messaging.topics`.
 - `object` holds:
   - the table, for `Scan`, `ElementScan`, `Insert`, `Update`, `Delete` and `Merge`;
-  - the graph, for `Match` and `GraphChange`;
+  - the graph, for `Match`, `GraphChange` and (since version 3) `NodeScan`, `Expand` and `PathSearch`;
   - the created, altered or dropped object, for schema statements;
   - null otherwise, including `Values`, `WorkTable` and table functions, which name no stored table.
 - An **index column name** in `seek_columns` is the column's name as stored.
@@ -136,7 +146,7 @@ The golden files, the demo and the tests write the rows in PostgreSQL's **COPY t
 Each file is the plan of one statement over one schema (DB 46 decision 21). The extension is `.cxplan`, and the files sit directly in the golden directory.
 
 ```
-crossdb-plan 2
+crossdb-plan 3
 -- setup
 <a CrossQL script: the CREATE statements the statement needs>
 -- statement
@@ -145,10 +155,11 @@ crossdb-plan 2
 <the rows in text form, header first>
 ```
 
-- The first line is exactly `crossdb-plan 2` for a file in `v2/`, and `crossdb-plan 1` for a file in `v1/`.
+- The first line is exactly `crossdb-plan N` for a file in `vN/`.
 - The marker lines are exactly `-- setup`, `-- statement` and `-- rows`, in that order, each once.
 - The setup is bound into an empty catalog, statement by statement. The statement is bound, lowered and planned, and the rows it gives must equal the `-- rows` section byte for byte.
-- A version 1 file's rows hold only version 1's values: no `MergeJoin`, `SortedAggregate` or `index-scan`.
+- The version 1 and 2 files are frozen with SQL statements, which CrossQL no longer parses (JAM-1057 decision 24). Their rows are still read and checked, and crossdb-opt's golden test plans a pipe CrossQL twin of each statement, kept in the test, which must give the file's rows; a twin that plans differently is listed in the test with the reason (decision 25br).
+- A version 1 file's rows hold only version 1's values: no `MergeJoin`, `SortedAggregate` or `index-scan`. A version 1 or 2 file's rows hold no `NodeScan`, `Expand` or `PathSearch`.
 - The bytes follow the text form's rules.
 
 ## Robustness (rule 19)
@@ -161,7 +172,12 @@ The text form is written by CrossDB and read only by tests and tools. The reader
 | -- | -- | -- |
 | 1 | DB 46 (JAM-773) | First version. |
 | 2 | DB 42 (JAM-769) | The `operator` values `MergeJoin` and `SortedAggregate`, and the `access` value `index-scan` (decisions 16 and 17). The columns, their types and every version 1 value are unchanged. Version 1 files are still read. |
+| 3 | JAM-1057 | The `operator` values `NodeScan`, `Expand` and `PathSearch`, each a parent of `ElementScan` rows (decision 25bs). The columns, their types and every version 2 value are unchanged. Version 1 and 2 files are still read. |
 
 ## Version 2
 
 Version 2 adds three values and changes nothing else, so a version 1 reader fails on a version 2 plan only where one of the three appears. Epoch 1 writes version 2 (DB 42 decision 16): before CrossDB's first release no binary of epoch 1 has shipped, so no older binary must still read what epoch 1 writes, as for the WAL's version 2 (DB 17 decision 19). The version 1 golden files stay in `v1/` and are still read: their headers and markers are checked, their rows read and write back to the same bytes, and crossdb-opt's golden test still plans each statement and compares its rows, which version 2 gives unchanged.
+
+## Version 3
+
+Version 3 adds three `operator` values and changes nothing else, so a version 2 reader fails on a version 3 plan only where one of them appears. Epoch 1 writes version 3 (decision 25bs), for the reason version 2 gives: no binary of epoch 1 has shipped. Plans of the old GQL-shaped `Match` node are still read in version 1 and 2 files, but lowering no longer emits `Match`, so no new plan has a `Match` row.

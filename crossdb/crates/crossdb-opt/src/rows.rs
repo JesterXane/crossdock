@@ -1,4 +1,4 @@
-//! The plan as `crossdb-plan/2` rows (wiki CrossDB-Plan-Format), and their text form: PostgreSQL's COPY text
+//! The plan as `crossdb-plan/3` rows (wiki CrossDB-Plan-Format), and their text form: PostgreSQL's COPY text
 //! format, restricted as the wiki page says (decision 27).
 
 use std::fmt;
@@ -9,7 +9,7 @@ use crossdb_ir::{ExprId, Ir, NodeId, Op};
 use crate::plan::{Plan, PlanOp};
 
 /// The format's first line in a golden file of the version epoch 1 writes (DB 42 decision 16).
-pub const HEADER: &str = "crossdb-plan 2";
+pub const HEADER: &str = "crossdb-plan 3";
 /// The first line of a version 1 golden file.
 pub const HEADER_V1: &str = "crossdb-plan 1";
 
@@ -34,10 +34,12 @@ const ACCESS: [&str; 4] = ["full-scan", "index-seek", "index-range", "index-scan
 /// The values version 2 added (wiki CrossDB-Plan-Format, "Version 2"): two operators and one access.
 const V2_OPERATORS: [&str; 2] = ["MergeJoin", "SortedAggregate"];
 const V2_ACCESS: &str = "index-scan";
+/// The operators version 3 added (wiki CrossDB-Plan-Format, "Version 3"): the graph steps (decision 25bs).
+const V3_OPERATORS: [&str; 3] = ["NodeScan", "Expand", "PathSearch"];
 /// The `scan_check` column's domain.
 const SCAN_CHECK: [&str; 4] = ["indexed", "not-checked", "exempt", "refused"];
 
-/// One row of `crossdb-plan/2`: one plan node.
+/// One row of `crossdb-plan/3`: one plan node.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct PlanRow {
     pub node: i32,
@@ -70,7 +72,11 @@ fn object(op: &Op) -> Option<String> {
         | Op::Merge { table, .. }
         | Op::CreateTable { table, .. }
         | Op::AlterTable { table, .. } => qname(table),
-        Op::Match { graph, .. } | Op::GraphChange { graph, .. } => qname(graph),
+        Op::Match { graph, .. }
+        | Op::GraphChange { graph, .. }
+        | Op::NodeScan { graph, .. }
+        | Op::Expand { graph, .. }
+        | Op::PathSearch { graph, .. } => qname(graph),
         Op::DropTable { name, .. }
         | Op::DropIndex { name, .. }
         | Op::DropPropertyGraph { name, .. }
@@ -242,30 +248,34 @@ pub fn write_rows(rows: &[PlanRow]) -> String {
     out
 }
 
-/// Checks that rows hold only the values of format version `version` (1 or 2): a version 1 file has no
-/// `MergeJoin`, `SortedAggregate` or `index-scan`. Returns the first row that breaks it and why.
+/// Checks that rows hold only the values of format version `version` (1 to 3): a version 1 or 2 file has no
+/// `NodeScan`, `Expand` or `PathSearch`, and a version 1 file no `MergeJoin`, `SortedAggregate` or `index-scan`.
+/// Returns the first row that breaks it and why.
 pub fn check_version(rows: &[PlanRow], version: u32) -> Result<(), String> {
-    match version {
-        2 => Ok(()),
-        1 => {
-            for r in rows {
-                if V2_OPERATORS.contains(&r.operator.as_str()) {
-                    return Err(format!(
-                        "node {}: `{}` is a version 2 operator",
-                        r.node, r.operator
-                    ));
-                }
-                if r.access.as_deref() == Some(V2_ACCESS) {
-                    return Err(format!(
-                        "node {}: `{V2_ACCESS}` is a version 2 access",
-                        r.node
-                    ));
-                }
-            }
-            Ok(())
-        }
-        v => Err(format!("crossdb-plan has no version {v}")),
+    if !(1..=3).contains(&version) {
+        return Err(format!("crossdb-plan has no version {version}"));
     }
+    for r in rows {
+        if version < 3 && V3_OPERATORS.contains(&r.operator.as_str()) {
+            return Err(format!(
+                "node {}: `{}` is a version 3 operator",
+                r.node, r.operator
+            ));
+        }
+        if version < 2 && V2_OPERATORS.contains(&r.operator.as_str()) {
+            return Err(format!(
+                "node {}: `{}` is a version 2 operator",
+                r.node, r.operator
+            ));
+        }
+        if version < 2 && r.access.as_deref() == Some(V2_ACCESS) {
+            return Err(format!(
+                "node {}: `{V2_ACCESS}` is a version 2 access",
+                r.node
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Why rows text didn't read: its line and column (from 1) and what is wrong.

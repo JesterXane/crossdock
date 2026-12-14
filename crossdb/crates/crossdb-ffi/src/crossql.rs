@@ -1,6 +1,6 @@
 //! CrossQL statements through the ABI (wiki CrossDB-C-ABI, "Statements" and "Explain"): parsed and bound against the
 //! database's in-memory catalog (decision 30). DDL changes the catalog, and the rows follow it, when it executes;
-//! `EXPLAIN` returns its plan as `crossdb-plan/2` rows; queries and data changes are planned under the session's
+//! `EXPLAIN` returns its plan as `crossdb-plan/3` rows; queries and data changes are planned under the session's
 //! scan policy and run by DB 41's executor on the database's [`RowStore`] (JAM-1057), and `EXPLAIN ANALYZE` runs its
 //! statement and returns the plan rows with `actual_rows` filled.
 

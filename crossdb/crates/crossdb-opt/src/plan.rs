@@ -1,6 +1,6 @@
 //! The physical plan arena (DB 46 decision 17): a tree of plan nodes, each pointing at the IR node it implements.
 //! The IR and its text format stay unchanged; DB 41 lowers from this tree, and [`crate::rows`] prints it as
-//! `crossdb-plan/2` rows (wiki CrossDB-Plan-Format).
+//! `crossdb-plan/3` rows (wiki CrossDB-Plan-Format).
 //!
 //! The plan is a tree, not the IR's DAG: an IR node shared by two parents (a `WITH` query referenced twice) is
 //! planned once per parent, each copy with the predicates that reach it there (decision 32).

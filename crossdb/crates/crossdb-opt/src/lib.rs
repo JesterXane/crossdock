@@ -6,7 +6,7 @@
 //!
 //! - [`plan`]: the physical plan arena, a tree whose nodes point at the IR nodes they implement (decision 17);
 //! - [`build`]: the planner, [`build::plan`], and [`build::PlanError`];
-//! - [`rows`]: the plan as `crossdb-plan/2` rows and their text form (wiki CrossDB-Plan-Format);
+//! - [`rows`]: the plan as `crossdb-plan/3` rows and their text form (wiki CrossDB-Plan-Format);
 //! - [`explain`]: planning one bound statement: `EXPLAIN` rows, or the scan policy's check;
 //! - [`metrics`]: the planning metrics (rule 8).
 //!

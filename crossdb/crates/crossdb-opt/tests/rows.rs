@@ -12,7 +12,7 @@ fn rows_are_numbered_in_pre_order_with_their_parents() {
         "CREATE TABLE a (id BIGINT PRIMARY KEY, k TEXT NOT NULL); CREATE INDEX a_k ON a (k);
          CREATE TABLE b (id BIGINT PRIMARY KEY, a_id BIGINT NOT NULL REFERENCES a (id));
          CREATE INDEX b_a ON b (a_id);",
-        "EXPLAIN SELECT b.id FROM a JOIN b ON b.a_id = a.id WHERE a.k = 'x'",
+        "EXPLAIN FROM a |> JOIN b ON b.a_id = a.id |> WHERE a.k = 'x' |> SELECT b.id",
     );
     let rows = read_rows(&text).unwrap();
     let shape: Vec<(i32, Option<i32>, &str)> = rows

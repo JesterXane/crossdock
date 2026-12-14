@@ -1,5 +1,7 @@
-//! crossdb-plan golden files (wiki CrossDB-Plan-Format, "Golden files"): each `.cxplan` file's setup and statement
-//! give exactly its rows, version 1's files (DB 46) as well as version 2's (DB 42). `CROSSDB_WRITE_GOLDEN=1` writes
+//! crossdb-plan golden files (wiki CrossDB-Plan-Format, "Golden files"): each `.cxplan` file's rows are read and
+//! version-checked, version 1's files (DB 46) as well as version 2's (DB 42). The files are frozen (rule 14), and the
+//! older ones hold SQL statements, which CrossQL no longer parses (JAM-1057 decision 24), so each case keeps a pipe
+//! CrossQL twin of its statement that must give exactly the file's rows (decision 25br). `CROSSDB_WRITE_GOLDEN=1` writes
 //! the files of [`CASES`] and [`CASES_V2`] that are missing, for review; it never rewrites a file that exists.
 //!
 //! An `EXPLAIN ANALYZE` file (DB 46b) needs its statement run, which crossdb-exec's `analyze_golden` test does; here
@@ -31,47 +33,47 @@ CREATE PROPERTY GRAPH supply
   EDGE TABLES (ships_to KEY (id) SOURCE KEY (customer_id) REFERENCES customers (id)
     DESTINATION KEY (warehouse_id) REFERENCES warehouses (id) LABEL SHIPS_TO);";
 
-/// (file stem, setup, statement).
+/// (file stem, setup, the statement's pipe CrossQL twin).
 const CASES: &[(&str, &str, &str)] = &[
     (
         "seek-primary-key",
         SHOP,
-        "EXPLAIN SELECT name FROM item WHERE id = $1",
+        "EXPLAIN FROM item |> WHERE id = $1 |> SELECT name",
     ),
     (
         "seek-unique",
         SHOP,
-        "EXPLAIN SELECT id FROM item WHERE sku = 'A-1'",
+        "EXPLAIN FROM item |> WHERE sku = 'A-1' |> SELECT id",
     ),
     (
         "range",
         SHOP,
-        "EXPLAIN SELECT id FROM item WHERE name = 'bolt' AND price BETWEEN 10 AND 20 ORDER BY price",
+        "EXPLAIN FROM item |> WHERE name = 'bolt' AND price BETWEEN 10 AND 20 |> ORDER BY price |> SELECT id",
     ),
     (
         "refused-scan",
         SHOP,
-        "EXPLAIN SELECT id FROM item WHERE price > 10",
+        "EXPLAIN FROM item |> WHERE price > 10 |> SELECT id",
     ),
     (
         "index-nested-loop-join",
         SHOP,
-        "EXPLAIN SELECT i.name, s.qty FROM stock s JOIN item i ON i.id = s.item_id WHERE s.item_id = $1",
+        "EXPLAIN FROM stock s |> JOIN item i ON i.id = s.item_id |> WHERE s.item_id = $1 |> SELECT i.name, s.qty",
     ),
     (
         "exempt-path",
         SHOP,
-        "EXPLAIN SELECT code FROM codes WHERE kind = 'unit'",
+        "EXPLAIN FROM codes |> WHERE kind = 'unit' |> SELECT code",
     ),
     (
         "aggregate-barrier",
         SHOP,
-        "EXPLAIN SELECT site, sum(qty) FROM stock WHERE item_id = 7 GROUP BY site LIMIT 5",
+        "EXPLAIN FROM stock |> WHERE item_id = 7 |> AGGREGATE sum(qty) GROUP BY site |> LIMIT 5",
     ),
     (
         "update",
         SHOP,
-        "EXPLAIN UPDATE stock SET qty = qty - 1 WHERE item_id = $1 AND site = $2",
+        "EXPLAIN FROM stock |> WHERE item_id = $1 AND site = $2 |> UPDATE SET qty = qty - 1",
     ),
     (
         "schema-statement",
@@ -81,12 +83,46 @@ const CASES: &[(&str, &str, &str)] = &[
     (
         "match-edge",
         SUPPLY,
-        "EXPLAIN USE supply MATCH (c:Customer WHERE c.id = 'c1')-[:SHIPS_TO]->(w:Warehouse) RETURN w.city",
+        "EXPLAIN MATCH ON supply NODE c IS Customer WHERE c.id = 'c1' |> FOLLOW OUT SHIPS_TO TO w IS Warehouse |> SELECT w.city",
     ),
     (
         "match-backwards",
         SUPPLY,
-        "EXPLAIN USE supply MATCH (c:Customer)-[:SHIPS_TO]->(w:Warehouse WHERE w.id = 'w1') RETURN c.name",
+        "EXPLAIN MATCH ON supply NODE w IS Warehouse WHERE w.id = 'w1' |> FOLLOW IN SHIPS_TO TO c IS Customer |> SELECT c.name",
+    ),
+];
+
+/// Version 3's cases (JAM-1057, decision 25bs): the graph steps and their element reads.
+const CASES_V3: &[(&str, &str, &str)] = &[
+    (
+        "node-scan-seek",
+        SUPPLY,
+        "EXPLAIN MATCH ON supply NODE c IS Customer WHERE c.id = 'c1' |> SELECT c.name",
+    ),
+    (
+        "follow-out",
+        SUPPLY,
+        "EXPLAIN MATCH ON supply NODE c IS Customer WHERE c.id = 'c1' |> FOLLOW OUT SHIPS_TO TO w IS Warehouse |> SELECT w.city",
+    ),
+    (
+        "follow-in",
+        SUPPLY,
+        "EXPLAIN MATCH ON supply NODE w IS Warehouse WHERE w.id = 'w1' |> FOLLOW IN SHIPS_TO TO c IS Customer |> SELECT c.name",
+    ),
+    (
+        "follow-either",
+        SUPPLY,
+        "EXPLAIN MATCH ON supply NODE c IS Customer WHERE c.id = 'c1' |> FOLLOW EITHER SHIPS_TO TO x |> SELECT x",
+    ),
+    (
+        "reach",
+        SUPPLY,
+        "EXPLAIN MATCH ON supply NODE c IS Customer WHERE c.id = 'c1' |> REACH OUT SHIPS_TO 1 TO 3 TIMES TO w |> SELECT w",
+    ),
+    (
+        "node-scan-refused",
+        SUPPLY,
+        "EXPLAIN MATCH ON supply NODE w IS Warehouse WHERE w.city = 'Leeds' |> SELECT w.id",
     ),
 ];
 
@@ -95,18 +131,18 @@ const CASES_V2: &[(&str, &str, &str)] = &[
     (
         "merge-join-index-scans",
         SHOP,
-        "EXPLAIN SELECT i.name, s.qty FROM item i FULL JOIN stock s ON s.item_id = i.id",
+        "EXPLAIN FROM item i |> FULL JOIN stock s ON s.item_id = i.id |> SELECT i.name, s.qty",
     ),
     (
         "merge-join-sorted-inputs",
         SHOP,
-        "EXPLAIN SELECT x.sku, y.qty FROM (SELECT sku, price FROM item ORDER BY price) x \
-         JOIN (SELECT qty, site FROM stock ORDER BY qty) y ON y.qty = x.price",
+        "EXPLAIN FROM (FROM item |> ORDER BY price |> SELECT sku, price) x \
+         |> JOIN (FROM stock |> ORDER BY qty |> SELECT qty, site) y ON y.qty = x.price |> SELECT x.sku, y.qty",
     ),
     (
         "sorted-aggregate",
         SHOP,
-        "EXPLAIN SELECT item_id, sum(qty) FROM stock GROUP BY item_id",
+        "EXPLAIN FROM stock |> AGGREGATE sum(qty) GROUP BY item_id",
     ),
 ];
 
@@ -142,7 +178,7 @@ fn split(version: u32, name: &str, text: &str) -> (String, String, String) {
 #[test]
 fn every_case_has_a_golden_file() {
     let write = std::env::var_os("CROSSDB_WRITE_GOLDEN").is_some();
-    for (version, cases) in [(1, CASES), (2, CASES_V2)] {
+    for (version, cases) in [(1, CASES), (2, CASES_V2), (3, CASES_V3)] {
         for (stem, setup, statement) in cases {
             let path = dir(version).join(format!("{stem}.cxplan"));
             if !path.exists() && write {
@@ -158,36 +194,57 @@ fn every_case_has_a_golden_file() {
     }
 }
 
+/// The frozen files whose pipe twin plans differently, and why (decision 25br): (file stem, reason).
+const TWIN_DIFFERS: &[(&str, &str)] = &[
+    (
+        "match-edge",
+        "a graph step plans as NodeScan and Expand with their element reads (crossdb-plan 3, decision 25bs), not one Match; v3/follow-out.cxplan is its plan",
+    ),
+    (
+        "match-backwards",
+        "the pipe twin starts at the warehouse, so it reads the same tables in the same order as NodeScan and Expand rows (crossdb-plan 3); v3/follow-in.cxplan is its plan",
+    ),
+];
+
 #[test]
 fn every_golden_file_gives_its_rows() {
-    for (version, cases) in [(1, CASES), (2, CASES_V2)] {
+    for (version, cases) in [(1, CASES), (2, CASES_V2), (3, CASES_V3)] {
         let mut n = 0;
         for e in std::fs::read_dir(dir(version)).unwrap() {
             let path = e.unwrap().path();
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            if !name.ends_with(".cxplan") {
+            let Some(stem) = name.strip_suffix(".cxplan") else {
                 continue;
-            }
+            };
             n += 1;
             let text = std::fs::read_to_string(&path).unwrap();
             let (setup, statement, rows) = split(version, &name, &text);
             let read = read_rows(&rows).unwrap_or_else(|e| panic!("{name}: {e}"));
             check_version(&read, version).unwrap_or_else(|e| panic!("{name}: {e}"));
-            match statement.strip_prefix("EXPLAIN ANALYZE ") {
-                Some(body) => {
-                    let mut plain = read.clone();
-                    for r in &mut plain {
-                        r.actual_rows = None;
-                    }
-                    let explained = common::explain(&setup, &format!("EXPLAIN {body}"));
-                    assert_eq!(
-                        crossdb_opt::write_rows(&plain),
-                        explained,
-                        "{name}: the rows apart from actual_rows"
-                    );
+            if let Some(body) = statement.strip_prefix("EXPLAIN ANALYZE ") {
+                // crossdb-exec's analyze test runs it; here the rows apart from actual_rows are plain EXPLAIN's.
+                let mut plain = read.clone();
+                for r in &mut plain {
+                    r.actual_rows = None;
                 }
-                None => assert_eq!(common::explain(&setup, &statement), rows, "{name}"),
+                let explained = common::explain(&setup, &format!("EXPLAIN {body}"));
+                assert_eq!(
+                    crossdb_opt::write_rows(&plain),
+                    explained,
+                    "{name}: the rows apart from actual_rows"
+                );
+                continue;
             }
+            // A frozen file's statement may be SQL, which CrossQL no longer parses (decision 24): the case's pipe
+            // twin must give the file's rows, unless it is listed in TWIN_DIFFERS (decision 25br).
+            let (_, case_setup, twin) = cases
+                .iter()
+                .find(|c| c.0 == stem)
+                .unwrap_or_else(|| panic!("{name} has no case"));
+            assert_eq!(setup, *case_setup, "{name}: the setup");
+            let planned = common::explain(case_setup, twin);
+            let differs = TWIN_DIFFERS.iter().any(|d| d.0 == stem);
+            assert_eq!(planned == rows, !differs, "{name}: {twin}\n{planned}");
         }
         assert!(n >= cases.len(), "v{version}: {n} golden files");
     }
@@ -203,4 +260,16 @@ fn version_1_refuses_version_2_values() {
     let rows = read_rows(&common::explain(SHOP, CASES_V2[2].2)).unwrap();
     let e = check_version(&rows, 1).unwrap_err();
     assert!(e.contains("SortedAggregate"), "{e}");
+}
+
+/// Version 3's graph operators are refused in a version 1 or 2 file (decision 25bs).
+#[test]
+fn versions_1_and_2_refuse_version_3_operators() {
+    let rows = read_rows(&common::explain(SUPPLY, CASES_V3[1].2)).unwrap();
+    assert!(check_version(&rows, 3).is_ok());
+    for v in [1, 2] {
+        let e = check_version(&rows, v).unwrap_err();
+        assert!(e.contains("is a version 3 operator"), "{e}");
+    }
+    assert!(check_version(&rows, 4).is_err());
 }

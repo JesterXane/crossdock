@@ -1,5 +1,3 @@
 merge-join-index-scans.cxplan len=886 xxh64=f245e772776ba0d3
 merge-join-sorted-inputs.cxplan len=1074 xxh64=ab7cf5c22256b2f0
 sorted-aggregate.cxplan len=751 xxh64=8caa896c5e538882
-analyze-index-nested-loop-join.cxplan len=939 xxh64=034ce4d20387281b
-analyze-never-executed.cxplan len=847 xxh64=96cc710dcfa0954e

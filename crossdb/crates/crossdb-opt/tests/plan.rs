@@ -63,7 +63,7 @@ fn s(x: &str) -> String {
 
 #[test]
 fn an_equality_on_an_index_prefix_is_a_seek() {
-    let a = one("SELECT name FROM item WHERE sku = $1");
+    let a = one("FROM item |> WHERE sku = $1 |> SELECT name");
     assert_eq!(a.1, Method::IndexSeek);
     assert_eq!(a.2.as_deref(), Some("item_sku"));
     assert_eq!(a.3, [s("sku")]);
@@ -72,32 +72,32 @@ fn an_equality_on_an_index_prefix_is_a_seek() {
 
 #[test]
 fn a_range_on_the_next_column_is_an_index_range() {
-    let a = one("SELECT qty FROM stock WHERE item_id = 3 AND site >= 'a' AND site < 'm'");
+    let a = one("FROM stock |> WHERE item_id = 3 AND site >= 'a' AND site < 'm' |> SELECT qty");
     assert_eq!(a.1, Method::IndexRange);
     assert_eq!(a.2.as_deref(), Some("PRIMARY KEY"));
     assert_eq!(a.3, [s("item_id"), s("site")]);
-    let a = one("SELECT qty FROM stock WHERE item_id BETWEEN 1 AND 9");
+    let a = one("FROM stock |> WHERE item_id BETWEEN 1 AND 9 |> SELECT qty");
     assert_eq!((a.1, a.3), (Method::IndexRange, vec![s("item_id")]));
 }
 
 #[test]
 fn the_candidate_with_the_most_matched_columns_wins() {
     // item_name_price matches two columns; item_sku one.
-    let a = one("SELECT id FROM item WHERE sku = 'x' AND name = 'n' AND price = 4");
+    let a = one("FROM item |> WHERE sku = 'x' AND name = 'n' AND price = 4 |> SELECT id");
     assert_eq!(a.2.as_deref(), Some("item_name_price"));
     // A tie on matched columns goes to more equalities, then to a unique key.
-    let a = one("SELECT id FROM item WHERE id = 7 AND sku = 'x'");
+    let a = one("FROM item |> WHERE id = 7 AND sku = 'x' |> SELECT id");
     assert_eq!(a.2.as_deref(), Some("PRIMARY KEY"));
 }
 
 #[test]
 fn a_non_leading_column_or_an_unusable_form_is_a_full_scan() {
     for q in [
-        "SELECT id FROM item WHERE price = 4",
-        "SELECT id FROM item WHERE sku = 'a' OR sku = 'b'",
-        "SELECT id FROM item WHERE price + 1 = 4",
-        "SELECT id FROM item WHERE sku = name",
-        "SELECT id FROM item WHERE sku LIKE 'a%'",
+        "FROM item |> WHERE price = 4 |> SELECT id",
+        "FROM item |> WHERE sku = 'a' OR sku = 'b' |> SELECT id",
+        "FROM item |> WHERE price + 1 = 4 |> SELECT id",
+        "FROM item |> WHERE sku = name |> SELECT id",
+        "FROM item |> WHERE sku LIKE 'a%' |> SELECT id",
     ] {
         let a = one(q);
         assert_eq!((a.1, a.4), (Method::FullScan, ScanCheck::Refused), "{q}");
@@ -107,7 +107,7 @@ fn a_non_leading_column_or_an_unusable_form_is_a_full_scan() {
 #[test]
 fn an_inner_join_looks_up_its_right_input_then_its_left() {
     let a = accesses(
-        "SELECT i.name, s.qty FROM item i JOIN stock s ON s.item_id = i.id WHERE i.sku = $1",
+        "FROM item i |> JOIN stock s ON s.item_id = i.id |> WHERE i.sku = $1 |> SELECT i.name, s.qty",
     );
     assert_eq!(a[0].2.as_deref(), Some("item_sku"));
     assert_eq!(
@@ -115,11 +115,13 @@ fn an_inner_join_looks_up_its_right_input_then_its_left() {
         ("stock", Some("PRIMARY KEY"))
     );
     // Written the other way round, the left input is the inner side.
-    let a = accesses("SELECT i.name FROM stock s JOIN item i ON s.item_id = i.id WHERE i.sku = $1");
+    let a = accesses(
+        "FROM stock s |> JOIN item i ON s.item_id = i.id |> WHERE i.sku = $1 |> SELECT i.name",
+    );
     assert!(a.iter().all(|x| x.4 == ScanCheck::Indexed), "{a:?}");
     let rows = explain(
         SETUP,
-        "EXPLAIN SELECT i.name FROM stock s JOIN item i ON s.item_id = i.id WHERE i.sku = $1",
+        "EXPLAIN FROM stock s |> JOIN item i ON s.item_id = i.id |> WHERE i.sku = $1 |> SELECT i.name",
     );
     assert!(rows.contains("IndexNestedLoopJoin"), "{rows}");
 }
@@ -127,16 +129,16 @@ fn an_inner_join_looks_up_its_right_input_then_its_left() {
 #[test]
 fn outer_joins_look_up_only_their_null_supplying_side() {
     let a = accesses(
-        "SELECT i.name FROM item i LEFT JOIN stock s ON s.item_id = i.id WHERE i.sku = 'x'",
+        "FROM item i |> LEFT JOIN stock s ON s.item_id = i.id |> WHERE i.sku = 'x' |> SELECT i.name",
     );
     assert!(a.iter().all(|x| x.4 == ScanCheck::Indexed), "{a:?}");
     // The WHERE on the null-supplying side doesn't reach its read.
     let a = accesses(
-        "SELECT i.name FROM item i LEFT JOIN stock s ON s.item_id = i.id WHERE s.item_id = 3",
+        "FROM item i |> LEFT JOIN stock s ON s.item_id = i.id |> WHERE s.item_id = 3 |> SELECT i.name",
     );
     assert_eq!(a[0].1, Method::FullScan, "{a:?}");
     // A full join gets no lookup: both tables are read whole, as index scans for a merge join (DB 42).
-    let a = accesses("SELECT i.name FROM item i FULL JOIN stock s ON s.item_id = i.id");
+    let a = accesses("FROM item i |> FULL JOIN stock s ON s.item_id = i.id |> SELECT i.name");
     assert!(
         a.iter()
             .all(|x| x.1 == Method::IndexScan && x.4 == ScanCheck::Refused),
@@ -147,24 +149,23 @@ fn outer_joins_look_up_only_their_null_supplying_side() {
 #[test]
 fn a_correlated_subquery_seeks_on_its_outer_columns() {
     let a = accesses(
-        "SELECT name FROM item WHERE sku = 'q' AND EXISTS (SELECT 1 FROM stock WHERE stock.item_id = item.id)",
+        "FROM item |> WHERE sku = 'q' AND EXISTS (FROM stock |> WHERE stock.item_id = item.id) |> SELECT name",
     );
     assert!(a.iter().all(|x| x.4 == ScanCheck::Indexed), "{a:?}");
 }
 
 #[test]
 fn a_filter_above_a_limit_or_an_aggregate_does_not_reach_the_read() {
-    let a = one("SELECT * FROM (SELECT id, sku FROM item LIMIT 5) t WHERE sku = 'x'");
+    let a = one("FROM (FROM item |> LIMIT 5 |> SELECT id, sku) t |> WHERE sku = 'x'");
     assert_eq!(a.1, Method::FullScan);
     // The aggregate's input is read whole, in `sku` order for a sorted aggregation (DB 42), never sought.
-    let a =
-        one("SELECT * FROM (SELECT sku, COUNT(*) AS n FROM item GROUP BY sku) t WHERE sku = 'x'");
+    let a = one("FROM (FROM item |> AGGREGATE COUNT(*) AS n GROUP BY sku) t |> WHERE sku = 'x'");
     assert_eq!((a.1, a.4), (Method::IndexScan, ScanCheck::Refused));
 }
 
 #[test]
 fn forbid_refuses_a_full_scan_naming_the_table_and_allow_runs_it() {
-    let e = run(SETUP, "SELECT id FROM item WHERE price = 4").unwrap_err();
+    let e = run(SETUP, "FROM item |> WHERE price = 4 |> SELECT id").unwrap_err();
     assert_eq!((e.code, e.sqlstate), ("CQ-PLAN-0001", "42Z01"));
     assert_eq!(e.table.as_deref(), Some("item"));
     assert!(
@@ -175,17 +176,20 @@ fn forbid_refuses_a_full_scan_naming_the_table_and_allow_runs_it() {
     assert!(matches!(
         run_with(
             SETUP,
-            "SELECT id FROM item WHERE price = 4",
+            "FROM item |> WHERE price = 4 |> SELECT id",
             ScanPolicy::Allow
         ),
         Ok(Planned::Run(_))
     ));
     // A session that set ALLOW runs it; EXPLAIN never refuses.
     assert!(matches!(
-        run(SETUP, "SET SESSION SCAN POLICY ALLOW; SELECT id FROM item"),
+        run(
+            SETUP,
+            "SET SESSION SCAN POLICY ALLOW; FROM item |> SELECT id"
+        ),
         Ok(Planned::Run(_))
     ));
-    let rows = explain(SETUP, "EXPLAIN SELECT id FROM item");
+    let rows = explain(SETUP, "EXPLAIN FROM item |> SELECT id");
     assert!(
         rows.contains("\tfull-scan\t\\N\t\\N\t\\N\trefused\t"),
         "{rows}"
@@ -194,7 +198,7 @@ fn forbid_refuses_a_full_scan_naming_the_table_and_allow_runs_it() {
     assert!(
         run(
             SETUP,
-            "EXPLAIN SET SESSION SCAN POLICY ALLOW; SELECT id FROM item"
+            "EXPLAIN SET SESSION SCAN POLICY ALLOW; FROM item |> SELECT id"
         )
         .is_err()
     );
@@ -203,7 +207,7 @@ fn forbid_refuses_a_full_scan_naming_the_table_and_allow_runs_it() {
 #[test]
 fn temporary_tables_values_and_schema_statements_are_not_checked() {
     let setup = format!("{SETUP}CREATE TEMPORARY TABLE scratch (k BIGINT PRIMARY KEY, v TEXT);");
-    let (cat, session, st, ir) = prepare(&setup, "SELECT v FROM scratch");
+    let (cat, session, st, ir) = prepare(&setup, "FROM scratch |> SELECT v");
     let p = plan(&ir, &cat).unwrap();
     assert_eq!(p.accesses()[0].check, ScanCheck::NotChecked);
     assert!(crossdb_opt::plan_statement(&st, &ir, &cat, session.scan_policy).is_ok());
@@ -218,19 +222,22 @@ fn temporary_tables_values_and_schema_statements_are_not_checked() {
 
 #[test]
 fn an_exempt_path_allows_a_full_scan_only_with_its_equalities() {
-    let rows = explain(SETUP, "EXPLAIN SELECT code FROM codes WHERE kind = 'k'");
+    let rows = explain(
+        SETUP,
+        "EXPLAIN FROM codes |> WHERE kind = 'k' |> SELECT code",
+    );
     assert!(
         rows.contains("\tfull-scan\t\\N\t\\N\t\\N\texempt\tby_kind: four rows, read whole\t"),
         "{rows}"
     );
     assert!(matches!(
-        run(SETUP, "SELECT code FROM codes WHERE kind = 'k'"),
+        run(SETUP, "FROM codes |> WHERE kind = 'k' |> SELECT code"),
         Ok(Planned::Run(_))
     ));
     // A path without ALLOW SCAN exempts nothing, and neither does a query without the path's equality.
     for q in [
-        "SELECT code FROM codes WHERE label_text = 'k'",
-        "SELECT code FROM codes",
+        "FROM codes |> WHERE label_text = 'k' |> SELECT code",
+        "FROM codes |> SELECT code",
     ] {
         assert_eq!(run(SETUP, q).unwrap_err().code, "CQ-PLAN-0001", "{q}");
     }
@@ -240,7 +247,7 @@ fn an_exempt_path_allows_a_full_scan_only_with_its_equalities() {
 fn a_graph_pattern_reads_each_element_table() {
     let rows = explain(
         SETUP,
-        "EXPLAIN USE supply MATCH (c:Customer)-[:SHIPS_TO]->(w:Warehouse) WHERE c.id = 'C1' RETURN w.city",
+        "EXPLAIN MATCH ON supply NODE c IS Customer WHERE c.id = 'C1' |> FOLLOW OUT SHIPS_TO TO w IS Warehouse |> SELECT w.city",
     );
     let scans: Vec<&str> = rows.lines().filter(|l| l.contains("ElementScan")).collect();
     assert_eq!(scans.len(), 3, "{rows}");
@@ -258,10 +265,12 @@ fn a_graph_pattern_reads_each_element_table() {
     );
 }
 
+/// A graph step is read from the node its query gives it, never backwards (crossdb-plan 3, decision 25bs): a
+/// path started at its bound warehouse reads the warehouse first.
 #[test]
-fn a_path_bound_at_its_end_is_read_backwards() {
+fn a_path_started_at_its_bound_end_is_read_from_there() {
     let a = accesses(
-        "USE supply MATCH (c:Customer)-[:SHIPS_TO]->(w:Warehouse WHERE w.id = 'W1') RETURN c.name",
+        "MATCH ON supply NODE w IS Warehouse WHERE w.id = 'W1' |> FOLLOW IN SHIPS_TO TO c IS Customer |> SELECT c.name",
     );
     let order: Vec<(&str, Option<&str>)> =
         a.iter().map(|x| (x.0.as_str(), x.2.as_deref())).collect();
@@ -277,7 +286,9 @@ fn a_path_bound_at_its_end_is_read_backwards() {
 
 #[test]
 fn an_edge_searched_both_ways_has_a_read_per_endpoint_and_an_unbound_start_is_refused() {
-    let a = accesses("USE supply MATCH (c:Customer WHERE c.id = 'C1')-[:SHIPS_TO]-(x) RETURN x");
+    let a = accesses(
+        "MATCH ON supply NODE c IS Customer WHERE c.id = 'C1' |> FOLLOW EITHER SHIPS_TO TO x |> SELECT x",
+    );
     let edges: Vec<_> = a.iter().filter(|x| x.0 == "ships_to").collect();
     assert_eq!(edges.len(), 2, "{a:?}");
     assert_eq!(edges[0].2.as_deref(), Some("ships_to_customer"));
@@ -286,7 +297,7 @@ fn an_edge_searched_both_ways_has_a_read_per_endpoint_and_an_unbound_start_is_re
     assert_eq!(a.len(), 5, "{a:?}");
     let e = run(
         SETUP,
-        "USE supply MATCH (c:Customer)-[:SHIPS_TO]->(w) RETURN w",
+        "MATCH ON supply NODE c IS Customer |> FOLLOW OUT SHIPS_TO TO w |> SELECT w",
     )
     .unwrap_err();
     assert_eq!(e.table.as_deref(), Some("customers"));
@@ -296,7 +307,7 @@ fn an_edge_searched_both_ways_has_a_read_per_endpoint_and_an_unbound_start_is_re
 fn a_shared_with_query_is_planned_once_per_reference() {
     let (cat, _, _, ir) = prepare(
         SETUP,
-        "WITH c AS (SELECT id, sku FROM item) SELECT * FROM c a JOIN c b ON a.id = b.id WHERE a.sku = 'x'",
+        "WITH c AS (FROM item |> SELECT id, sku) FROM c a |> JOIN c b ON a.id = b.id |> WHERE a.sku = 'x'",
     );
     let p = plan(&ir, &cat).unwrap();
     assert_eq!(p.accesses().len(), 2);
@@ -306,14 +317,14 @@ fn a_shared_with_query_is_planned_once_per_reference() {
 #[test]
 fn data_change_reads_through_its_access_path() {
     for q in [
-        "UPDATE item SET name = 'n' WHERE id = 4",
-        "DELETE FROM stock WHERE item_id = 4 AND site = 'a'",
-        "INSERT INTO item SELECT id + 100, sku, name, price FROM item WHERE sku = 'x'",
+        "FROM item |> WHERE id = 4 |> UPDATE SET name = 'n'",
+        "FROM stock |> WHERE item_id = 4 AND site = 'a' |> DELETE",
+        "FROM item |> WHERE sku = 'x' |> SELECT id + 100, sku, name, price |> INSERT INTO item",
     ] {
         assert!(matches!(run(SETUP, q), Ok(Planned::Run(_))), "{q}");
     }
     assert_eq!(
-        run(SETUP, "DELETE FROM item WHERE price > 9")
+        run(SETUP, "FROM item |> WHERE price > 9 |> DELETE")
             .unwrap_err()
             .code,
         "CQ-PLAN-0001"

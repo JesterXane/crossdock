@@ -15,7 +15,7 @@ use std::sync::Arc;
 use crossdb_catalog::{Catalog, ElementTable, Ident, Name, PropertyGraph, Table};
 use crossdb_ir::expr::Arg;
 use crossdb_ir::graph::{EdgeDir, Element, LabelExpr, PathTerm};
-use crossdb_ir::op::{JoinKind, QName};
+use crossdb_ir::op::{Direction, Hop, JoinKind, QName, RepeatUnit};
 use crossdb_ir::{ColId, ColSet, Expr, ExprId, Func, Ir, NodeId, Op};
 
 use crate::access::{Chosen, Usable, candidates, choose, conjuncts};
@@ -407,6 +407,9 @@ impl Builder<'_> {
                 self.push(PlanOp::Logical(n), vec![left, right])
             }
             Op::Match { .. } => self.graph_match(n, ctx),
+            Op::NodeScan { .. } | Op::Expand { .. } | Op::PathSearch { .. } => {
+                self.graph_step(n, ctx)
+            }
             _ => {
                 let mut ins = Vec::with_capacity(node.inputs.len());
                 for i in node.inputs.clone() {
@@ -938,6 +941,160 @@ impl Builder<'_> {
         self.push(PlanOp::Logical(n), ins)
     }
 
+    /// A CrossQL graph step (crossdb-plan 3, decision 25bs): `NodeScan`, `Expand` or `PathSearch`, with one
+    /// `ElementScan` under it per element table it reads, after its input. A step is read from the node its query
+    /// gives it, never backwards.
+    fn graph_step(&mut self, n: NodeId, ctx: Ctx) -> Result<PlanId, PlanError> {
+        let ir = self.ir;
+        let node = ir.node(n);
+        let graph = match &node.op {
+            Op::NodeScan { graph, .. }
+            | Op::Expand { graph, .. }
+            | Op::PathSearch { graph, .. } => graph,
+            _ => return Err(internal("graph_step on a node that isn't a graph step")),
+        };
+        let mut ins = Vec::new();
+        let mut known = ctx.known.clone();
+        if let Some(&input) = node.inputs.first() {
+            let optional = matches!(
+                node.op,
+                Op::NodeScan { optional: true, .. }
+                    | Op::Expand { optional: true, .. }
+                    | Op::PathSearch { optional: true, .. }
+            );
+            let mut c = ctx.barrier();
+            if !optional {
+                c.conjs.extend(&ctx.conjs);
+            }
+            ins.push(self.walk(input, c.into(ir, input))?);
+            known = known.union(&outputs(ir, input));
+        }
+        let g = self
+            .cat
+            .graph(&catalog_name(graph))
+            .ok_or_else(|| internal(format!("the catalog has no graph {graph}")))?;
+        match &node.op {
+            Op::NodeScan {
+                node: col,
+                labels,
+                filter,
+                ..
+            } => {
+                let e = Element {
+                    col: *col,
+                    labels: labels.clone(),
+                    filter: *filter,
+                };
+                for et in self.element_tables(&g, &e, false) {
+                    let a = self.element_access(et, &e, &[], &known, &[])?;
+                    self.element_scan(n, &e, a.access, &mut ins)?;
+                }
+            }
+            Op::Expand {
+                label,
+                dir,
+                to,
+                via,
+                edge_where,
+                to_labels,
+                to_where,
+                ..
+            } => {
+                let hop = Hop {
+                    label: label.clone(),
+                    dir: *dir,
+                    to: *to,
+                    via: *via,
+                    edge_where: *edge_where,
+                    to_labels: to_labels.clone(),
+                    to_where: *to_where,
+                };
+                let new_node = !known.contains(*to);
+                self.hop(n, &g, &hop, new_node, &known, &mut ins)?;
+            }
+            Op::PathSearch {
+                unit,
+                to,
+                to_labels,
+                ..
+            } => match unit {
+                RepeatUnit::Edge(label, dir) => {
+                    let hop = Hop {
+                        label: label.clone(),
+                        dir: *dir,
+                        to: *to,
+                        via: None,
+                        edge_where: None,
+                        to_labels: to_labels.clone(),
+                        to_where: None,
+                    };
+                    self.hop(n, &g, &hop, true, &known, &mut ins)?;
+                }
+                RepeatUnit::Steps(hops) => {
+                    for h in hops {
+                        self.hop(n, &g, h, true, &known, &mut ins)?;
+                    }
+                }
+            },
+            _ => {}
+        }
+        self.push(PlanOp::Logical(n), ins)
+    }
+
+    /// One hop's reads: each matching edge table, looked up on the endpoint the hop starts from (both endpoints for
+    /// `any`), then, when the hop binds a new node, each node table that edge's far endpoint references and whose
+    /// labels match, looked up on its key.
+    fn hop(
+        &mut self,
+        n: NodeId,
+        g: &PropertyGraph,
+        h: &Hop,
+        new_node: bool,
+        known: &ColSet,
+        ins: &mut Vec<PlanId>,
+    ) -> Result<(), PlanError> {
+        // Without `via` the edge has no column, and no filter can name it.
+        let edge = Element {
+            col: h.via.unwrap_or(h.to),
+            labels: Some(h.label.clone()),
+            filter: if h.via.is_some() { h.edge_where } else { None },
+        };
+        let mut far = Vec::new();
+        for et in self.element_tables(g, &edge, true) {
+            let Some((src, dst)) = &et.endpoints else {
+                continue;
+            };
+            let ends: Vec<(&[usize], &Ident)> = match h.dir {
+                Direction::Out => vec![(&src.columns, &dst.vertex)],
+                Direction::In => vec![(&dst.columns, &src.vertex)],
+                Direction::Any => vec![(&src.columns, &dst.vertex), (&dst.columns, &src.vertex)],
+            };
+            for (cols, vertex) in ends {
+                let a = self.element_access(et, &edge, &[], known, cols)?;
+                self.element_scan(n, &edge, a.access, ins)?;
+                if !far.contains(&vertex) {
+                    far.push(vertex);
+                }
+            }
+        }
+        if !new_node {
+            return Ok(());
+        }
+        let target = Element {
+            col: h.to,
+            labels: h.to_labels.clone(),
+            filter: h.to_where,
+        };
+        for et in self.element_tables(g, &target, false) {
+            if !far.iter().any(|v| v.matches(&et.alias)) {
+                continue;
+            }
+            let a = self.element_access(et, &target, &[], known, &et.key)?;
+            self.element_scan(n, &target, a.access, ins)?;
+        }
+        Ok(())
+    }
+
     /// Whether a path is read from its last element: its first node gets no seek, and its last node does.
     fn reverse(
         &self,
@@ -1108,11 +1265,11 @@ mod tests {
     #[test]
     fn a_plan_over_the_node_limit_is_refused() {
         let src = "CREATE TABLE t (id BIGINT PRIMARY KEY);
-WITH a AS (SELECT id FROM t WHERE id = 1),
-  b AS (SELECT x.id FROM a x JOIN a y ON x.id = y.id),
-  c AS (SELECT x.id FROM b x JOIN b y ON x.id = y.id),
-  d AS (SELECT x.id FROM c x JOIN c y ON x.id = y.id)
-SELECT x.id FROM d x JOIN d y ON x.id = y.id";
+WITH a AS (FROM t |> WHERE id = 1 |> SELECT id),
+  b AS (FROM a x |> JOIN a y ON x.id = y.id |> SELECT x.id),
+  c AS (FROM b x |> JOIN b y ON x.id = y.id |> SELECT x.id),
+  d AS (FROM c x |> JOIN c y ON x.id = y.id |> SELECT x.id)
+FROM d x |> JOIN d y ON x.id = y.id |> SELECT x.id";
         let mut cat = MemoryCatalog::new();
         let mut session = Session::default();
         let mut sts = bind_script(src, &mut cat, &mut session, &[], &AllowAll).unwrap();

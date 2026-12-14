@@ -17,15 +17,21 @@ fn refusals_exemptions_explains_and_durations_are_recorded() {
     let registry = MetricsRegistry::new(2, 0);
     let m = PlanMetrics::new(&registry);
     for (q, ok) in [
-        ("SELECT sku FROM item WHERE id = 1", true),
-        ("SELECT sku FROM item", false),
-        ("SELECT id FROM item WHERE sku = 'a'", true),
-        ("SELECT id FROM item WHERE sku = 'b'", true),
-        ("EXPLAIN SELECT sku FROM item", true),
-        ("EXPLAIN ANALYZE SELECT sku FROM item WHERE id = 1", true),
-        ("EXPLAIN ANALYZE SELECT id FROM item WHERE sku = 'c'", true),
+        ("FROM item |> WHERE id = 1 |> SELECT sku", true),
+        ("FROM item |> SELECT sku", false),
+        ("FROM item |> WHERE sku = 'a' |> SELECT id", true),
+        ("FROM item |> WHERE sku = 'b' |> SELECT id", true),
+        ("EXPLAIN FROM item |> SELECT sku", true),
+        (
+            "EXPLAIN ANALYZE FROM item |> WHERE id = 1 |> SELECT sku",
+            true,
+        ),
+        (
+            "EXPLAIN ANALYZE FROM item |> WHERE sku = 'c' |> SELECT id",
+            true,
+        ),
         // Refused as the statement alone would be: it counts as refused, not as an EXPLAIN (DB 46b decision 3).
-        ("EXPLAIN ANALYZE SELECT sku FROM item", false),
+        ("EXPLAIN ANALYZE FROM item |> SELECT sku", false),
     ] {
         let (cat, _, st, ir) = common::prepare(SETUP, q);
         let r = plan_observed(&st, &ir, &cat, ScanPolicy::Forbid, &m, 1);
