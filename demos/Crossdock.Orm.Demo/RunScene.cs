@@ -3,7 +3,7 @@ using Crossdock.Orm.Demo.Pim;
 namespace Crossdock.Orm.Demo;
 
 /// <summary>
-/// The run scene: the C# this demo's own build generated from orm-query's golden <c>queries.cxs</c>, run on the
+/// The run scene: the C# this demo's own build generated from orm-query's golden <c>queries-pipe.cxs</c>, run on the
 /// in-memory executor, which answers with batches laid out exactly as DB 27's C ABI lays them out (JAM-963 decision 19).
 /// </summary>
 internal sealed class RunScene(Narrator n)
