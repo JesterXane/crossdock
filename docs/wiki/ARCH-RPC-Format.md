@@ -1,6 +1,6 @@
 # ARCH RPC Format
 
-_Last updated: 2026-12-13, during JAM-675 (ARCH 8). Approved by the user in ARCH 7 and built there, in Rust (`arch/crates/arch-wire`, `arch/crates/arch-rpc`) and C# (`src/Crossdock.Rpc`). Revision 1.1 (ARCH 8, approved by the user on 2026-12-13) adds five optional metadata fields and the client's minimum budget._
+_Last updated: 2026-12-14, during JAM-680 (ARCH 13). Approved by the user in ARCH 7 and built there, in Rust (`arch/crates/arch-wire`, `arch/crates/arch-rpc`) and C# (`src/Crossdock.Rpc`). Revision 1.1 (ARCH 8, approved by the user on 2026-12-13) adds five optional metadata fields and the client's minimum budget. Revision 1.2 (ARCH 13, approved by the user on 2026-12-14, decision 8) adds the optional retry pushback trailer._
 
 This page specifies how one service calls another (ARCH 7): format `rpc`, version 1. It has three layers:
 
@@ -128,6 +128,15 @@ Revision 1.1 (ARCH 8) adds:
 - **`crossdock-actor`, `crossdock-correlation-id`, `crossdock-tenant` and `crossdock-cell`:** each an [RFC 9651](https://www.rfc-editor.org/rfc/rfc9651) String (section 3.3.3: printable ASCII in double quotes, with `\"` and `\\` as the only escapes) whose value is at most 1024 bytes and is not empty or only spaces (C#'s `ActorContext.Set` refuses those). A field that is not one such String, or is longer, is dropped, as if absent, so a bad header never fails a call.
 - **The actor and correlation ID carry rule 7 across hops.** A C# client copies them from the caller's `IActorContext`; the C# server binding opens a DI scope for each call and sets its `ActorContext` from them, so the callee's change log records the original caller. A call without `crossdock-actor` leaves the callee's actor unset, as a request with no actor does today. Rust services have no change log yet (ORM 10).
 - A client that has no value for a field does not send it. An ARCH 7 peer ignores all five, since a reader ignores header fields it does not know.
+
+### Retry pushback
+
+Revision 1.2 (ARCH 13) adds one optional response trailer, from gRPC's [A6: gRPC Retry Design](https://github.com/grpc/proposal/blob/master/A6-client-retries.md), "Pushback":
+
+- **`grpc-retry-pushback-ms`:** sent only with a status other than `OK`, beside `grpc-status`. Its value is a signed 32-bit decimal integer in ASCII with no unnecessary leading zeros. A non-negative value asks the client to wait exactly that many milliseconds before it retries; a negative value asks it not to retry. A client reads a value that is not of that form as "do not retry", as A6 does.
+- **Server side.** A handler sets it on its failure (`Failure::with_pushback` in Rust, `RpcException.PushbackMs` in C#); the server writes it in the trailers. A server never sends it on its own.
+- **Client side.** The client passes the value it received, or its absence, to the caller with the failure. Only the resilience pipeline acts on it (wiki [ARCH-Resilience-Policy-Format](ARCH-Resilience-Policy-Format), "Retry"). An ARCH 7 or ARCH 8 peer ignores it, since a reader ignores trailer fields it does not know.
+- **Golden cases.** `pushback-<name>.trailers` (the trailer lines, as `meta-<name>.headers` are written) and `pushback-<name>.value` (`wait <ms>`, `no-retry`, or empty when the trailer is absent), appended to `v1/`.
 
 ### Commands
 
@@ -384,3 +393,4 @@ This is format 1 of `rpc`. A later format must read every golden file of `v1` to
 | -- | -- | -- |
 | 1.0 | ARCH 7 (JAM-674) | The format |
 | 1.1 | ARCH 8 (JAM-675) | The optional metadata fields `baggage`, `crossdock-actor`, `crossdock-correlation-id`, `crossdock-tenant` and `crossdock-cell`, and the client's minimum budget. Its golden cases (`meta-*`) were added to `v1/`, which is append-only. |
+| 1.2 | ARCH 13 (JAM-680) | The optional trailer `grpc-retry-pushback-ms`. Its golden cases (`pushback-*`) were added to `v1/`. |

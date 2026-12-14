@@ -126,7 +126,7 @@ Every file starts with `format: 1` as its first entry. Any other number is an er
 | `events` | – | required | versioned names separated by `, `, each published by `from` |
 | `reason` | required | – | text: why this call is synchronous (rule 10) |
 | `deadline` | required | – | duration |
-| `policy` | required | – | word; the policy catalog is planned in ARCH 13, so format 1 accepts any word |
+| `policy` | required | – | word: the name of a policy in the policy catalog `contracts/policies.cxr` (wiki [ARCH-Resilience-Policy-Format](ARCH-Resilience-Policy-Format)). The parser accepts any word; since ARCH 13, `arch-fitness check` fails a name the catalog does not have |
 | `fallback` | one of the two | – | text: what happens when the call fails |
 | `no-fallback` | one of the two | – | text: why there is none |
 
