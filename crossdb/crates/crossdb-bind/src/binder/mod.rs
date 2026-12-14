@@ -4,9 +4,9 @@
 //! - [`expr`]: expressions, types and collations;
 //! - [`query`]: queries, `FROM` items, joins, set operations, `WITH`, grouping and windows;
 //! - [`pipe`]: pipe steps;
-//! - [`graph`]: graph patterns, `MATCH`, `GRAPH_TABLE` and GQL programs;
+//! - [`graph`]: the graph steps (`MATCH`, `FOLLOW`, `REACH`), `GRAPH_TABLE` and the graph writes;
 //! - [`stmt`]: data change, schema, transaction and session statements;
-//! - [`rules`]: the binder rules that are about the text (adjacent strings, row-pattern quantifiers).
+//! - [`rules`]: the binder rules that are about the text (escapes, row-pattern quantifiers).
 
 mod expr;
 mod graph;
@@ -20,7 +20,6 @@ use std::sync::Arc;
 
 use crossdb_catalog::{Catalog, Ident, Name, PropertyGraph, Table};
 use crossdb_crossql::ast::{self, Ast};
-use crossdb_crossql::lex::Dialect;
 use crossdb_crossql::parse::ParsedStatement;
 use crossdb_crossql::span::Span;
 use crossdb_types::ty::Type;
@@ -34,11 +33,9 @@ use crate::types::Ty;
 
 pub type Result<T> = std::result::Result<T, BindError>;
 
-/// What a session keeps between statements: its dialect, graph and scan policy.
+/// What a session keeps between statements: its scan policy. There is no session graph (JAM-1057, decision 24q).
 #[derive(Debug, Clone, Default)]
 pub struct Session {
-    /// `SESSION SET GRAPH g`: the graph a `MATCH` with no `ON` or `USE` reads.
-    pub graph: Option<Name>,
     /// `SET SESSION SCAN POLICY` (DB 46): `FORBID` unless the session set `ALLOW`.
     pub scan_policy: ScanPolicy,
 }
@@ -119,7 +116,6 @@ pub(crate) struct Binder<'a> {
     pub catalog: &'a dyn Catalog,
     pub src: &'a str,
     pub ast: &'a Ast,
-    pub dialect: Dialect,
     pub session: &'a mut Session,
     pub given: &'a [(String, Type)],
     pub tree: Tree,
@@ -139,8 +135,10 @@ pub(crate) struct Binder<'a> {
     pub windows: Vec<(Ident, ast::WindowSpec)>,
     /// The aggregates bound in the current grouping context.
     pub aggregates: Vec<ExprId>,
-    /// How many graph data changes (GQL `INSERT`, `SET`, `REMOVE`, `DELETE`) the statement makes.
-    pub graph_changes: u32,
+    /// The span of the statement's first change step, for the one-change rule (decision 25t).
+    pub change: Option<Span>,
+    /// The graph `|> USE g` set for the graph steps after it (decision 24q).
+    pub use_graph: Option<Arc<PropertyGraph>>,
     /// The table a pipe `CREATE TABLE` defines.
     pub created: Option<crate::bound::Ddl>,
 }
@@ -260,27 +258,6 @@ impl<'a> Binder<'a> {
             .ok_or_else(|| self.err(Code::Graph0001, span, format!("no graph is named {n}")))
     }
 
-    /// The graph a `CatalogRef` names (`CURRENT_GRAPH` and its synonyms are the session graph).
-    pub fn graph_ref(&self, r: &ast::CatalogRef) -> Result<Arc<PropertyGraph>> {
-        match r {
-            ast::CatalogRef::Name(n) => self.graph_named(&name(n), n.span),
-            ast::CatalogRef::Path { span, parts } => {
-                self.graph_named(&Name::new(parts.iter().map(ident).collect()), *span)
-            }
-            ast::CatalogRef::Special { span, word } => match &self.session.graph {
-                Some(g) => self.graph_named(&g.clone(), *span),
-                None => Err(self.err(
-                    Code::Graph0002,
-                    *span,
-                    format!(
-                        "{} names the session graph, and the session has none",
-                        word.text()
-                    ),
-                )),
-            },
-        }
-    }
-
     /// Records that the statement needs `action` on `object` (with `columns`), first used at `span`.
     pub fn need(&mut self, object: ObjectRef, action: Action, columns: Vec<String>, span: Span) {
         self.privileges
@@ -295,7 +272,7 @@ impl<'a> Binder<'a> {
     /// A parameter's index, adding it on first use, and checking one statement doesn't mix styles.
     pub fn param(&mut self, p: &ast::Param, span: Span) -> Result<usize> {
         let (named, key) = match p {
-            ast::Param::Named { name, .. } => (true, format!("${name}")),
+            ast::Param::Named(name) => (true, format!("${name}")),
             ast::Param::Positional => {
                 self.positional += 1;
                 (false, format!("?{}", self.positional))
@@ -374,12 +351,11 @@ pub fn bind_statement(
     session: &mut Session,
     given: &[(String, Type)],
 ) -> Result<Statement> {
-    rules::check(src, st.dialect == Dialect::Gql, &st.ast)?;
+    rules::check(src, &st.ast)?;
     let mut b = Binder {
         catalog,
         src,
         ast: &st.ast,
-        dialect: st.dialect,
         session,
         given,
         tree: Tree::default(),
@@ -393,20 +369,17 @@ pub fn bind_statement(
         depth: 0,
         windows: Vec::new(),
         aggregates: Vec::new(),
-        graph_changes: 0,
+        change: None,
+        use_graph: None,
         created: None,
     };
-    let root_stmt = &st.ast[st.root];
-    if let Some(h) = &root_stmt.header {
-        b.header(h)?;
-    }
-    let (explain, body) = match &root_stmt.body {
-        ast::StatementBody::Explain {
+    let (explain, body) = match &st.ast[st.root] {
+        ast::Statement::Explain {
             analyze,
             span,
             body,
         } => {
-            if let ast::StatementBody::Explain { span: inner, .. } = &**body {
+            if let ast::Statement::Explain { span: inner, .. } = &st.ast[*body] {
                 return Err(b.err(
                     Code::Plan0004,
                     *inner,
@@ -418,7 +391,7 @@ pub fn bind_statement(
                     analyze: *analyze,
                     span: *span,
                 }),
-                &**body,
+                &st.ast[*body],
             )
         }
         body => (None, body),
@@ -448,9 +421,13 @@ pub fn bind_statement(
         ));
     }
     let mut results = std::mem::take(&mut b.results);
-    if matches!(kind, Kind::Query)
-        && let Some(r) = root
-        && !matches!(b.tree.rel(r).op, RelOp::Finish | RelOp::Fork)
+    // A change step returns rows only when read steps follow it (decision 25s).
+    if let Some(r) = root
+        && match kind {
+            Kind::Query => !matches!(b.tree.rel(r).op, RelOp::Finish | RelOp::Fork),
+            Kind::Change => !b.tree.rel(r).op.is_change(),
+            _ => false,
+        }
     {
         results.push(r);
     }
@@ -472,64 +449,30 @@ pub fn bind_statement(
 }
 
 impl Binder<'_> {
-    fn header(&mut self, h: &ast::DialectHeader) -> Result<()> {
-        match h.dialect {
-            Dialect::Tsql => Err(self.err(
-                Code::Dial0002,
-                h.span,
-                "the T-SQL dialect isn't available yet (DB 50)",
-            )),
-            Dialect::CrossQl1 => match h.version {
-                Some(v) if self.text(v) != "1" => Err(self.err(
-                    Code::Dial0001,
-                    h.span,
-                    format!(
-                        "CrossQL {} doesn't exist; DIALECT CROSSQL 1 is the only version",
-                        self.text(v)
-                    ),
-                )),
-                _ => Ok(()),
-            },
-            Dialect::Gql => Ok(()),
-        }
-    }
-
     /// A statement's kind and root relation.
     fn statement(
         &mut self,
-        body: &ast::StatementBody,
+        body: &ast::Statement,
         span: Span,
     ) -> Result<(Kind, Option<RelId>)> {
-        use ast::StatementBody as S;
+        use ast::Statement as S;
         Ok(match body {
             S::Query(q) => {
                 let r = self.query(*q, true)?;
-                let kind = match &self.tree.rel(r).op {
-                    RelOp::Insert { .. } => Kind::Change,
-                    RelOp::CreateTableAs { .. } => self.pipe_create_ddl(r)?,
-                    _ => Kind::Query,
-                };
-                (kind, Some(r))
+                (self.query_kind(r)?, Some(r))
             }
-            S::Gql(p) => self.gql_statement(*p)?,
-            S::Insert(i) => (Kind::Change, Some(self.insert(i, span)?)),
-            S::Update(u) => (Kind::Change, Some(self.update(u, span)?)),
-            S::Delete(d) => (Kind::Change, Some(self.delete(d, span)?)),
-            S::Merge(m) => (Kind::Change, Some(self.merge(m, span)?)),
+            S::AddNode { node, pipes } => {
+                let r = self.add_node_start(node, span)?;
+                let r = self.pipes(r, pipes, true)?;
+                (self.query_kind(r)?, Some(r))
+            }
             S::Truncate(n) => (Kind::Change, Some(self.truncate(n)?)),
             S::CreateTable(c) => (Kind::ddl(self.create_table(*c)?), None),
             S::CreateIndex(c) => (Kind::ddl(self.create_index(c)?), None),
             S::CreatePropertyGraph(c) => (Kind::ddl(self.create_graph(c)?), None),
-            S::CreateGqlGraph(_) | S::CreateGraphType(_) => {
-                return Err(self.err(
-                    Code::Graph0003,
-                    span,
-                    "GQL catalog statements aren't supported: use CREATE PROPERTY GRAPH over tables",
-                ));
-            }
             S::CreateSchema {
                 if_not_exists,
-                path,
+                name: path,
             } => {
                 self.need(
                     ObjectRef::Schema(String::new()),
@@ -539,7 +482,7 @@ impl Binder<'_> {
                 );
                 (
                     Kind::ddl(crate::bound::Ddl::CreateSchema {
-                        name: crossdb_catalog::Name::new(path.iter().map(ident).collect()),
+                        name: name(path),
                         if_not_exists: *if_not_exists,
                     }),
                     None,
@@ -550,15 +493,10 @@ impl Binder<'_> {
                 (Kind::ddl(self.alter_graph(name, action)?), None)
             }
             S::Drop(d) => (Kind::ddl(self.drop(d, span)?), None),
-            S::StartTransaction { modes, then } => {
-                if let Some(p) = then {
-                    let _ = self.gql_statement(*p)?;
-                }
-                (
-                    Kind::Transaction(self.transaction(TxnAction::Start, None, modes, false)),
-                    None,
-                )
-            }
+            S::StartTransaction(modes) => (
+                Kind::Transaction(self.transaction(TxnAction::Start, None, modes, false)),
+                None,
+            ),
             S::Commit { chain } => (
                 Kind::Transaction(self.transaction(
                     TxnAction::Commit,
@@ -592,39 +530,6 @@ impl Binder<'_> {
                 Kind::Transaction(self.transaction(TxnAction::Set, None, modes, false)),
                 None,
             ),
-            S::SetSessionDialect { dialect, version } => {
-                let item = match dialect {
-                    Dialect::Tsql => {
-                        return Err(self.err(
-                            Code::Dial0002,
-                            span,
-                            "the T-SQL dialect isn't available yet (DB 50)",
-                        ));
-                    }
-                    Dialect::CrossQl1 => {
-                        if let Some(v) = version
-                            && self.text(*v) != "1"
-                        {
-                            return Err(self.err(
-                                Code::Dial0001,
-                                span,
-                                "DIALECT CROSSQL 1 is the only version",
-                            ));
-                        }
-                        "DIALECT CROSSQL 1"
-                    }
-                    Dialect::Gql => "DIALECT GQL",
-                };
-                (
-                    Kind::Session(vec![SessionItem {
-                        action: SessionAction::Set,
-                        item: Some(item.into()),
-                        value: None,
-                        table: None,
-                    }]),
-                    None,
-                )
-            }
             S::SetSessionCharacteristics(modes) => {
                 let t = self.transaction(TxnAction::Set, None, modes, false);
                 let mut words = Vec::new();
@@ -677,7 +582,17 @@ impl Binder<'_> {
                     "EXPLAIN is only valid at the start of a statement",
                 ));
             }
-            S::Session(cmds) => (Kind::Session(self.session_commands(cmds)?), None),
+        })
+    }
+
+    /// A query statement's kind: a change when a change step ran, the pipe `CREATE TABLE`'s DDL, else a query.
+    fn query_kind(&mut self, r: RelId) -> Result<Kind> {
+        Ok(if matches!(self.tree.rel(r).op, RelOp::CreateTableAs { .. }) {
+            self.pipe_create_ddl(r)?
+        } else if self.change.is_some() {
+            Kind::Change
+        } else {
+            Kind::Query
         })
     }
 
