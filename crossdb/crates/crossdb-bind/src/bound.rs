@@ -87,17 +87,10 @@ pub enum Op {
     IsTrue,
     IsFalse,
     IsUnknown,
-    /// `IS [NOT] JSON [kind] [WITH UNIQUE KEYS]`: the kind word (`VALUE`, `ARRAY`, `OBJECT`, `SCALAR`), and whether
-    /// keys must be unique.
-    IsJson {
-        kind: Option<String>,
-        unique: bool,
-    },
     /// `IS [NOT] DISTINCT FROM`.
     IsDistinctFrom,
     /// `x IS [NOT] LABELED l`, `x : l`: the label expression as text.
     Labeled(String),
-    IsDirected,
     IsTyped(Type),
     IsSourceOf,
     IsDestinationOf,
@@ -134,19 +127,10 @@ pub enum Op {
     Array,
     List,
     Record(Vec<String>),
-    Path,
     /// `CASE`: `[operand,] (when, then)*, [else]`.
     Case {
         operand: bool,
         else_: bool,
-    },
-    /// A SQL/JSON function, by name, and its options. The arguments are: for `JSON_VALUE`, `JSON_QUERY` and
-    /// `JSON_EXISTS`, the context, the path, the `PASSING` values, then the `DEFAULT` expressions of `on_empty` and
-    /// `on_error`; for `JSON_OBJECT` and `JSON_OBJECTAGG`, keys and values in turn; for `JSON_ARRAYAGG`, the value,
-    /// then the `ORDER BY` keys; otherwise the values.
-    Json {
-        name: &'static str,
-        detail: Box<JsonDetail>,
     },
     /// A typed literal (`DATE '...'`): its type word and its string literal's source text, if written.
     Typed {
@@ -163,99 +147,40 @@ pub enum Op {
     Default,
 }
 
-/// A SQL/JSON `ON EMPTY` or `ON ERROR` behavior.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum JsonOn {
-    Error,
-    Null,
-    Default(ExprId),
-    EmptyArray,
-    EmptyObject,
-    True,
-    False,
-    Unknown,
-}
-
-/// A SQL/JSON function's options (DB 37 decision 26).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct JsonDetail {
-    /// The arguments written with `FORMAT JSON`.
-    pub format_json: Vec<ExprId>,
-    /// The `PASSING` names, one per `PASSING` value.
-    pub passing: Vec<String>,
-    pub on_empty: Option<JsonOn>,
-    pub on_error: Option<JsonOn>,
-    /// `WITHOUT`, `CONDITIONAL` or `UNCONDITIONAL` (`WITH` alone) `WRAPPER`.
-    pub wrapper: Option<String>,
-    /// `KEEP QUOTES` (true) or `OMIT QUOTES`.
-    pub keep_quotes: Option<bool>,
-    /// `NULL ON NULL` (true) or `ABSENT ON NULL`.
-    pub null_on_null: Option<bool>,
-    /// `WITH UNIQUE KEYS` (true) or `WITHOUT UNIQUE KEYS`.
-    pub unique_keys: Option<bool>,
-    /// `JSON_ARRAYAGG`'s `ORDER BY`.
-    pub order_by: Vec<SortKey>,
-}
-
-/// A GQL data-change statement's kind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GraphAction {
-    Insert,
-    Set,
-    Remove,
-    Delete,
-}
-
-impl GraphAction {
-    /// The statement's keyword.
-    pub fn word(self) -> &'static str {
-        match self {
-            GraphAction::Insert => "INSERT",
-            GraphAction::Set => "SET",
-            GraphAction::Remove => "REMOVE",
-            GraphAction::Delete => "DELETE",
-        }
-    }
-}
-
-/// One inserted element (DB 37 decision 26). A variable already bound refers to that element; a new one
-/// names the inserted element.
+/// A graph write step (decisions 24t-24w, 25ak, 25bj). Element tables are indexes into the graph's vertex or edge
+/// tables; values are also the node's expressions. Lowering makes each a change on the mapped tables.
 #[derive(Debug, Clone, PartialEq)]
-pub struct InsertElement {
-    pub variable: Option<Ident>,
-    /// `None` for a node; `Right`, `Left` or `Undirected` for an edge.
-    pub direction: Option<EdgeDirection>,
-    pub labels: Vec<Ident>,
-    pub properties: Vec<(Ident, ExprId)>,
-}
-
-/// One item of a GQL data change (DB 37 decision 26). `var` is the element variable as an expression.
-#[derive(Debug, Clone, PartialEq)]
-pub enum GraphItem {
-    /// A node, then edge and node in turn.
-    InsertPath(Vec<InsertElement>),
-    SetProperty {
-        var: ExprId,
-        property: Ident,
-        value: ExprId,
+pub enum GraphWrite {
+    /// `ADD NODE x IS L [IN TABLE t] WITH (...)`: one row into node table `table` per input row; `columns` are the
+    /// table columns the values fill. The output is the input's columns, then the new node.
+    AddNode {
+        table: usize,
+        columns: Vec<usize>,
+        values: Vec<ExprId>,
     },
-    SetAll {
-        var: ExprId,
-        properties: Vec<(Ident, ExprId)>,
+    /// `CONNECT a TO b BY L [IN TABLE t] [WITH (...)] [AS e]`: one row into edge table `table`, its endpoints from
+    /// the input's node columns `from` and `to`. The output is the input's columns, then the edge if `alias`.
+    Connect {
+        table: usize,
+        from: usize,
+        to: usize,
+        columns: Vec<usize>,
+        values: Vec<ExprId>,
+        alias: bool,
     },
-    SetLabel {
-        var: ExprId,
-        label: Ident,
+    /// `CHANGE x SET p = v, ...`: updates the row behind the input's element column `var`, in whichever of
+    /// `tables` it comes from; each set item is the property and its value. The output is the input.
+    Change {
+        var: usize,
+        edge: bool,
+        tables: Vec<usize>,
+        set: Vec<(Ident, ExprId)>,
     },
-    RemoveProperty {
-        var: ExprId,
-        property: Ident,
-    },
-    RemoveLabel {
-        var: ExprId,
-        label: Ident,
-    },
-    Delete(ExprId),
+    /// `DISCONNECT e`: deletes the edge row. The output is the input.
+    Disconnect { var: usize, tables: Vec<usize> },
+    /// `REMOVE NODE x`: deletes the node row; the edge tables' foreign keys decide (decision 24u). The output is
+    /// the input.
+    RemoveNode { var: usize, tables: Vec<usize> },
 }
 
 /// One `SET` clause (DB 37 decision 26): `columns` has one entry, with `path` naming the document
@@ -284,42 +209,6 @@ pub enum MergeAction {
     Insert {
         columns: Vec<usize>,
         values: Option<Vec<ExprId>>,
-    },
-}
-
-/// `JSON_TABLE`'s structure (DB 37 decision 26).
-#[derive(Debug, Clone, PartialEq)]
-pub struct JsonTableDetail {
-    pub context: ExprId,
-    /// The context was written with `FORMAT JSON`.
-    pub format_json: bool,
-    /// The row path: a text literal or a parameter.
-    pub path: ExprId,
-    /// The `PASSING` names and values.
-    pub passing: Vec<(String, ExprId)>,
-    pub columns: Vec<JsonTableColumn>,
-    /// `ERROR ON ERROR` (true) or `EMPTY [ARRAY] ON ERROR`.
-    pub error_on_error: Option<bool>,
-}
-
-/// A `JSON_TABLE` column.
-#[derive(Debug, Clone, PartialEq)]
-pub enum JsonTableColumn {
-    /// `FOR ORDINALITY`.
-    Ordinality,
-    Regular {
-        path: Option<ExprId>,
-        exists: bool,
-        format_json: bool,
-        wrapper: Option<String>,
-        keep_quotes: Option<bool>,
-        on_empty: Option<JsonOn>,
-        on_error: Option<JsonOn>,
-    },
-    /// `NESTED PATH p COLUMNS (...)`.
-    Nested {
-        path: ExprId,
-        columns: Vec<JsonTableColumn>,
     },
 }
 
@@ -621,9 +510,6 @@ pub enum RelOp {
         ordinality: bool,
         outer: bool,
     },
-    /// `JSON_TABLE`. The expressions are the context, the `PASSING` values, then the paths and `DEFAULT`
-    /// expressions the detail names. The output columns are the detail's ordinality and regular columns, in order.
-    JsonTable(Box<JsonTableDetail>),
     /// `MATCH NODE n ...`: one row per input row and node that passes the test; the output is the input's columns,
     /// then the node. With no input, the nodes alone. `optional` keeps an input row with no node, the node null.
     NodeScan {
@@ -728,21 +614,15 @@ pub enum RelOp {
         on: ExprId,
         whens: Vec<MergeWhen>,
     },
-    /// Graph data change (GQL `INSERT`, `SET`, `REMOVE`, `DELETE`). Every item's expressions are also the
-    /// node's expressions.
-    GraphChange {
+    /// A graph write step. With no input (a statement that starts `ADD NODE`), one row with no columns feeds it.
+    GraphWrite {
         graph: Arc<PropertyGraph>,
-        action: GraphAction,
-        items: Vec<GraphItem>,
-        /// `DETACH DELETE` (true) or `NODETACH DELETE` (false); `None` otherwise.
-        detach: Option<bool>,
+        write: GraphWrite,
     },
     /// The pipe's `CREATE TABLE`: the input's rows go into the new table.
     CreateTableAs {
         name: Ident,
     },
-    /// A GQL `LET` or `FOR`: extends its input.
-    Let,
 }
 
 impl RelOp {
@@ -756,7 +636,7 @@ impl RelOp {
                 | RelOp::Upsert { .. }
                 | RelOp::Merge { .. }
                 | RelOp::Truncate { .. }
-                | RelOp::GraphChange { .. }
+                | RelOp::GraphWrite { .. }
         )
     }
 }

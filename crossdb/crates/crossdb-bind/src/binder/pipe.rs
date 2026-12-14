@@ -24,6 +24,7 @@ impl Binder<'_> {
     /// change steps are allowed. A `|> USE` inside lasts until the pipeline ends.
     pub fn pipes(&mut self, input: RelId, steps: &[ast::Id<PipeStep>], top: bool) -> Result<RelId> {
         let saved_graph = self.use_graph.clone();
+        let saved_current = self.current.clone();
         let mut rel = input;
         let mut pushed = 0;
         let mut out = Ok(());
@@ -89,6 +90,9 @@ impl Binder<'_> {
             self.ctes.pop();
         }
         self.use_graph = saved_graph;
+        if !top {
+            self.current = saved_current;
+        }
         out.map(|()| rel)
     }
 
@@ -155,7 +159,7 @@ impl Binder<'_> {
     }
 
     /// Runs `f` in a pipe scope over `rel`'s columns.
-    fn in_step<T>(&mut self, rel: RelId, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+    pub fn in_step<T>(&mut self, rel: RelId, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         let s = self.pipe_scope(rel);
         self.with_scope(s, f)
     }

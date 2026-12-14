@@ -68,6 +68,9 @@ pub(crate) struct Entry {
     /// A MATCH_RECOGNIZE input column qualified by this pattern variable (`d.qty`), its name folded as the IR
     /// prints it (DB 41 decision 51).
     pub pattern_var: Option<String>,
+    /// A [`RelOp::PathSearch`](crate::bound::RelOp::PathSearch) local column (decision 25am): `index` is its
+    /// place in the relation's locals.
+    pub local: bool,
 }
 
 /// A query level's names.
@@ -143,6 +146,8 @@ pub(crate) struct Binder<'a> {
     pub source: Option<Arc<Table>>,
     /// The graph `|> USE g` set for the graph steps after it (decision 24q).
     pub use_graph: Option<Arc<PropertyGraph>>,
+    /// The current node: the variable the last graph step bound, where FOLLOW and REACH start (decision 25bk).
+    pub current: Option<Ident>,
     /// The table a pipe `CREATE TABLE` defines.
     pub created: Option<crate::bound::Ddl>,
 }
@@ -209,11 +214,12 @@ impl<'a> Binder<'a> {
                     qualifier: col.qualifier.clone(),
                     rel,
                     index: i,
-                    col,
                     hidden: false,
                     table: table.cloned(),
-                    elems: None,
+                    elems: self.elems_of(&col),
                     pattern_var: None,
+                    local: false,
+                    col,
                 }
             })
             .collect()
@@ -376,6 +382,7 @@ pub fn bind_statement(
         change: None,
         source: None,
         use_graph: None,
+        current: None,
         created: None,
     };
     let (explain, body) = match &st.ast[st.root] {

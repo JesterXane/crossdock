@@ -52,6 +52,7 @@ codes! {
     Graph0008 "CQ-GRAPH-0008" "42601" "graph" "a graph quantifier's lower bound is greater than its upper bound";
     Graph0009 "CQ-GRAPH-0009" "42601" "graph" "REPEATS ALLOWED needs an upper bound or a SHORTEST or ANY selection";
     Graph0010 "CQ-GRAPH-0010" "42P09" "graph" "the label is mapped by more than one table: name one with IN TABLE";
+    Graph0011 "CQ-GRAPH-0011" "42601" "graph" "FOLLOW and REACH start at the node the last graph step bound: there is none, or a step dropped it";
     Hier0001 "CQ-HIER-0001" "42804" "hierarchy" "the operand isn't a HIERARCHY value";
     Name0001 "CQ-NAME-0001" "42P01" "relational" "no table has this name";
     Name0002 "CQ-NAME-0002" "42703" "-" "no column has this name";

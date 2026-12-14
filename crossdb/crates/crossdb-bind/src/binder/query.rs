@@ -26,7 +26,9 @@ impl Binder<'_> {
         if !qq.with.is_empty() {
             self.with(&qq.with)?;
         }
+        let current = self.current.take();
         let r = self.query_rest(qq, q, top);
+        self.current = current;
         if !qq.with.is_empty() {
             self.ctes.pop();
         }

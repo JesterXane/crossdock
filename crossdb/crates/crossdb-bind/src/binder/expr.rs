@@ -229,6 +229,10 @@ impl Binder<'_> {
             );
         }
         let kind = match &e.pattern_var {
+            _ if e.local => ExprKind::Local {
+                rel: e.rel,
+                index: e.index,
+            },
             Some(var) => ExprKind::PatternColumn {
                 var: var.clone(),
                 rel: e.rel,

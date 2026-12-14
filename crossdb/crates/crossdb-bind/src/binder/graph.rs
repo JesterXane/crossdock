@@ -1,151 +1,59 @@
-//! Graphs: patterns and their variables, the pipe `MATCH`, SQL/PGQ `GRAPH_TABLE`, and GQL programs.
+//! Graphs: CrossQL's graph steps (`MATCH`, `FOLLOW`, `REACH`), `GRAPH_TABLE` and the graph writes (decisions 24
+//! and 25).
 
 use std::sync::Arc;
 
 use crossdb_catalog::{ElementTable, Ident, PropertyGraph};
-use crossdb_crossql::ast::{self, GqlPart, LabelExpr, PathExpr, Simplified};
-use crossdb_crossql::keywords::Kw;
+use crossdb_crossql::ast::{self, LabelExpr};
 use crossdb_crossql::span::Span;
 use crossdb_types::ty::Type;
 
-use super::{Binder, Cx, Entry, Result, Scope, ident};
+use super::{Binder, Cx, Entry, Result, Scope, ident, name};
 use crate::bound::{
-    Column, EdgeDirection, ExprId, ExprKind, GraphAction, GraphItem, GraphPattern, InsertElement,
-    Kind, LabelTree, MatchMode, Model, Op, PathMode, PathPattern, PathPrefix, PathSearch,
-    PatternElement, PatternTerm, RelId, RelOp, SetKind,
+    Action, Column, Count, EdgeTest, ExprId, ExprKind, GraphWrite, HopStep, LabelTree,
+    Model, NodeTest, ObjectRef, PathMode, PathSelect, RelId, RelOp, Repeat,
 };
 use crate::error::Code;
 use crate::types::Ty;
 
-/// A pattern element while its pattern is bound.
-struct Element {
-    variable: Option<Ident>,
-    edge: bool,
-    /// Inside a quantified path: the variable is a list (a group variable).
-    group: bool,
+/// What `REACH`'s repeat unit was bound to, before its relation is finished.
+struct Unit {
+    repeat: Repeat,
+    /// The node tables the unit can end on.
+    ends: Vec<usize>,
+    /// The edge tables it can cross.
+    edges: Vec<usize>,
     labels: Vec<String>,
-    label_tree: Option<LabelTree>,
-    tables: Vec<usize>,
-    filler: Option<ast::ElementFiller>,
-    /// Its column in the match relation.
-    column: usize,
-}
-
-/// A pattern term while its pattern is bound: paths by their index in the path list, and parenthesized `WHERE`s
-/// not yet bound.
-enum Term {
-    Node(usize),
-    Edge(usize, EdgeDirection),
-    Concat(Vec<Term>),
-    Union(Vec<Term>),
-    Multiset(Vec<Term>),
-    Quantified(Box<Term>, u64, Option<u64>),
-    Paren {
-        path: Option<usize>,
-        mode: Option<PathMode>,
-        term: Box<Term>,
-        where_: Option<ast::Id<ast::Expr>>,
-    },
-}
-
-impl Term {
-    /// A quantifier goes on an edge or a parenthesized path; anything else is wrapped in parentheses.
-    fn quantifiable(self) -> Term {
-        match self {
-            Term::Edge(..) | Term::Paren { .. } => self,
-            t => Term::Paren {
-                path: None,
-                mode: None,
-                term: Box::new(t),
-                where_: None,
-            },
-        }
-    }
-
-    /// Joins terms in a row, flattening nested rows.
-    fn concat(ts: Vec<Term>) -> Term {
-        let mut out = Vec::new();
-        for t in ts {
-            match t {
-                Term::Concat(xs) => out.extend(xs),
-                t => out.push(t),
-            }
-        }
-        if out.len() == 1 {
-            out.pop().expect("one")
-        } else {
-            Term::Concat(out)
-        }
-    }
-}
-
-/// A path mode keyword.
-fn path_mode(k: Kw) -> Option<PathMode> {
-    match k {
-        Kw::Walk => Some(PathMode::Walk),
-        Kw::Trail => Some(PathMode::Trail),
-        Kw::Simple => Some(PathMode::Simple),
-        Kw::Acyclic => Some(PathMode::Acyclic),
-        _ => None,
-    }
-}
-
-/// A simplified path's direction override (DB 37 decision 32): `None` for the two forms with no rewrite.
-fn override_direction(
-    prefix: Option<EdgeDirection>,
-    right: bool,
-    outer: EdgeDirection,
-) -> Option<EdgeDirection> {
-    use EdgeDirection as D;
-    match (prefix, right) {
-        (None, false) => Some(outer),
-        (None, true) => Some(D::Right),
-        (Some(D::Left), false) => Some(D::Left),
-        (Some(D::Left), true) => Some(D::LeftOrRight),
-        (Some(D::Undirected), false) => Some(D::Undirected),
-        (Some(D::Undirected), true) => Some(D::UndirectedOrRight),
-        (Some(D::LeftOrUndirected), false) => Some(D::LeftOrUndirected),
-        (Some(D::Any), false) => Some(D::Any),
-        _ => None,
-    }
 }
 
 impl Binder<'_> {
-    /// The graph a `MATCH` with no `ON` or `USE` reads: the session graph, or `CQ-GRAPH-0002` at `span`.
-    pub fn default_graph(&self, span: Span) -> Result<Arc<PropertyGraph>> {
-        match &self.session.graph {
-            Some(g) => self.graph_named(&g.clone(), span),
-            None => Err(self.err(
+    /// The graph a step reads: its `ON`, else the graph `|> USE` set, else `CQ-GRAPH-0002` (decision 24q).
+    fn step_graph(&self, on: Option<&ast::Name>, span: Span, word: &str) -> Result<Arc<PropertyGraph>> {
+        if let Some(n) = on {
+            return self.graph_named(&name(n), n.span);
+        }
+        self.use_graph.clone().ok_or_else(|| {
+            self.err(
                 Code::Graph0002,
                 span,
-                "MATCH has no graph: give MATCH ON, USE, or a session graph",
-            )),
-        }
+                format!("{word} has no graph: give {word} ON or |> USE before it"),
+            )
+        })
     }
 
-    /// Whether element table `t` satisfies label expression `le` (an unknown label matches nothing, decision 30).
-    fn label_matches(&self, le: ast::Id<LabelExpr>, t: &ElementTable) -> bool {
-        match &self.ast[le] {
-            LabelExpr::Name(n) => t.has_label(&ident(n)),
-            LabelExpr::Wildcard => true,
-            LabelExpr::Not(x) => !self.label_matches(*x, t),
-            LabelExpr::And(xs) => xs.iter().all(|x| self.label_matches(*x, t)),
-            LabelExpr::Or(xs) => xs.iter().any(|x| self.label_matches(*x, t)),
-        }
-    }
-
-    /// A label expression as a tree.
+    /// A label expression as a tree (decision 24h).
     fn label_tree(&self, le: ast::Id<LabelExpr>) -> LabelTree {
         match &self.ast[le] {
             LabelExpr::Name(n) => LabelTree::Name(ident(n)),
-            LabelExpr::Wildcard => LabelTree::Wildcard,
+            LabelExpr::Any => LabelTree::Wildcard,
+            LabelExpr::Parenthesized(x) => self.label_tree(*x),
             LabelExpr::Not(x) => LabelTree::Not(Box::new(self.label_tree(*x))),
             LabelExpr::And(xs) => LabelTree::And(xs.iter().map(|x| self.label_tree(*x)).collect()),
             LabelExpr::Or(xs) => LabelTree::Or(xs.iter().map(|x| self.label_tree(*x)).collect()),
         }
     }
 
-    /// Whether element table `t` satisfies label tree `lt` (an unknown label matches nothing, decision 30).
+    /// Whether element table `t` satisfies label tree `lt` (an unknown label matches nothing, DB 37 decision 30).
     fn tree_matches(lt: &LabelTree, t: &ElementTable) -> bool {
         match lt {
             LabelTree::Name(n) => t.has_label(n),
@@ -156,1431 +64,1174 @@ impl Binder<'_> {
         }
     }
 
-    /// Adds an element to `out`, with the element tables its labels allow, and returns its index.
-    fn push_element(
+    /// The vertex (or edge) tables of `g` that `lt` allows, out of `among`.
+    fn tables_of_labels(
         g: &PropertyGraph,
-        out: &mut Vec<Element>,
-        filler: Option<&ast::ElementFiller>,
-        label_tree: Option<LabelTree>,
-        labels: Vec<String>,
         edge: bool,
-        group: bool,
-    ) -> usize {
+        lt: Option<&LabelTree>,
+        among: impl Iterator<Item = usize>,
+    ) -> Vec<usize> {
         let list = if edge { &g.edges } else { &g.vertices };
-        let tables = (0..list.len())
-            .filter(|&i| {
-                label_tree
-                    .as_ref()
-                    .is_none_or(|l| Self::tree_matches(l, &list[i]))
-            })
-            .collect();
-        out.push(Element {
-            variable: filler.and_then(|f| f.variable.as_ref()).map(ident),
-            edge,
-            group,
-            labels,
-            label_tree,
-            tables,
-            filler: filler.cloned(),
-            column: 0,
-        });
-        out.len() - 1
+        among
+            .filter(|&i| lt.is_none_or(|l| Self::tree_matches(l, &list[i])))
+            .collect()
     }
 
-    /// A graph quantifier's bounds: `CQ-GRAPH-0008` when the lower is above the upper.
-    fn quantifier_bounds(
-        &self,
-        q: &ast::GraphQuantifier,
-        span: Span,
-    ) -> Result<(u64, Option<u64>)> {
-        let (min, max) = match q {
-            ast::GraphQuantifier::Star => (0, None),
-            ast::GraphQuantifier::Plus => (1, None),
-            ast::GraphQuantifier::Question => (0, Some(1)),
-            ast::GraphQuantifier::Bounds { min, comma, max } => {
-                let lo = match min {
-                    Some(s) => self.bound_number(*s)?,
-                    None => 0,
-                };
-                let hi = match (max, comma) {
-                    (Some(s), _) => Some(self.bound_number(*s)?),
-                    (None, true) => None,
-                    (None, false) => Some(lo),
-                };
-                (lo, hi)
-            }
-        };
-        if max.is_some_and(|m| m < min) {
-            return Err(self.err(
-                Code::Graph0008,
-                span,
-                format!("the quantifier's lower bound {min} is greater than its upper bound"),
-            ));
-        }
-        Ok((min, max))
-    }
-
-    fn bound_number(&self, s: Span) -> Result<u64> {
-        self.text(s).replace('_', "").parse::<u64>().map_err(|_| {
-            self.err(
-                Code::Run0002,
-                s,
-                format!(
-                    "the number {} is out of range for a quantifier bound",
-                    self.text(s)
-                ),
-            )
-        })
-    }
-
-    /// The `|` and `|+|` of one list: `CQ-SYN-0008` when they are mixed (DB 37 decision 33).
-    fn union_of(&self, terms: Vec<Term>, multiset: &[bool], span: Span) -> Result<Term> {
-        if multiset.iter().any(|m| *m) && multiset.iter().any(|m| !*m) {
-            return Err(self.err(
-                Code::Syn0008,
-                span,
-                "a path pattern mixes | and |+| without parentheses: add parentheses",
-            ));
-        }
-        Ok(if multiset.first().copied().unwrap_or(false) {
-            Term::Multiset(terms)
-        } else {
-            Term::Union(terms)
-        })
-    }
-
-    /// Rewrites a simplified path pattern into edge patterns (DB 37 decision 32; wiki CrossDB-CrossQL-Reference,
-    /// "Path patterns").
-    fn simplified(
-        &self,
-        g: &PropertyGraph,
-        x: ast::Id<Simplified>,
-        dir: EdgeDirection,
-        group: bool,
-        out: &mut Vec<Element>,
-    ) -> Result<Term> {
-        let span = self.ast.span(x);
-        let no_rewrite = |why: &str| {
-            self.err(
-                Code::Graph0007,
-                span,
-                format!("this simplified path pattern has no rewrite into edge patterns: {why}"),
-            )
-        };
-        match &self.ast[x] {
-            Simplified::Union { terms, multiset } => {
-                let mut ts = Vec::new();
-                for t in terms {
-                    ts.push(self.simplified(g, *t, dir, group, out)?);
-                }
-                self.union_of(ts, multiset, span)
-            }
-            Simplified::Concat(xs) => {
-                let mut ts = Vec::new();
-                for t in xs {
-                    ts.push(self.simplified(g, *t, dir, group, out)?);
-                }
-                Ok(Term::concat(ts))
-            }
-            Simplified::Conjunction(xs) => {
-                let mut parts = Vec::new();
-                for t in xs {
-                    match &self.ast[*t] {
-                        Simplified::Tertiary {
-                            prefix: None,
-                            negated,
-                            label: Some(l),
-                            group: None,
-                            right: false,
-                        } => {
-                            let n = LabelTree::Name(ident(l));
-                            parts.push(if *negated {
-                                LabelTree::Not(Box::new(n))
-                            } else {
-                                n
-                            });
-                        }
-                        _ => {
-                            return Err(no_rewrite(
-                                "each operand of & is a label or !label, with no direction or quantifier",
-                            ));
-                        }
-                    }
-                }
-                let k = Self::push_element(
-                    g,
-                    out,
-                    None,
-                    Some(LabelTree::And(parts)),
-                    vec![],
-                    true,
-                    group,
-                );
-                Ok(Term::Edge(k, dir))
-            }
-            Simplified::Quantified { inner, quantifier } => {
-                let (min, max) = self.quantifier_bounds(quantifier, span)?;
-                let t = self.simplified(g, *inner, dir, true, out)?;
-                Ok(Term::Quantified(Box::new(t.quantifiable()), min, max))
-            }
-            Simplified::Tertiary {
-                prefix,
-                negated,
-                label,
-                group: inner,
-                right,
-            } => {
-                let d = override_direction(*prefix, *right, dir)
-                    .ok_or_else(|| no_rewrite("-x> and <~x> aren't direction overrides"))?;
-                if let Some(l) = label {
-                    let n = LabelTree::Name(ident(l));
-                    let (tree, labels) = if *negated {
-                        (LabelTree::Not(Box::new(n)), vec![])
-                    } else {
-                        (n, vec![l.value.to_string()])
-                    };
-                    let k = Self::push_element(g, out, None, Some(tree), labels, true, group);
-                    return Ok(Term::Edge(k, d));
-                }
-                let inner = inner.expect("a tertiary has a label or a group");
-                let start = out.len();
-                let t = self.simplified(g, inner, d, group, out)?;
-                if !*negated {
-                    return Ok(Term::Paren {
-                        path: None,
-                        mode: None,
-                        term: Box::new(t),
-                        where_: None,
-                    });
-                }
-                // `!(c)`: one edge, or a union of single edges in one direction.
-                let edges: Vec<(usize, EdgeDirection)> = match &t {
-                    Term::Edge(k, d) => vec![(*k, *d)],
-                    Term::Union(ts) if ts.iter().all(|x| matches!(x, Term::Edge(..))) => ts
-                        .iter()
-                        .map(|x| match x {
-                            Term::Edge(k, d) => (*k, *d),
-                            _ => unreachable!("checked"),
-                        })
-                        .collect(),
-                    _ => return Err(no_rewrite("! applies to one edge or a | of single edges")),
-                };
-                let d0 = edges[0].1;
-                if edges.iter().any(|e| e.1 != d0) {
-                    return Err(no_rewrite("the edges under ! go in one direction"));
-                }
-                let mut trees: Vec<LabelTree> = edges
-                    .iter()
-                    .map(|(k, _)| {
-                        out[*k]
-                            .label_tree
-                            .clone()
-                            .expect("a rewritten edge has labels")
-                    })
-                    .collect();
-                out.truncate(start);
-                let under = if trees.len() == 1 {
-                    trees.pop().expect("one")
-                } else {
-                    LabelTree::Or(trees)
-                };
-                let k = Self::push_element(
-                    g,
-                    out,
-                    None,
-                    Some(LabelTree::Not(Box::new(under))),
-                    vec![],
-                    true,
-                    group,
-                );
-                Ok(Term::Edge(k, d0))
-            }
-        }
-    }
-
-    /// The labels a result column carries: the label when the pattern names exactly one.
+    /// The labels a result column carries: the label when the expression is exactly one name.
     fn model_labels(&self, le: Option<ast::Id<LabelExpr>>) -> Vec<String> {
         match le.map(|l| &self.ast[l]) {
             Some(LabelExpr::Name(n)) => vec![n.value.to_string()],
+            Some(LabelExpr::Parenthesized(x)) => self.model_labels(Some(*x)),
             _ => Vec::new(),
         }
     }
 
-    /// Collects a path expression's elements in order, and returns its term.
-    fn elements(
-        &self,
+    /// For a node or edge column of a known graph: the graph and the element tables it can come from.
+    pub fn elems_of(&self, c: &Column) -> Option<(Arc<PropertyGraph>, Vec<usize>)> {
+        if !matches!(c.ty, Type::Node | Type::Edge) {
+            return None;
+        }
+        let g = self
+            .catalog
+            .graph(&crossdb_catalog::Name::new(vec![Ident::new(
+                c.model.graph.clone()?,
+            )]))?;
+        Some((g, c.model.tables.clone()))
+    }
+
+    /// A node or edge column of graph `g`.
+    fn element_column(
         g: &PropertyGraph,
-        p: ast::Id<PathExpr>,
-        group: bool,
-        out: &mut Vec<Element>,
-        paths: &mut Vec<(Ident, Vec<usize>, Span)>,
-    ) -> Result<Term> {
-        let start = out.len();
-        let filler_element =
-            |b: &Self, out: &mut Vec<Element>, f: Option<&ast::ElementFiller>, edge: bool| {
-                let le = f.and_then(|f| f.labels);
-                Self::push_element(
-                    g,
-                    out,
-                    f,
-                    le.map(|l| b.label_tree(l)),
-                    b.model_labels(le),
-                    edge,
-                    group,
-                )
-            };
-        let span = self.ast.span(p);
-        Ok(match &self.ast[p] {
-            PathExpr::Union { terms, multiset } => {
-                let mut ts = Vec::new();
-                for t in terms {
-                    ts.push(self.elements(g, *t, group, out, paths)?);
-                }
-                self.union_of(ts, multiset, span)?
-            }
-            PathExpr::Concat(xs) => {
-                let mut ts = Vec::new();
-                for t in xs {
-                    ts.push(self.elements(g, *t, group, out, paths)?);
-                }
-                Term::concat(ts)
-            }
-            PathExpr::Quantified { inner, quantifier } => {
-                let (min, max) = self.quantifier_bounds(quantifier, span)?;
-                let t = self.elements(g, *inner, true, out, paths)?;
-                Term::Quantified(Box::new(t.quantifiable()), min, max)
-            }
-            PathExpr::Node(f) => Term::Node(filler_element(self, out, Some(f), false)),
-            PathExpr::Edge { direction, filler } => {
-                Term::Edge(filler_element(self, out, filler.as_ref(), true), *direction)
-            }
-            PathExpr::SimplifiedEdge {
-                direction,
-                contents,
-            } => self.simplified(g, *contents, *direction, group, out)?,
-            PathExpr::Parenthesized {
-                variable,
-                mode,
-                expr,
-                where_,
-            } => {
-                let t = self.elements(g, *expr, group, out, paths)?;
-                let path = variable.as_ref().map(|v| {
-                    paths.push((ident(v), (start..out.len()).collect(), v.span));
-                    paths.len() - 1
-                });
-                Term::Paren {
-                    path,
-                    mode: mode.and_then(|(m, _)| path_mode(m)),
-                    term: Box::new(t),
-                    where_: *where_,
-                }
-            }
-        })
-    }
-
-    /// A path count: a number (an `INT64` literal) or a parameter (an `INT64` parameter), DB 37 decision 35.
-    fn path_count(&mut self, span: Span) -> Result<ExprId> {
-        let text = self.text(span).to_string();
-        if text.starts_with('$') || text == "?" {
-            let p = if text == "?" {
-                ast::Param::Positional
-            } else {
-                crossdb_crossql::parse::param_of(&text)
-            };
-            let i = self.param(&p, span)?;
-            let ty = self.params[i].ty.clone();
-            let e = self.mk(ExprKind::Param(i), ty, true, span);
-            return self.coerce(e, &Type::Int64);
-        }
-        if text.replace('_', "").parse::<i64>().is_err() {
-            return Err(self.err(
-                Code::Run0002,
-                span,
-                format!("the path count {text} is out of range for INT64"),
-            ));
-        }
-        Ok(self.mk(ExprKind::Literal(text), Ty::Known(Type::Int64), false, span))
-    }
-
-    /// A path prefix (DB 37 decision 34: a count-less `SHORTEST` is `ALL SHORTEST`).
-    fn path_prefix(&mut self, p: &ast::PathPrefix) -> Result<PathPrefix> {
-        let count = match p.count {
-            Some(c) => Some(self.path_count(c)?),
-            None => None,
-        };
-        let search = match p.search {
-            None => None,
-            Some(Kw::All) if p.shortest => Some(PathSearch::AllShortest),
-            Some(Kw::All) => Some(PathSearch::All),
-            Some(Kw::Any) if p.shortest => Some(PathSearch::AnyShortest),
-            Some(Kw::Any) => Some(PathSearch::Any(count)),
-            Some(_) => Some(match (count, p.groups) {
-                (None, _) => PathSearch::AllShortest,
-                (Some(k), false) => PathSearch::Shortest(k),
-                (Some(k), true) => PathSearch::ShortestGroups(k),
-            }),
-        };
-        Ok(PathPrefix {
-            search,
-            mode: p.mode.and_then(path_mode),
-        })
-    }
-
-    /// Binds a term's parenthesized `WHERE`s, inner ones first, and gives paths their columns.
-    fn finish_term(
-        &mut self,
-        t: Term,
-        path_base: usize,
-        conds: &mut Vec<ExprId>,
-    ) -> Result<PatternTerm> {
-        let all =
-            |b: &mut Self, ts: Vec<Term>, conds: &mut Vec<ExprId>| -> Result<Vec<PatternTerm>> {
-                ts.into_iter()
-                    .map(|t| b.finish_term(t, path_base, conds))
-                    .collect()
-            };
-        Ok(match t {
-            Term::Node(k) => PatternTerm::Node(k),
-            Term::Edge(k, d) => PatternTerm::Edge(k, d),
-            Term::Concat(ts) => PatternTerm::Concat(all(self, ts, conds)?),
-            Term::Union(ts) => PatternTerm::Union(all(self, ts, conds)?),
-            Term::Multiset(ts) => PatternTerm::Multiset(all(self, ts, conds)?),
-            Term::Quantified(t, min, max) => PatternTerm::Quantified {
-                term: Box::new(self.finish_term(*t, path_base, conds)?),
-                min,
-                max,
-            },
-            Term::Paren {
-                path,
-                mode,
-                term,
-                where_,
-            } => {
-                let term = Box::new(self.finish_term(*term, path_base, conds)?);
-                let filter = match where_ {
-                    Some(w) => {
-                        let c = self.boolean(w, Cx::plain())?;
-                        conds.push(c);
-                        Some(c)
-                    }
-                    None => None,
-                };
-                PatternTerm::Paren {
-                    variable: path.map(|i| path_base + i),
-                    mode,
-                    term,
-                    filter,
-                }
-            }
-        })
-    }
-
-    /// Binds a graph pattern over `g`, correlated with `input` when given. Its variables join the current scope;
-    /// the relation's columns are the input's, then one per element (unnamed for anonymous ones), then the paths.
-    fn match_rel(
-        &mut self,
-        g: &Arc<PropertyGraph>,
-        pattern: ast::Id<ast::GraphPattern>,
-        input: Option<RelId>,
-        optional: bool,
-        span: Span,
-    ) -> Result<RelId> {
-        let ast = self.ast;
-        let gp = &ast[pattern];
-        let mut cols: Vec<Column> = input.map(|r| self.columns(r).to_vec()).unwrap_or_default();
-        let m = self.rel(
-            RelOp::Match {
-                graph: g.clone(),
-                elements: Vec::new(),
-                pattern: Box::default(),
-                optional,
-            },
-            input.into_iter().collect(),
-            vec![],
-            vec![],
-            span,
-        );
-        let mut elements: Vec<Element> = Vec::new();
-        let mut paths: Vec<(Ident, Vec<usize>, Span)> = Vec::new();
-        let mut terms = Vec::new();
-        for pp in &gp.paths {
-            let p = &ast[*pp];
-            let start = elements.len();
-            let t = self.elements(g, p.expr, false, &mut elements, &mut paths)?;
-            let path = p.variable.as_ref().map(|v| {
-                paths.push((ident(v), (start..elements.len()).collect(), v.span));
-                paths.len() - 1
-            });
-            terms.push((path, t));
-        }
-        let gname = g.name.to_string();
-        // Variables: a repeated name is the same element; a name the step can already see is CQ-GRAPH-0005, unless
-        // it is a graph element variable bound before (GQL's linear composition).
-        let mut bound: Vec<(Ident, usize)> = Vec::new();
-        for k in 0..elements.len() {
-            let Some(v) = elements[k].variable.clone() else {
-                let ty = if elements[k].edge {
-                    Type::Edge
-                } else {
-                    Type::Node
-                };
-                elements[k].column = cols.len();
-                cols.push(Column {
-                    name: None,
-                    qualifier: None,
-                    ty,
-                    nullable: optional,
-                    collation: None,
-                    model: Model {
-                        graph: Some(gname.clone()),
-                        labels: elements[k].labels.clone(),
-                    },
-                });
-                continue;
-            };
-            let vspan = elements[k]
-                .filler
-                .as_ref()
-                .and_then(|f| f.variable.as_ref())
-                .map_or(span, |i| i.span);
-            if let Some(&(_, first)) = bound.iter().find(|(n, _)| n.matches(&v)) {
-                if elements[first].edge != elements[k].edge {
-                    return Err(self.kind_clash(&v, elements[first].edge, vspan));
-                }
-                let keep: Vec<usize> = elements[first]
-                    .tables
-                    .iter()
-                    .copied()
-                    .filter(|t| elements[k].tables.contains(t))
-                    .collect();
-                elements[first].tables = keep;
-                elements[k].column = elements[first].column;
-                continue;
-            }
-            // A visible name.
-            let mut earlier = None;
-            for (s, scope) in self.scopes.iter().enumerate().rev() {
-                if let Some(i) = scope.entries.iter().position(|e| {
-                    e.name.as_ref().is_some_and(|x| x.matches(&v))
-                        || e.qualifier.as_ref().is_some_and(|x| x.matches(&v))
-                }) {
-                    earlier = Some((s, i));
-                    break;
-                }
-            }
-            if let Some((s, i)) = earlier {
-                let e = &self.scopes[s].entries[i];
-                let is_element = e.name.as_ref().is_some_and(|x| x.matches(&v))
-                    && matches!(e.col.ty, Type::Node | Type::Edge);
-                if !is_element {
-                    return Err(self.err(
-                        Code::Graph0005,
-                        vspan,
-                        format!("the pattern variable {v} has the name of a column or alias the step can see"),
-                    ));
-                }
-                if (e.col.ty == Type::Edge) != elements[k].edge {
-                    return Err(self.kind_clash(&v, e.col.ty == Type::Edge, vspan));
-                }
-                if let Some((_, t)) = &e.elems {
-                    let keep: Vec<usize> = elements[k]
-                        .tables
-                        .iter()
-                        .copied()
-                        .filter(|x| t.contains(x))
-                        .collect();
-                    elements[k].tables = keep;
-                }
-                // The new binding of the same element replaces the older one in the working scope.
-                if s + 1 == self.scopes.len() {
-                    self.scopes[s].entries.remove(i);
-                }
-            }
-            let ty = match (elements[k].edge, elements[k].group) {
-                (false, false) => Type::Node,
-                (true, false) => Type::Edge,
-                (false, true) => Type::Array(Box::new(Type::Node)),
-                (true, true) => Type::Array(Box::new(Type::Edge)),
-            };
-            elements[k].column = cols.len();
-            let col = Column {
-                name: Some(v.clone()),
-                qualifier: None,
-                ty,
-                nullable: optional,
-                collation: None,
-                model: Model {
-                    graph: Some(gname.clone()),
-                    labels: elements[k].labels.clone(),
-                },
-            };
-            bound.push((v.clone(), k));
-            cols.push(col);
-        }
-        let path_base = cols.len();
-        for (v, members, vspan) in &paths {
-            if bound.iter().any(|(n, _)| n.matches(v)) {
-                return Err(self.err(
-                    Code::Graph0004,
-                    *vspan,
-                    format!("{v} names both a path and an element"),
-                ));
-            }
-            let mut labels: Vec<String> = Vec::new();
-            for &k in members {
-                for l in &elements[k].labels {
-                    if !labels.contains(l) {
-                        labels.push(l.clone());
-                    }
-                }
-            }
-            cols.push(Column {
-                name: Some(v.clone()),
-                qualifier: None,
-                ty: Type::Path,
-                nullable: optional,
-                collation: None,
-                model: Model {
-                    graph: Some(gname.clone()),
-                    labels,
-                },
-            });
-        }
-        self.tree.rel_mut(m).columns = cols.clone();
-        // The variables join the scope, with the element tables they can come from.
-        for (v, k) in &bound {
-            let c = elements[*k].column;
-            let e = Entry {
-                name: Some(v.clone()),
-                qualifier: None,
-                rel: m,
-                index: c,
-                col: cols[c].clone(),
-                hidden: false,
-                table: None,
-                elems: Some((g.clone(), elements[*k].tables.clone())),
-                pattern_var: None,
-            };
-            self.scope_mut().entries.push(e);
-        }
-        for (i, c) in cols.iter().enumerate().skip(cols.len() - paths.len()) {
-            let e = Entry {
-                name: c.name.clone(),
-                qualifier: None,
-                rel: m,
-                index: i,
-                col: c.clone(),
-                hidden: false,
-                table: None,
-                elems: None,
-                pattern_var: None,
-            };
-            self.scope_mut().entries.push(e);
-        }
-        // Element filters: property maps and WHERE, then the pattern's WHERE.
-        let mut conds = Vec::new();
-        let mut filters = Vec::new();
-        for el in &elements {
-            let mut mine = Vec::new();
-            if let Some(f) = el.filler.clone() {
-                let c = el.column;
-                let base = self.output_ref(m, c, span);
-                if let Some(props) = &f.properties {
-                    for (p, v) in props {
-                        let prop = self.element_property(base, g, &el.tables, el.edge, p)?;
-                        let val = self.expr(*v, Cx::plain())?;
-                        let pspan = p.span.to(self.span_of(val));
-                        let (es, _) = self.unify(&[prop, val], pspan, true)?;
-                        mine.push(self.op(Op::Eq, es, Ty::Known(Type::Boolean), pspan));
-                    }
-                }
-                if let Some(w) = f.where_ {
-                    mine.push(self.boolean(w, Cx::plain())?);
-                }
-            }
-            conds.extend(mine.iter().copied());
-            filters.push(mine);
-        }
-        let mut pattern = GraphPattern {
-            match_mode: gp.match_mode.map(|(k, _)| {
-                if k == Kw::Repeatable {
-                    MatchMode::RepeatableElements
-                } else {
-                    MatchMode::DifferentEdges
-                }
-            }),
-            ..GraphPattern::default()
-        };
-        for (pp, (path, t)) in gp.paths.iter().zip(terms) {
-            let term = self.finish_term(t, path_base, &mut conds)?;
-            let prefix = match &ast[*pp].prefix {
-                Some(x) => Some(self.path_prefix(x)?),
-                None => None,
-            };
-            pattern.paths.push(PathPattern {
-                variable: path.map(|i| path_base + i),
-                prefix,
-                term,
-            });
-        }
-        if let Some(k) = &gp.keep {
-            pattern.keep = Some(self.path_prefix(k)?);
-        }
-        if let Some(w) = gp.where_ {
-            let c = self.boolean(w, Cx::plain())?;
-            conds.push(c);
-            pattern.filter = Some(c);
-        }
-        let list = elements
-            .iter()
-            .zip(filters)
-            .map(|(e, filter)| PatternElement {
-                variable: e.variable.clone(),
-                edge: e.edge,
-                labels: e.labels.clone(),
-                tables: e
-                    .tables
-                    .iter()
-                    .map(|t| {
-                        if e.edge {
-                            g.edges[*t].alias.clone()
-                        } else {
-                            g.vertices[*t].alias.clone()
-                        }
-                    })
-                    .collect(),
-                column: e.column,
-                label_expr: e.label_tree.clone(),
-                filter,
-            })
-            .collect();
-        let r = self.tree.rel_mut(m);
-        r.exprs = conds;
-        if let RelOp::Match {
-            elements,
-            pattern: p,
-            ..
-        } = &mut r.op
-        {
-            *elements = list;
-            **p = pattern;
-        }
-        Ok(m)
-    }
-
-    fn kind_clash(&self, v: &Ident, was_edge: bool, span: Span) -> crate::error::BindError {
-        let (was, now) = if was_edge {
-            ("an edge", "a node")
-        } else {
-            ("a node", "an edge")
-        };
-        self.err(
-            Code::Graph0004,
-            span,
-            format!("{v} is bound to {was} and used as {now}"),
-        )
-    }
-
-    /// `element.property` for a pattern element's property map.
-    fn element_property(
-        &mut self,
-        base: ExprId,
-        g: &Arc<PropertyGraph>,
-        tables: &[usize],
+        name: Option<Ident>,
         edge: bool,
-        p: &ast::Ident,
-    ) -> Result<ExprId> {
-        let f = ident(p);
-        let list = if edge { &g.edges } else { &g.vertices };
-        let mut ty: Option<Type> = None;
-        for &i in tables {
-            if let Some(pr) = list[i].property(&f) {
-                ty = Some(match ty {
-                    None => pr.ty.clone(),
-                    Some(t) => crate::types::common(&t, &pr.ty).unwrap_or(t),
-                });
-            }
+        tables: Vec<usize>,
+        labels: Vec<String>,
+        nullable: bool,
+    ) -> Column {
+        Column {
+            name,
+            qualifier: None,
+            ty: if edge { Type::Edge } else { Type::Node },
+            nullable,
+            collation: None,
+            model: Model {
+                graph: Some(g.name.to_string()),
+                labels,
+                tables,
+            },
         }
-        let t = ty
-            .ok_or_else(|| self.err(Code::Name0002, p.span, format!("no property is named {f}")))?;
-        let span = p.span;
-        Ok(self.op(Op::Member(f.text), vec![base], Ty::Known(t), span))
     }
 
-    /// The pipe's `MATCH` and `EXISTS { MATCH ... }`: the input's columns and the pattern's named variables.
-    pub fn pattern_rel(
-        &mut self,
-        g: &Arc<PropertyGraph>,
-        pattern: ast::Id<ast::GraphPattern>,
-        input: Option<RelId>,
-        optional: bool,
-        span: Span,
-    ) -> Result<RelId> {
-        let m = self.match_rel(g, pattern, input, optional, span)?;
-        let named: Vec<usize> = self
-            .columns(m)
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| c.name.is_some())
-            .map(|(i, _)| i)
-            .collect();
-        if named.len() == self.columns(m).len() {
-            return Ok(m);
-        }
-        let mut exprs = Vec::new();
-        let mut cols = Vec::new();
-        for i in named {
-            exprs.push(self.output_ref(m, i, span));
-            cols.push(self.columns(m)[i].clone());
-        }
-        Ok(self.rel(
-            RelOp::Project { distinct: false },
-            vec![m],
-            exprs,
-            cols,
-            span,
-        ))
-    }
-
-    /// SQL/PGQ `GRAPH_TABLE (g MATCH pattern COLUMNS (...))`.
-    pub fn graph_table(&mut self, t: ast::Id<ast::GraphTable>, span: Span) -> Result<RelId> {
-        let ast = self.ast;
-        let gt = &ast[t];
-        let g = self.graph_ref(&gt.graph)?;
-        self.with_scope(Scope::default(), |b| {
-            let m = b.match_rel(&g, gt.pattern, None, false, span)?;
-            let mut exprs = Vec::new();
-            let mut cols = Vec::new();
-            for (e, alias) in &gt.columns {
-                let x = b.expr(*e, Cx::plain())?;
-                if *b.ty(x) == Ty::Unknown {
-                    b.set_type(x, &Type::Text);
-                }
-                let n = alias.as_ref().map(ident).or_else(|| b.derived_name(*e));
-                cols.push(b.column_of(x, n));
-                exprs.push(x);
-            }
-            Ok(b.rel(
-                RelOp::Project { distinct: false },
-                vec![m],
-                exprs,
-                cols,
+    /// `CQ-GRAPH-0005` when a new variable has the name of a column or alias the step can see.
+    fn fresh(&self, v: &Ident, span: Span) -> Result<()> {
+        let clash = self.scopes.iter().any(|s| {
+            s.entries.iter().any(|e| {
+                e.name.as_ref().is_some_and(|x| x.matches(v))
+                    || e.qualifier.as_ref().is_some_and(|x| x.matches(v))
+            })
+        });
+        if clash {
+            return Err(self.err(
+                Code::Graph0005,
                 span,
-            ))
-        })
-    }
-
-    // -----------------------------------------------------------------------------------------------------------
-    // GQL
-
-    /// A GQL program statement.
-    pub fn gql_statement(&mut self, p: ast::Id<ast::GqlProgram>) -> Result<(Kind, Option<RelId>)> {
-        let ast = self.ast;
-        let prog = &ast[p];
-        let changes = self.graph_changes;
-        let mut graph = None;
-        self.gql_bindings(&prog.bindings, &mut graph)?;
-        let r = self.gql_block(&prog.block, &mut graph)?;
-        let r = if prog.pipes.is_empty() {
-            r
-        } else {
-            self.pipes(r, &prog.pipes, true, graph)?
-        };
-        let kind = if self.graph_changes > changes {
-            Kind::Change
-        } else {
-            Kind::Query
-        };
-        Ok((kind, Some(r)))
-    }
-
-    /// `VALUE { ... }` and `EXISTS { ... }` bodies.
-    pub fn gql_body(&mut self, body: &ast::GqlProcedureBody) -> Result<RelId> {
-        let mut graph = None;
-        self.gql_bindings(&body.bindings, &mut graph)?;
-        self.gql_block(&body.block, &mut graph)
-    }
-
-    fn gql_bindings(
-        &mut self,
-        bindings: &[ast::BindingDefinition],
-        graph: &mut Option<Arc<PropertyGraph>>,
-    ) -> Result<()> {
-        for b in bindings {
-            match b {
-                ast::BindingDefinition::Graph { graph: r, .. } => *graph = Some(self.graph_ref(r)?),
-                ast::BindingDefinition::Table { body, .. } => {
-                    self.gql_body(body)?;
-                }
-                ast::BindingDefinition::Value { ty, value, .. } => {
-                    let x = self.expr(*value, Cx::plain())?;
-                    if let Some(t) = ty {
-                        let t = self.ast_type(*t)?;
-                        self.coerce(x, &t)?;
-                    }
-                }
-            }
+                format!("the variable {v} has the name of a column or alias the step can see"),
+            ));
         }
         Ok(())
     }
 
-    fn gql_block(
-        &mut self,
-        block: &ast::GqlBlock,
-        graph: &mut Option<Arc<PropertyGraph>>,
-    ) -> Result<RelId> {
-        let mut input: Option<RelId> = None;
-        for seg in &block.segments {
-            if let Some(i) = input
-                && !seg.yield_.is_empty()
-            {
-                input = Some(self.gql_yield(i, &seg.yield_)?);
-            }
-            let mut r = self.gql_linear(&seg.first, input, graph)?;
-            for (conj, parts) in &seg.rest {
-                let rr = self.gql_linear(parts, input, graph)?;
-                let span = self.tree.rel(r).span.to(self.tree.rel(rr).span);
-                let (kind, all, word) = match conj {
-                    ast::QueryConjunction::Set(op, q) => (
-                        match op {
-                            ast::SetOp::Union => SetKind::Union,
-                            ast::SetOp::Except => SetKind::Except,
-                            ast::SetOp::Intersect => SetKind::Intersect,
-                        },
-                        matches!(q, Some(ast::SetQuantifier::All)),
-                        match op {
-                            ast::SetOp::Union => "UNION",
-                            ast::SetOp::Except => "EXCEPT",
-                            ast::SetOp::Intersect => "INTERSECT",
-                        },
-                    ),
-                    ast::QueryConjunction::Otherwise => (SetKind::Union, true, "OTHERWISE"),
-                };
-                let a = self.tree.rel(r).span;
-                let b = self.tree.rel(rr).span;
-                let op_span = self
-                    .word_between(a.end.min(b.start), b.start, word)
-                    .unwrap_or(span);
-                r =
-                    self.set_operation(kind, all, None, None, r, rr, op_span, span, Code::Qry0002)?;
-            }
-            input = Some(r);
-        }
-        Ok(input.expect("a GQL block has a segment"))
+    /// Makes column `c` of `rel` visible in the working scope, as a graph variable when it is one. `local`: a
+    /// [`RelOp::PathSearch`] local column (decision 25am).
+    fn bind_var(&mut self, rel: RelId, c: usize, col: Column, local: bool) {
+        let elems = self.elems_of(&col);
+        self.scope_mut().entries.push(Entry {
+            name: col.name.clone(),
+            qualifier: None,
+            rel,
+            index: c,
+            col,
+            hidden: false,
+            table: None,
+            elems,
+            pattern_var: None,
+            local,
+        });
     }
 
-    /// `NEXT YIELD a, b AS c`: the named columns of the previous result.
-    fn gql_yield(&mut self, r: RelId, items: &[(ast::Ident, Option<ast::Ident>)]) -> Result<RelId> {
-        let span = self.tree.rel(r).span;
-        let mut exprs = Vec::new();
-        let mut cols = Vec::new();
-        for (n, a) in items {
-            let i = ident(n);
-            let k = self
-                .columns(r)
-                .iter()
-                .position(|c| c.name.as_ref().is_some_and(|x| x.matches(&i)))
-                .ok_or_else(|| {
-                    self.err(Code::Name0002, n.span, format!("no column is named {i}"))
-                })?;
-            exprs.push(self.output_ref(r, k, n.span));
-            let mut c = self.columns(r)[k].clone();
-            if let Some(a) = a {
-                c.name = Some(ident(a));
+    /// A filter's `WHERE`, bound in the working scope; it is also one of `rel`'s expressions.
+    fn step_filter(&mut self, rel: RelId, w: Option<ast::Id<ast::Expr>>) -> Result<Option<ExprId>> {
+        let Some(w) = w else { return Ok(None) };
+        let c = self.boolean(w, Cx::plain())?;
+        self.tree.rel_mut(rel).exprs.push(c);
+        Ok(Some(c))
+    }
+
+    // -----------------------------------------------------------------------------------------------------------
+    // Reads
+
+    /// A query that starts `MATCH ON g NODE n ...` (decision 24x).
+    pub fn match_start(&mut self, m: &ast::MatchStep) -> Result<RelId> {
+        let s = Scope {
+            pipe: true,
+            ..Scope::default()
+        };
+        self.with_scope(s, |b| b.node_scan(None, false, m, m.span))
+    }
+
+    /// `|> [OPTIONAL] MATCH ...`.
+    pub fn match_step(
+        &mut self,
+        rel: RelId,
+        optional: bool,
+        m: &ast::MatchStep,
+        span: Span,
+    ) -> Result<RelId> {
+        self.in_step(rel, |b| b.node_scan(Some(rel), optional, m, span))
+    }
+
+    fn node_scan(
+        &mut self,
+        input: Option<RelId>,
+        optional: bool,
+        m: &ast::MatchStep,
+        span: Span,
+    ) -> Result<RelId> {
+        let g = self.step_graph(m.graph.as_ref(), m.span, "MATCH")?;
+        let v = ident(&m.node);
+        self.fresh(&v, m.node.span)?;
+        let labels = m.filter.labels.map(|l| self.label_tree(l));
+        let tables = Self::tables_of_labels(&g, false, labels.as_ref(), 0..g.vertices.len());
+        let mut cols: Vec<Column> = input.map(|r| self.columns(r).to_vec()).unwrap_or_default();
+        let col = Self::element_column(
+            &g,
+            Some(v.clone()),
+            false,
+            tables.clone(),
+            self.model_labels(m.filter.labels),
+            optional,
+        );
+        let c = cols.len();
+        cols.push(col.clone());
+        let r = self.rel(
+            RelOp::NodeScan {
+                graph: g,
+                node: NodeTest {
+                    labels,
+                    tables,
+                    filter: None,
+                },
+                optional,
+            },
+            input.into_iter().collect(),
+            vec![],
+            cols,
+            span,
+        );
+        self.bind_var(r, c, col, false);
+        let f = self.step_filter(r, m.filter.where_)?;
+        if let RelOp::NodeScan { node, .. } = &mut self.tree.rel_mut(r).op {
+            node.filter = f;
+        }
+        self.current = Some(v);
+        Ok(r)
+    }
+
+    /// The current node's column in `rel` and its graph and tables, or `CQ-GRAPH-0011` (decisions 25bk, 25bl).
+    fn current_node(
+        &self,
+        rel: RelId,
+        span: Span,
+        word: &str,
+    ) -> Result<(usize, Arc<PropertyGraph>, Vec<usize>)> {
+        let Some(v) = self.current.clone() else {
+            return Err(self.err(
+                Code::Graph0011,
+                span,
+                format!("{word} starts at the node the last graph step bound, and no graph step comes before it"),
+            ));
+        };
+        let found = self.columns(rel).iter().enumerate().find(|(_, c)| {
+            c.ty == Type::Node && c.name.as_ref().is_some_and(|n| n.matches(&v))
+        });
+        match found.and_then(|(i, c)| self.elems_of(c).map(|(g, t)| (i, g, t))) {
+            Some(x) => Ok(x),
+            None => Err(self.err(
+                Code::Graph0011,
+                span,
+                format!("{word} starts at the current node {v}, and a step before it dropped or renamed {v}"),
+            )),
+        }
+    }
+
+    /// An edge test, and the node tables its far end can be when it leaves from one of `from`.
+    fn edge_test(
+        &self,
+        g: &PropertyGraph,
+        dir: ast::Direction,
+        labels: ast::Id<LabelExpr>,
+        from: &[usize],
+    ) -> (EdgeTest, Vec<usize>) {
+        let lt = self.label_tree(labels);
+        let alias = |v: &Ident| g.vertices.iter().position(|x| x.alias.matches(v));
+        let mut tables = Vec::new();
+        let mut ends = Vec::new();
+        for i in Self::tables_of_labels(g, true, Some(&lt), 0..g.edges.len()) {
+            let Some((src, dst)) = &g.edges[i].endpoints else {
+                continue;
+            };
+            let (s, d) = (alias(&src.vertex), alias(&dst.vertex));
+            let mut reach = Vec::new();
+            if matches!(dir, ast::Direction::Out | ast::Direction::Either)
+                && s.is_some_and(|s| from.contains(&s))
+            {
+                reach.extend(d);
             }
-            cols.push(c);
+            if matches!(dir, ast::Direction::In | ast::Direction::Either)
+                && d.is_some_and(|d| from.contains(&d))
+            {
+                reach.extend(s);
+            }
+            if !reach.is_empty() {
+                tables.push(i);
+                for x in reach {
+                    if !ends.contains(&x) {
+                        ends.push(x);
+                    }
+                }
+            }
+        }
+        ends.sort_unstable();
+        (
+            EdgeTest {
+                labels: lt,
+                direction: dir,
+                tables,
+            },
+            ends,
+        )
+    }
+
+    /// `|> [OPTIONAL] FOLLOW hop`: one `Expand` from the current node (decision 24e).
+    pub fn follow_step(
+        &mut self,
+        rel: RelId,
+        optional: bool,
+        hop: &ast::Hop,
+        span: Span,
+    ) -> Result<RelId> {
+        self.in_step(rel, |b| b.expand(rel, optional, hop, span))
+    }
+
+    fn expand(&mut self, rel: RelId, optional: bool, hop: &ast::Hop, span: Span) -> Result<RelId> {
+        let (from, g, from_tables) = self.current_node(rel, hop.span, "FOLLOW")?;
+        let (edge, ends) = self.edge_test(&g, hop.direction, hop.labels, &from_tables);
+        let to_labels = hop.to_filter.labels.map(|l| self.label_tree(l));
+        let v = ident(&hop.to);
+        // FOLLOW to a node already bound closes a cycle (decision 24e).
+        let bound = self.columns(rel).iter().position(|c| {
+            c.name.as_ref().is_some_and(|n| n.matches(&v))
+        });
+        let mut to_tables = Self::tables_of_labels(&g, false, to_labels.as_ref(), ends.into_iter());
+        if let Some(k) = bound {
+            let c = self.columns(rel)[k].clone();
+            if c.ty != Type::Node {
+                return Err(self.err(
+                    Code::Graph0004,
+                    hop.to.span,
+                    format!("{v} isn't a node: FOLLOW ends at a node"),
+                ));
+            }
+            to_tables.retain(|t| c.model.tables.contains(t));
+        }
+        let mut cols = self.columns(rel).to_vec();
+        let via = hop.edge.is_some();
+        let edge_col = match &hop.edge {
+            Some(e) => {
+                let n = ident(e);
+                self.fresh(&n, e.span)?;
+                if n.matches(&v) {
+                    return Err(self.err(
+                        Code::Graph0004,
+                        e.span,
+                        format!("{n} names both the edge and the node it reaches"),
+                    ));
+                }
+                let col = Self::element_column(
+                    &g,
+                    Some(n),
+                    true,
+                    edge.tables.clone(),
+                    self.model_labels(Some(hop.labels)),
+                    optional,
+                );
+                cols.push(col.clone());
+                Some((cols.len() - 1, col))
+            }
+            None => None,
+        };
+        let to_col = match bound {
+            Some(_) => None,
+            None => {
+                self.fresh(&v, hop.to.span)?;
+                let col = Self::element_column(
+                    &g,
+                    Some(v.clone()),
+                    false,
+                    to_tables.clone(),
+                    self.model_labels(hop.to_filter.labels),
+                    optional,
+                );
+                cols.push(col.clone());
+                Some((cols.len() - 1, col))
+            }
+        };
+        let r = self.rel(
+            RelOp::Expand {
+                graph: g,
+                from,
+                edge,
+                via,
+                edge_where: None,
+                to: bound,
+                to_node: NodeTest {
+                    labels: to_labels,
+                    tables: to_tables,
+                    filter: None,
+                },
+                optional,
+            },
+            vec![rel],
+            vec![],
+            cols,
+            span,
+        );
+        if let Some((c, col)) = edge_col {
+            self.bind_var(r, c, col, false);
+        }
+        let ew = self.step_filter(r, hop.edge_where)?;
+        if let Some((c, col)) = to_col {
+            self.bind_var(r, c, col, false);
+        }
+        let tw = self.step_filter(r, hop.to_filter.where_)?;
+        if let RelOp::Expand {
+            edge_where,
+            to_node,
+            ..
+        } = &mut self.tree.rel_mut(r).op
+        {
+            *edge_where = ew;
+            to_node.filter = tw;
+        }
+        self.current = Some(v);
+        Ok(r)
+    }
+
+    /// A `REACH` hop count: a number up to 2^32 - 1, or an `INT64` parameter.
+    fn hop_count(&mut self, c: &ast::Count) -> Result<Count> {
+        match c {
+            ast::Count::Number(s) => {
+                let text = self.text(*s);
+                text.replace('_', "")
+                    .parse::<u32>()
+                    .map(Count::Lit)
+                    .map_err(|_| {
+                        self.err(
+                            Code::Run0002,
+                            *s,
+                            format!("the hop count {text} is out of range: the most is 4294967295"),
+                        )
+                    })
+            }
+            ast::Count::Param(s, p) => Ok(Count::Param(self.int64_param(p, *s)?)),
+        }
+    }
+
+    /// A path count (`ANY k`, `SHORTEST k`): an `INT64` literal or parameter.
+    fn path_count(&mut self, c: &ast::Count) -> Result<ExprId> {
+        match c {
+            ast::Count::Param(s, p) => self.int64_param(p, *s),
+            ast::Count::Number(s) => {
+                let text = self.text(*s).to_string();
+                if text.replace('_', "").parse::<i64>().is_err() {
+                    return Err(self.err(
+                        Code::Run0002,
+                        *s,
+                        format!("the path count {text} is out of range for INT64"),
+                    ));
+                }
+                Ok(self.mk(ExprKind::Literal(text), Ty::Known(Type::Int64), false, *s))
+            }
+        }
+    }
+
+    fn int64_param(&mut self, p: &ast::Param, span: Span) -> Result<ExprId> {
+        let i = self.param(p, span)?;
+        let ty = self.params[i].ty.clone();
+        let e = self.mk(ExprKind::Param(i), ty, true, span);
+        self.coerce(e, &Type::Int64)
+    }
+
+    /// `|> [OPTIONAL] REACH ...`: one `PathSearch` from the current node (decisions 24e, 24j, 24k, 24m, 24n,
+    /// 25am).
+    pub fn reach_step(
+        &mut self,
+        rel: RelId,
+        optional: bool,
+        st: &ast::ReachStep,
+        span: Span,
+    ) -> Result<RelId> {
+        self.in_step(rel, |b| b.path_search(rel, optional, st, span))
+    }
+
+    fn path_search(
+        &mut self,
+        rel: RelId,
+        optional: bool,
+        st: &ast::ReachStep,
+        span: Span,
+    ) -> Result<RelId> {
+        let (from, g, from_tables) = self.current_node(rel, st.span, "REACH")?;
+        let mode = match st.repetition {
+            None | Some(ast::PathRepetition::NoRepeatedNodes) => PathMode::Acyclic,
+            Some(ast::PathRepetition::NoRepeatedEdges) => PathMode::Trail,
+            Some(ast::PathRepetition::RepeatsAllowed) => PathMode::Walk,
+        };
+        let select = match &st.selection {
+            None | Some(ast::PathSelection::AllPaths) => PathSelect::All,
+            Some(ast::PathSelection::AllShortestPaths) => PathSelect::AllShortest,
+            Some(ast::PathSelection::AnyPath) => PathSelect::Any,
+            Some(ast::PathSelection::AnyPaths(k)) => PathSelect::AnyK(self.path_count(k)?),
+            Some(ast::PathSelection::ShortestPath) => {
+                let one = self.mk(
+                    ExprKind::Literal("1".into()),
+                    Ty::Known(Type::Int64),
+                    false,
+                    st.span,
+                );
+                PathSelect::Shortest(one)
+            }
+            Some(ast::PathSelection::ShortestPaths(k)) => PathSelect::Shortest(self.path_count(k)?),
+        };
+        let min = self.hop_count(&st.bounds.min)?;
+        let max = match &st.bounds.max {
+            ast::BoundMax::Same => Some(min),
+            ast::BoundMax::To(c) => Some(self.hop_count(c)?),
+            ast::BoundMax::OrMore => None,
+        };
+        if let (Count::Lit(lo), Some(Count::Lit(hi))) = (min, max)
+            && hi < lo
+        {
+            return Err(self.err(
+                Code::Graph0008,
+                st.bounds.span,
+                format!("REACH's lower bound {lo} is greater than its upper bound {hi}"),
+            ));
+        }
+        if mode == PathMode::Walk && max.is_none() && select == PathSelect::All {
+            return Err(self.err(
+                Code::Graph0009,
+                st.span,
+                "REPEATS ALLOWED with no upper bound could run forever: give an upper bound (n TO m TIMES) or a SHORTEST or ANY selection",
+            ));
+        }
+        // The relation first, so the unit's filters can name its locals.
+        let r = self.rel(
+            RelOp::PathSearch {
+                graph: g.clone(),
+                from,
+                unit: Repeat::Hops(Vec::new()),
+                min,
+                max,
+                mode,
+                select,
+                to_node: NodeTest {
+                    labels: None,
+                    tables: Vec::new(),
+                    filter: None,
+                },
+                each_edge: Vec::new(),
+                each_node: Vec::new(),
+                locals: Vec::new(),
+                optional,
+            },
+            vec![rel],
+            vec![],
+            vec![],
+            span,
+        );
+        // Locals are visible only while the unit's own filters are bound (decision 25am).
+        let mark = self.scope().entries.len();
+        let mut locals: Vec<Column> = Vec::new();
+        let unit = self.repeat_unit(r, &g, &st.unit, &from_tables, &mut locals);
+        let unit = match unit {
+            Ok(u) => u,
+            Err(e) => {
+                self.scope_mut().entries.truncate(mark);
+                return Err(e);
+            }
+        };
+        let each = self.each_filters(r, &g, st, &unit, &from_tables, &mut locals);
+        self.scope_mut().entries.truncate(mark);
+        let (each_edge, each_node) = each?;
+        // The target and the path.
+        let to = ident(&st.to);
+        self.fresh(&to, st.to.span)?;
+        let to_labels = st.to_labels.map(|l| self.label_tree(l));
+        let to_tables = Self::tables_of_labels(&g, false, to_labels.as_ref(), unit.ends.iter().copied());
+        let mut cols = self.columns(rel).to_vec();
+        let to_col = Self::element_column(
+            &g,
+            Some(to.clone()),
+            false,
+            to_tables.clone(),
+            self.model_labels(st.to_labels),
+            optional,
+        );
+        let path_name = match &st.path {
+            Some(p) => {
+                let n = ident(p);
+                self.fresh(&n, p.span)?;
+                if n.matches(&to) {
+                    return Err(self.err(
+                        Code::Graph0004,
+                        p.span,
+                        format!("{n} names both the path and the node it reaches"),
+                    ));
+                }
+                Some(n)
+            }
+            None => None,
+        };
+        let mut labels: Vec<String> = Vec::new();
+        for l in self.columns(rel)[from]
+            .model
+            .labels
+            .iter()
+            .chain(&unit.labels)
+            .chain(&to_col.model.labels)
+        {
+            if !labels.contains(l) {
+                labels.push(l.clone());
+            }
+        }
+        let path_col = Column {
+            name: path_name.clone(),
+            qualifier: None,
+            ty: Type::Path,
+            nullable: optional,
+            collation: None,
+            model: Model {
+                graph: Some(g.name.to_string()),
+                labels,
+                tables: Vec::new(),
+            },
+        };
+        let tc = cols.len();
+        cols.push(to_col.clone());
+        cols.push(path_col.clone());
+        self.tree.rel_mut(r).columns = cols;
+        self.bind_var(r, tc, to_col, false);
+        if path_name.is_some() {
+            self.bind_var(r, tc + 1, path_col, false);
+        }
+        let f = self.step_filter(r, st.where_)?;
+        if let RelOp::PathSearch {
+            unit: u,
+            to_node,
+            each_edge: ee,
+            each_node: en,
+            locals: l,
+            ..
+        } = &mut self.tree.rel_mut(r).op
+        {
+            *u = unit.repeat;
+            *to_node = NodeTest {
+                labels: to_labels,
+                tables: to_tables,
+                filter: f,
+            };
+            *ee = each_edge;
+            *en = each_node;
+            *l = locals;
+        }
+        self.current = Some(to);
+        Ok(r)
+    }
+
+    /// Adds a local column to `r` and makes it visible.
+    fn local(&mut self, r: RelId, locals: &mut Vec<Column>, col: Column) -> usize {
+        locals.push(col.clone());
+        let k = locals.len() - 1;
+        if col.name.is_some() {
+            self.bind_var(r, k, col, true);
+        }
+        k
+    }
+
+    fn repeat_unit(
+        &mut self,
+        r: RelId,
+        g: &Arc<PropertyGraph>,
+        unit: &ast::RepeatUnit,
+        from: &[usize],
+        locals: &mut Vec<Column>,
+    ) -> Result<Unit> {
+        match unit {
+            ast::RepeatUnit::Edge { direction, labels } => {
+                // The search repeats from each node it reaches, so its ends are a fixpoint over the edges.
+                let mut reach = from.to_vec();
+                let (mut edge, mut ends) = self.edge_test(g, *direction, *labels, &reach);
+                loop {
+                    let before = reach.len();
+                    for e in &ends {
+                        if !reach.contains(e) {
+                            reach.push(*e);
+                        }
+                    }
+                    if reach.len() == before {
+                        break;
+                    }
+                    (edge, ends) = self.edge_test(g, *direction, *labels, &reach);
+                }
+                Ok(Unit {
+                    edges: edge.tables.clone(),
+                    repeat: Repeat::Edge(edge),
+                    ends,
+                    labels: self.model_labels(Some(*labels)),
+                })
+            }
+            ast::RepeatUnit::Hops(hops) => {
+                let mut at: Vec<usize> = from.to_vec();
+                let mut steps = Vec::new();
+                let mut edges: Vec<usize> = Vec::new();
+                let mut labels: Vec<String> = Vec::new();
+                for hop in hops {
+                    let (edge, ends) = self.edge_test(g, hop.direction, hop.labels, &at);
+                    for t in &edge.tables {
+                        if !edges.contains(t) {
+                            edges.push(*t);
+                        }
+                    }
+                    labels.extend(self.model_labels(Some(hop.labels)));
+                    let via = match &hop.edge {
+                        Some(e) => {
+                            let n = ident(e);
+                            self.fresh(&n, e.span)?;
+                            let col = Self::element_column(
+                                g,
+                                Some(n),
+                                true,
+                                edge.tables.clone(),
+                                self.model_labels(Some(hop.labels)),
+                                false,
+                            );
+                            Some(self.local(r, locals, col))
+                        }
+                        None => None,
+                    };
+                    let edge_where = self.step_filter(r, hop.edge_where)?;
+                    let v = ident(&hop.to);
+                    self.fresh(&v, hop.to.span)?;
+                    let to_labels = hop.to_filter.labels.map(|l| self.label_tree(l));
+                    let to_tables =
+                        Self::tables_of_labels(g, false, to_labels.as_ref(), ends.into_iter());
+                    labels.extend(self.model_labels(hop.to_filter.labels));
+                    let col = Self::element_column(
+                        g,
+                        Some(v),
+                        false,
+                        to_tables.clone(),
+                        self.model_labels(hop.to_filter.labels),
+                        false,
+                    );
+                    let to = self.local(r, locals, col);
+                    let filter = self.step_filter(r, hop.to_filter.where_)?;
+                    at = to_tables.clone();
+                    steps.push(HopStep {
+                        edge,
+                        via,
+                        edge_where,
+                        to,
+                        to_node: NodeTest {
+                            labels: to_labels,
+                            tables: to_tables,
+                            filter,
+                        },
+                    });
+                }
+                Ok(Unit {
+                    repeat: Repeat::Hops(steps),
+                    ends: at,
+                    edges,
+                    labels,
+                })
+            }
+        }
+    }
+
+    /// `EACH EDGE e WHERE ...` and `EACH NODE n WHERE ...` (decision 24n): each variable is a local.
+    #[allow(clippy::type_complexity)]
+    fn each_filters(
+        &mut self,
+        r: RelId,
+        g: &Arc<PropertyGraph>,
+        st: &ast::ReachStep,
+        unit: &Unit,
+        from: &[usize],
+        locals: &mut Vec<Column>,
+    ) -> Result<(Vec<(usize, ExprId)>, Vec<(usize, ExprId)>)> {
+        let mut nodes: Vec<usize> = from.to_vec();
+        for t in &unit.ends {
+            if !nodes.contains(t) {
+                nodes.push(*t);
+            }
+        }
+        if let Repeat::Hops(hops) = &unit.repeat {
+            for h in hops {
+                for t in &h.to_node.tables {
+                    if !nodes.contains(t) {
+                        nodes.push(*t);
+                    }
+                }
+            }
+        }
+        nodes.sort_unstable();
+        let mut each_edge = Vec::new();
+        let mut each_node = Vec::new();
+        for f in &st.each {
+            let v = ident(&f.var);
+            self.fresh(&v, f.var.span)?;
+            let tables = if f.edge {
+                unit.edges.clone()
+            } else {
+                nodes.clone()
+            };
+            let col = Self::element_column(g, Some(v), f.edge, tables, Vec::new(), false);
+            let k = self.local(r, locals, col);
+            let c = self.boolean(f.where_, Cx::plain())?;
+            self.tree.rel_mut(r).exprs.push(c);
+            if f.edge {
+                each_edge.push((k, c));
+            } else {
+                each_node.push((k, c));
+            }
+            // An EACH variable is visible only in its own WHERE.
+            self.scope_mut().entries.pop();
+        }
+        Ok((each_edge, each_node))
+    }
+
+    /// `GRAPH_TABLE (g MATCH NODE n ... |> steps COLUMNS (...))` (decisions 24f, 24l, 24aa).
+    pub fn graph_table(&mut self, t: ast::Id<ast::GraphTable>, span: Span) -> Result<RelId> {
+        let ast = self.ast;
+        let gt = &ast[t];
+        let g = self.graph_named(&name(&gt.graph), gt.graph.span)?;
+        let saved_graph = self.use_graph.replace(g);
+        let saved_current = self.current.take();
+        let s = Scope {
+            pipe: true,
+            ..Scope::default()
+        };
+        let r = self.with_scope(s, |b| {
+            let m = b.node_scan(None, false, &gt.start, gt.start.span)?;
+            let m = b.pipes(m, &gt.pipes, false)?;
+            let scope = b.pipe_scope(m);
+            b.with_scope(scope, |b| {
+                let mut exprs = Vec::new();
+                let mut cols = Vec::new();
+                for (e, alias) in &gt.columns {
+                    let x = b.expr(*e, Cx::plain())?;
+                    if *b.ty(x) == Ty::Unknown {
+                        b.set_type(x, &Type::Text);
+                    }
+                    let n = alias.as_ref().map(ident).or_else(|| b.derived_name(*e));
+                    cols.push(b.column_of(x, n));
+                    exprs.push(x);
+                }
+                Ok(b.rel(
+                    RelOp::Project { distinct: false },
+                    vec![m],
+                    exprs,
+                    cols,
+                    span,
+                ))
+            })
+        });
+        self.use_graph = saved_graph;
+        self.current = saved_current;
+        r
+    }
+
+    // -----------------------------------------------------------------------------------------------------------
+    // Writes
+
+    /// A statement that starts `ADD NODE` (decision 25ak): one row with no columns feeds it.
+    pub fn add_node_start(&mut self, n: &ast::AddNode, span: Span) -> Result<RelId> {
+        self.change = Some((span, true));
+        let one = self.rel(RelOp::OneRow, vec![], vec![], vec![], span);
+        let s = Scope {
+            pipe: true,
+            ..Scope::default()
+        };
+        self.with_scope(s, |b| b.add_node(one, n, span))
+    }
+
+    /// `|> ADD NODE`, `|> CONNECT`, `|> CHANGE`, `|> DISCONNECT`, `|> REMOVE NODE` (decisions 24t-24w).
+    pub fn graph_write(&mut self, rel: RelId, w: &ast::GraphWrite, span: Span) -> Result<RelId> {
+        self.in_step(rel, |b| match w {
+            ast::GraphWrite::AddNode(n) => b.add_node(rel, n, span),
+            ast::GraphWrite::Connect {
+                from,
+                to,
+                label,
+                table,
+                properties,
+                alias,
+            } => b.connect(
+                rel,
+                (from, to),
+                label,
+                table.as_ref(),
+                properties.as_deref(),
+                alias.as_ref(),
+                span,
+            ),
+            ast::GraphWrite::Change { var, set } => b.change_element(rel, var, set, span),
+            ast::GraphWrite::Disconnect(v) => b.delete_element(rel, v, true, span),
+            ast::GraphWrite::RemoveNode(v) => b.delete_element(rel, v, false, span),
+        })
+    }
+
+    /// The one element table `label` names in `g` (with `IN TABLE t`, the one over `t`), or `CQ-GRAPH-0006` or
+    /// `CQ-GRAPH-0010` (decision 24v).
+    fn write_table(
+        &self,
+        g: &PropertyGraph,
+        edge: bool,
+        label: &ast::Ident,
+        table: Option<&ast::Name>,
+    ) -> Result<usize> {
+        let l = ident(label);
+        let list = if edge { &g.edges } else { &g.vertices };
+        let kind = if edge { "edge" } else { "node" };
+        let mut hits: Vec<usize> = (0..list.len()).filter(|&i| list[i].has_label(&l)).collect();
+        if hits.is_empty() {
+            return Err(self.err(
+                Code::Graph0006,
+                label.span,
+                format!("no {kind} table of graph {} has the label {l}", g.name),
+            ));
+        }
+        if let Some(t) = table {
+            let tn = name(t);
+            hits.retain(|&i| list[i].table.matches(&tn));
+            if hits.is_empty() {
+                return Err(self.err(
+                    Code::Graph0006,
+                    t.span,
+                    format!("the label {l} isn't on {kind} table {tn} of graph {}", g.name),
+                ));
+            }
+        }
+        if hits.len() > 1 {
+            let names: Vec<String> = hits.iter().map(|&i| list[i].table.to_string()).collect();
+            return Err(self.err(
+                Code::Graph0010,
+                label.span,
+                format!(
+                    "the label {l} is on {kind} tables {}: name one with IN TABLE",
+                    names.join(", ")
+                ),
+            ));
+        }
+        Ok(hits[0])
+    }
+
+    /// The table column property `p` of element table `t` writes, or `CQ-NAME-0002`.
+    fn property_column(&self, t: &ElementTable, p: &ast::Ident) -> Result<usize> {
+        let f = ident(p);
+        match t.property(&f) {
+            Some(pr) => pr.column.ok_or_else(|| {
+                self.err(
+                    Code::Name0002,
+                    p.span,
+                    format!("property {f} of {} is computed, not a column: it can't be written", t.alias),
+                )
+            }),
+            None => Err(self.err(
+                Code::Name0002,
+                p.span,
+                format!("{} has no property {f}", t.alias),
+            )),
+        }
+    }
+
+    /// `WITH (p = v, ...)`: the columns and their values, converted for storing (decision 24z).
+    fn write_properties(
+        &mut self,
+        t: &ElementTable,
+        props: Option<&[(ast::Ident, ast::Id<ast::Expr>)]>,
+    ) -> Result<(Vec<usize>, Vec<ExprId>)> {
+        let table = self.catalog.table(&t.table).ok_or_else(|| {
+            self.err(
+                Code::Name0001,
+                Span::default(),
+                format!("no table is named {}", t.table),
+            )
+        })?;
+        let mut columns = Vec::new();
+        let mut values = Vec::new();
+        for (p, v) in props.unwrap_or_default() {
+            let k = self.property_column(t, p)?;
+            let x = self.expr(*v, Cx::plain())?;
+            let x = self.assign(x, &table.columns[k].ty)?;
+            columns.push(k);
+            values.push(x);
+        }
+        Ok((columns, values))
+    }
+
+    fn add_node(&mut self, rel: RelId, n: &ast::AddNode, span: Span) -> Result<RelId> {
+        let g = self.step_graph(n.graph.as_ref(), span, "ADD NODE")?;
+        let k = self.write_table(&g, false, &n.label, n.table.as_ref())?;
+        let v = ident(&n.var);
+        self.fresh(&v, n.var.span)?;
+        let t = g.vertices[k].clone();
+        let (columns, values) = self.write_properties(&t, n.properties.as_deref())?;
+        self.need(
+            ObjectRef::Table(t.table.to_string()),
+            Action::Insert,
+            vec![],
+            span,
+        );
+        let mut cols = self.columns(rel).to_vec();
+        cols.push(Self::element_column(
+            &g,
+            Some(v),
+            false,
+            vec![k],
+            vec![n.label.value.to_string()],
+            false,
+        ));
+        Ok(self.rel(
+            RelOp::GraphWrite {
+                graph: g,
+                write: GraphWrite::AddNode {
+                    table: k,
+                    columns,
+                    values: values.clone(),
+                },
+            },
+            vec![rel],
+            values,
+            cols,
+            span,
+        ))
+    }
+
+    /// The input's column bound to element variable `v`, its graph and its tables; `CQ-NAME-0002` when there is
+    /// none, `CQ-GRAPH-0004` when it is the other kind.
+    fn write_var(
+        &self,
+        rel: RelId,
+        v: &ast::Ident,
+        edge: bool,
+    ) -> Result<(usize, Arc<PropertyGraph>, Vec<usize>)> {
+        let n = ident(v);
+        let Some(k) = self
+            .columns(rel)
+            .iter()
+            .position(|c| c.name.as_ref().is_some_and(|x| x.matches(&n)))
+        else {
+            return Err(self.err(
+                Code::Name0002,
+                v.span,
+                format!("no variable is named {n}"),
+            ));
+        };
+        let c = &self.columns(rel)[k];
+        let want = if edge { Type::Edge } else { Type::Node };
+        if c.ty != want {
+            let what = if edge { "an edge" } else { "a node" };
+            return Err(self.err(
+                Code::Graph0004,
+                v.span,
+                format!("{n} isn't {what}"),
+            ));
+        }
+        let (g, tables) = self.elems_of(c).ok_or_else(|| {
+            self.err(
+                Code::Graph0004,
+                v.span,
+                format!("{n} isn't an element of a graph"),
+            )
+        })?;
+        Ok((k, g, tables))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn connect(
+        &mut self,
+        rel: RelId,
+        (from, to): (&ast::Ident, &ast::Ident),
+        label: &ast::Ident,
+        table: Option<&ast::Name>,
+        props: Option<&[(ast::Ident, ast::Id<ast::Expr>)]>,
+        alias: Option<&ast::Ident>,
+        span: Span,
+    ) -> Result<RelId> {
+        let (f, g, f_tables) = self.write_var(rel, from, false)?;
+        let (t, g2, t_tables) = self.write_var(rel, to, false)?;
+        if g2.name != g.name {
+            return Err(self.err(
+                Code::Graph0004,
+                to.span,
+                format!("{} and {} are nodes of different graphs", ident(from), ident(to)),
+            ));
+        }
+        let k = self.write_table(&g, true, label, table)?;
+        let e = g.edges[k].clone();
+        if let Some((src, dst)) = &e.endpoints {
+            for (var, tables, end, word) in [(from, &f_tables, src, "source"), (to, &t_tables, dst, "destination")] {
+                let ok = tables.iter().any(|&i| g.vertices[i].alias.matches(&end.vertex));
+                if !ok {
+                    return Err(self.err(
+                        Code::Type0001,
+                        var.span,
+                        format!(
+                            "{} can't be the {word} of {}: its {word} is a {} node",
+                            ident(var),
+                            e.alias,
+                            end.vertex
+                        ),
+                    ));
+                }
+            }
+        }
+        let (columns, values) = self.write_properties(&e, props)?;
+        self.need(
+            ObjectRef::Table(e.table.to_string()),
+            Action::Insert,
+            vec![],
+            span,
+        );
+        let mut cols = self.columns(rel).to_vec();
+        if let Some(a) = alias {
+            let n = ident(a);
+            self.fresh(&n, a.span)?;
+            cols.push(Self::element_column(
+                &g,
+                Some(n),
+                true,
+                vec![k],
+                vec![label.value.to_string()],
+                false,
+            ));
         }
         Ok(self.rel(
-            RelOp::Project { distinct: false },
-            vec![r],
+            RelOp::GraphWrite {
+                graph: g,
+                write: GraphWrite::Connect {
+                    table: k,
+                    from: f,
+                    to: t,
+                    columns,
+                    values: values.clone(),
+                    alias: alias.is_some(),
+                },
+            },
+            vec![rel],
+            values,
+            cols,
+            span,
+        ))
+    }
+
+    /// `CHANGE x SET p = v, ...` (decisions 24t, 24z): every table `x` can come from must have each property as a
+    /// column.
+    fn change_element(
+        &mut self,
+        rel: RelId,
+        var: &ast::Ident,
+        set: &[(ast::Ident, ast::Id<ast::Expr>)],
+        span: Span,
+    ) -> Result<RelId> {
+        let edge = self.columns(rel).iter().any(|c| {
+            c.ty == Type::Edge && c.name.as_ref().is_some_and(|n| n.matches(&ident(var)))
+        });
+        let (k, g, tables) = self.write_var(rel, var, edge)?;
+        let mut items = Vec::new();
+        let mut exprs = Vec::new();
+        for (p, v) in set {
+            let mut ty: Option<Type> = None;
+            for &i in &tables {
+                let et = if edge { &g.edges[i] } else { &g.vertices[i] };
+                let c = self.property_column(et, p)?;
+                let t = self.catalog.table(&et.table).map(|t| t.columns[c].ty.clone());
+                if ty.is_none() {
+                    ty = t;
+                }
+                self.need(
+                    ObjectRef::Table(et.table.to_string()),
+                    Action::Update,
+                    vec![],
+                    span,
+                );
+            }
+            let x = self.expr(*v, Cx::plain())?;
+            let x = match &ty {
+                Some(t) => self.assign(x, t)?,
+                None => x,
+            };
+            exprs.push(x);
+            items.push((ident(p), x));
+        }
+        let cols = self.columns(rel).to_vec();
+        Ok(self.rel(
+            RelOp::GraphWrite {
+                graph: g,
+                write: GraphWrite::Change {
+                    var: k,
+                    edge,
+                    tables,
+                    set: items,
+                },
+            },
+            vec![rel],
             exprs,
             cols,
             span,
         ))
     }
 
-    /// A GQL linear query: its parts in order over a working table that starts as `input` (or one empty row).
-    fn gql_linear(
-        &mut self,
-        parts: &[ast::Id<GqlPart>],
-        input: Option<RelId>,
-        graph: &mut Option<Arc<PropertyGraph>>,
-    ) -> Result<RelId> {
-        let span = match (parts.first(), parts.last()) {
-            (Some(a), Some(b)) => self.ast.span(*a).to(self.ast.span(*b)),
-            _ => Span::new(0, 0),
-        };
-        let scope = match input {
-            Some(r) => self.pipe_scope(r),
-            None => Scope::default(),
-        };
-        let scope = Scope {
-            pipe: false,
-            ..scope
-        };
-        self.with_scope(scope, |b| {
-            let mut rel = match input {
-                Some(r) => r,
-                None => b.rel(RelOp::OneRow, vec![], vec![], vec![], span),
-            };
-            for p in parts {
-                rel = b.gql_part(rel, *p, graph)?;
-            }
-            Ok(rel)
-        })
-    }
-
-    fn graph_for(
-        &self,
-        graph: &Option<Arc<PropertyGraph>>,
-        span: Span,
-    ) -> Result<Arc<PropertyGraph>> {
-        match graph {
-            Some(g) => Ok(g.clone()),
-            None => self.default_graph(span),
-        }
-    }
-
-    /// Replaces the working scope with `r`'s columns (after `RETURN`).
-    fn rescope(&mut self, r: RelId) {
-        let es = self.entries(r, None, None);
-        self.scope_mut().entries = es;
-    }
-
-    /// Extends `rel` with one computed column, named `n`, and adds it to the scope.
-    fn extend_one(&mut self, rel: RelId, x: ExprId, n: Ident, op: RelOp, span: Span) -> RelId {
-        let mut cols = self.columns(rel).to_vec();
-        cols.push(self.column_of(x, Some(n)));
-        let r = self.rel(op, vec![rel], vec![x], cols, span);
-        let es = self.entries(r, None, None);
-        if let Some(e) = es.last() {
-            self.scope_mut().entries.push(e.clone());
-        }
-        r
-    }
-
-    fn gql_part(
+    /// `DISCONNECT e` (`edge`) or `REMOVE NODE x` (decisions 24t, 24u).
+    fn delete_element(
         &mut self,
         rel: RelId,
-        p: ast::Id<GqlPart>,
-        graph: &mut Option<Arc<PropertyGraph>>,
-    ) -> Result<RelId> {
-        let ast = self.ast;
-        let span = self.ast.span(p);
-        match &ast[p] {
-            GqlPart::Use(r) => {
-                *graph = Some(self.graph_ref(r)?);
-                Ok(rel)
-            }
-            GqlPart::Match(ms) => {
-                let g = self.graph_for(graph, span)?;
-                self.match_rel(&g, ms.pattern, Some(rel), false, span)
-            }
-            GqlPart::OptionalMatch(list) => {
-                let g = self.graph_for(graph, span)?;
-                let mut r = rel;
-                for ms in list {
-                    r = self.match_rel(&g, ms.pattern, Some(r), true, span)?;
-                }
-                Ok(r)
-            }
-            GqlPart::Let(defs) => {
-                let mut r = rel;
-                for d in defs {
-                    let (n, ty, v) = match d {
-                        ast::LetDefinition::Value { name, ty, value } => (name, *ty, *value),
-                        ast::LetDefinition::Plain { name, value } => (name, None, *value),
-                    };
-                    let mut x = self.expr(v, Cx::plain())?;
-                    if let Some(t) = ty {
-                        let t = self.ast_type(t)?;
-                        x = self.coerce(x, &t)?;
-                    } else if *self.ty(x) == Ty::Unknown {
-                        self.set_type(x, &Type::Text);
-                    }
-                    r = self.extend_one(r, x, ident(n), RelOp::Let, span);
-                }
-                Ok(r)
-            }
-            GqlPart::For { var, source, with } => {
-                let x = self.expr(*source, Cx::plain())?;
-                let elem = match self.ty(x).clone() {
-                    Ty::Known(Type::Array(t) | Type::Multiset(t)) => *t,
-                    t => {
-                        return Err(self.err(
-                            Code::Type0001,
-                            self.span_of(x),
-                            format!("FOR needs a list, found {}", t.name()),
-                        ));
-                    }
-                };
-                let mut cols = self.columns(rel).to_vec();
-                cols.push(Self::column(Some(ident(var)), elem, true));
-                if let Some((_, o)) = with {
-                    cols.push(Self::column(Some(ident(o)), Type::Int64, false));
-                }
-                let r = self.rel(
-                    RelOp::Unnest {
-                        ordinality: with.is_some(),
-                        outer: false,
-                    },
-                    vec![rel],
-                    vec![x],
-                    cols,
-                    span,
-                );
-                let n = self.columns(rel).len();
-                let es = self.entries(r, None, None);
-                self.scope_mut().entries.extend(es.into_iter().skip(n));
-                Ok(r)
-            }
-            GqlPart::Filter(e) => {
-                let c = self.boolean(*e, Cx::plain())?;
-                Ok(self.filter(rel, c))
-            }
-            GqlPart::OrderBy(specs) => {
-                let mut keys = Vec::new();
-                for s in specs {
-                    let e = self.expr(s.expr, Cx::plain())?;
-                    self.sortable(e)?;
-                    keys.push((e, s.ascending.unwrap_or(true), s.nulls_first));
-                }
-                Ok(self.sort(rel, keys))
-            }
-            GqlPart::Offset(e) => self.limit(rel, None, Some(*e), false),
-            GqlPart::Limit(e) => self.limit(rel, Some(*e), None, false),
-            GqlPart::Return(items) => {
-                let r = self.gql_return(rel, items, span)?;
-                self.rescope(r);
-                Ok(r)
-            }
-            GqlPart::Finish => Ok(self.rel(RelOp::Finish, vec![rel], vec![], vec![], span)),
-            GqlPart::Remove(items) => {
-                let g = self.graph_for(graph, span)?;
-                let mut gi = Vec::new();
-                for it in items {
-                    gi.push(match it {
-                        ast::RemoveItem::Property { var, prop } => GraphItem::RemoveProperty {
-                            var: self.element_variable(var)?,
-                            property: ident(prop),
-                        },
-                        ast::RemoveItem::Label { var, label } => GraphItem::RemoveLabel {
-                            var: self.element_variable(var)?,
-                            label: ident(label),
-                        },
-                    });
-                }
-                Ok(self.graph_change(rel, &g, GraphAction::Remove, gi, None, vec![], span))
-            }
-            GqlPart::Delete { detach, items } => {
-                let g = self.graph_for(graph, span)?;
-                let mut es = Vec::new();
-                let mut gi = Vec::new();
-                for e in items {
-                    let x = self.expr(*e, Cx::plain())?;
-                    es.push(x);
-                    gi.push(GraphItem::Delete(x));
-                }
-                let detach = detach.as_ref().map(|k| k.text() == "DETACH");
-                Ok(self.graph_change(rel, &g, GraphAction::Delete, gi, detach, es, span))
-            }
-            GqlPart::Set(items) => {
-                let g = self.graph_for(graph, span)?;
-                let mut es = Vec::new();
-                let mut gi = Vec::new();
-                for it in items {
-                    gi.push(match it {
-                        ast::SetGraphItem::Property { var, prop, value } => {
-                            let base = self.element_variable(var)?;
-                            let (gg, tables, edge) = self.element_of(var)?;
-                            let p = self.element_property(base, &gg, &tables, edge, prop)?;
-                            let v = self.expr(*value, Cx::plain())?;
-                            let t = self.ty(p).resolved();
-                            let v = self.coerce(v, &t)?;
-                            es.push(v);
-                            GraphItem::SetProperty {
-                                var: base,
-                                property: ident(prop),
-                                value: v,
-                            }
-                        }
-                        ast::SetGraphItem::AllProperties { var, map } => {
-                            let base = self.element_variable(var)?;
-                            let mut properties = Vec::new();
-                            for (n, v) in map {
-                                let x = self.expr(*v, Cx::plain())?;
-                                if *self.ty(x) == Ty::Unknown {
-                                    self.set_type(x, &Type::Text);
-                                }
-                                es.push(x);
-                                properties.push((ident(n), x));
-                            }
-                            GraphItem::SetAll {
-                                var: base,
-                                properties,
-                            }
-                        }
-                        ast::SetGraphItem::Label { var, label } => GraphItem::SetLabel {
-                            var: self.element_variable(var)?,
-                            label: ident(label),
-                        },
-                    });
-                }
-                Ok(self.graph_change(rel, &g, GraphAction::Set, gi, None, es, span))
-            }
-            GqlPart::Insert(paths) => {
-                let g = self.graph_for(graph, span)?;
-                let mut es = Vec::new();
-                let mut gi = Vec::new();
-                for p in paths {
-                    let mut path = Vec::new();
-                    // Source order: a node, then edge and node in turn.
-                    let mut seq = vec![(None, &p.nodes[0])];
-                    for ((d, e), n) in p.edges.iter().zip(&p.nodes[1..]) {
-                        seq.push((Some(*d), e));
-                        seq.push((None, n));
-                    }
-                    for (dir, f) in seq {
-                        let edge = dir.is_some();
-                        let list = if edge { &g.edges } else { &g.vertices };
-                        let tables: Vec<usize> = (0..list.len())
-                            .filter(|&i| f.labels.is_none_or(|l| self.label_matches(l, &list[i])))
-                            .collect();
-                        // An inserted element must land in an element table (user decision 35).
-                        if let Some(l) = f.labels
-                            && tables.is_empty()
-                        {
-                            let kind = if edge { "edge" } else { "node" };
-                            let at = self.ast.span(l);
-                            return Err(self.err(
-                                Code::Graph0006,
-                                at,
-                                format!(
-                                    "no {kind} table of graph {} has the label {}",
-                                    g.name,
-                                    self.text(at)
-                                ),
-                            ));
-                        }
-                        let mut properties = Vec::new();
-                        for (pname, v) in f.properties.iter().flatten() {
-                            let x = self.expr(*v, Cx::plain())?;
-                            let pi = ident(pname);
-                            let t = tables
-                                .iter()
-                                .find_map(|&i| list[i].property(&pi).map(|p| p.ty.clone()));
-                            match t {
-                                Some(t) => {
-                                    let x = self.coerce(x, &t)?;
-                                    es.push(x);
-                                    properties.push((pi, x));
-                                }
-                                None => {
-                                    return Err(self.err(
-                                        Code::Name0002,
-                                        pname.span,
-                                        format!("no property is named {pi}"),
-                                    ));
-                                }
-                            }
-                        }
-                        path.push(InsertElement {
-                            variable: f.variable.as_ref().map(ident),
-                            direction: dir,
-                            labels: self.label_set_names(f.labels),
-                            properties,
-                        });
-                    }
-                    gi.push(GraphItem::InsertPath(path));
-                }
-                Ok(self.graph_change(rel, &g, GraphAction::Insert, gi, None, es, span))
-            }
-            GqlPart::Call(c) | GqlPart::OptionalCall(c) => {
-                let optional = matches!(&ast[p], GqlPart::OptionalCall(_));
-                let inner = self.gql_body(&c.body)?;
-                let kind = if optional {
-                    crate::bound::JoinKind::Left
-                } else {
-                    crate::bound::JoinKind::Cross
-                };
-                let j = self.join_rels(rel, inner, kind, true, None, span);
-                let n = self.columns(rel).len();
-                let es = self.entries(inner, None, None);
-                let _ = n;
-                self.scope_mut().entries.extend(es);
-                Ok(j)
-            }
-            GqlPart::Nested(body) => {
-                let inner = self.gql_body(body)?;
-                let j = self.join_rels(rel, inner, crate::bound::JoinKind::Cross, true, None, span);
-                let es = self.entries(inner, None, None);
-                self.scope_mut().entries.extend(es);
-                Ok(j)
-            }
-        }
-    }
-
-    /// An `INSERT` label set's names: one name, or `&` between names.
-    fn label_set_names(&self, le: Option<ast::Id<LabelExpr>>) -> Vec<Ident> {
-        match le.map(|l| &self.ast[l]) {
-            Some(LabelExpr::Name(n)) => vec![ident(n)],
-            Some(LabelExpr::And(v)) => v
-                .iter()
-                .flat_map(|l| self.label_set_names(Some(*l)))
-                .collect(),
-            _ => Vec::new(),
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn graph_change(
-        &mut self,
-        rel: RelId,
-        g: &Arc<PropertyGraph>,
-        action: GraphAction,
-        items: Vec<GraphItem>,
-        detach: Option<bool>,
-        exprs: Vec<ExprId>,
+        var: &ast::Ident,
+        edge: bool,
         span: Span,
-    ) -> RelId {
-        self.graph_changes += 1;
-        self.need(
-            crate::bound::ObjectRef::Graph(g.name.to_string()),
-            crate::bound::Action::Update,
-            vec![],
-            span,
-        );
-        self.rel(
-            RelOp::GraphChange {
-                graph: g.clone(),
-                action,
-                items,
-                detach,
-            },
-            vec![rel],
-            exprs,
-            vec![],
-            span,
-        )
-    }
-
-    /// A bound element variable, as an expression.
-    fn element_variable(&mut self, v: &ast::Ident) -> Result<ExprId> {
-        let e = match self.lookup(None, &ident(v), v.span)? {
-            super::expr::Found::Expr(e) => e,
-            super::expr::Found::None => {
-                return Err(self.err(
-                    Code::Name0002,
-                    v.span,
-                    format!("no variable is named {}", ident(v)),
-                ));
-            }
-        };
-        match self.ty(e) {
-            Ty::Known(Type::Node | Type::Edge) => Ok(e),
-            t => Err(self.err(
-                Code::Graph0004,
-                v.span,
-                format!("{} is {}, not a node or an edge", ident(v), t.name()),
-            )),
-        }
-    }
-
-    /// The graph, element tables and kind of element variable `v`.
-    fn element_of(&self, v: &ast::Ident) -> Result<(Arc<PropertyGraph>, Vec<usize>, bool)> {
-        let n = ident(v);
-        for s in self.scopes.iter().rev() {
-            if let Some(e) = s
-                .entries
-                .iter()
-                .find(|e| e.elems.is_some() && e.name.as_ref().is_some_and(|x| x.matches(&n)))
-            {
-                let (g, t) = e.elems.clone().expect("checked");
-                return Ok((g, t, e.col.ty == Type::Edge));
-            }
-        }
-        Err(self.err(Code::Name0002, v.span, format!("no variable is named {n}")))
-    }
-
-    /// `RETURN`: items (with `GROUP BY` over their names, decision on GQL grouping) and `DISTINCT`.
-    fn gql_return(&mut self, rel: RelId, ret: &ast::ReturnItems, span: Span) -> Result<RelId> {
-        let ast::ReturnItems::Items {
-            quantifier,
-            items,
-            group_by,
-        } = ret
-        else {
-            return Ok(self.rel(
-                RelOp::Project { distinct: false },
-                vec![rel],
-                vec![],
+    ) -> Result<RelId> {
+        let (k, g, tables) = self.write_var(rel, var, edge)?;
+        for &i in &tables {
+            let et = if edge { &g.edges[i] } else { &g.vertices[i] };
+            self.need(
+                ObjectRef::Table(et.table.to_string()),
+                Action::Delete,
                 vec![],
                 span,
-            ));
-        };
-        let saved = std::mem::take(&mut self.aggregates);
-        let bound: Vec<(ExprId, Option<Ident>)> = match items {
-            None => {
-                let star = [ast::SelectItem::Star(span)];
-                self.select_items(&star, Cx::projection())?
-            }
-            Some(list) => {
-                let mut out = Vec::new();
-                for (e, a) in list {
-                    let x = self.expr(*e, Cx::projection())?;
-                    if *self.ty(x) == Ty::Unknown {
-                        self.set_type(x, &Type::Text);
-                    }
-                    out.push((x, a.as_ref().map(ident).or_else(|| self.derived_name(*e))));
-                }
-                out
-            }
-        };
-        let aggs = std::mem::replace(&mut self.aggregates, saved);
-        let mut items = bound;
-        let mut rel = rel;
-        if group_by.is_some() || !aggs.is_empty() {
-            let mut keys: Vec<ExprId> = Vec::new();
-            if let Some(g) = group_by {
-                for el in &g.elements {
-                    let ast::GroupingElement::Expr(e) = el else {
-                        return Err(self.err(
-                            Code::Qry0001,
-                            span,
-                            "GQL's GROUP BY takes names and expressions",
-                        ));
-                    };
-                    // A RETURN alias names its item's expression (GQL 14.10).
-                    let x = match &self.ast[*e] {
-                        ast::Expr::Name(n) => match items
-                            .iter()
-                            .find(|(_, a)| a.as_ref().is_some_and(|a| a.matches(&ident(n))))
-                        {
-                            Some((x, _)) => *x,
-                            None => self.expr(*e, Cx::plain())?,
-                        },
-                        _ => self.expr(*e, Cx::plain())?,
-                    };
-                    if !keys.iter().any(|k| self.same(*k, x)) {
-                        keys.push(x);
-                    }
-                }
-            }
-            self.check_grouping(&keys, &aggs)?;
-            self.check_grouping(&keys, &aggs)?;
-            let agg = self.aggregate(rel, &keys, &aggs, vec![(0..keys.len()).collect()], span);
-            for it in &mut items {
-                it.0 = self.regroup(it.0, &keys, &aggs, agg, Code::Qry0001)?;
-            }
-            rel = agg;
+            );
         }
-        let cols = self.item_columns(&items);
-        let distinct = matches!(quantifier, Some(ast::SetQuantifier::Distinct));
+        let write = if edge {
+            GraphWrite::Disconnect { var: k, tables }
+        } else {
+            GraphWrite::RemoveNode { var: k, tables }
+        };
+        let cols = self.columns(rel).to_vec();
         Ok(self.rel(
-            RelOp::Project { distinct },
+            RelOp::GraphWrite { graph: g, write },
             vec![rel],
-            items.into_iter().map(|i| i.0).collect(),
+            vec![],
             cols,
             span,
         ))

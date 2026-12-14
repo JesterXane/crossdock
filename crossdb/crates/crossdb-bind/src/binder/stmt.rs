@@ -99,7 +99,7 @@ impl Binder<'_> {
     // Data change
 
     /// Converts a value for storing in a column of type `to` (`DEFAULT` takes the column's type).
-    fn assign(&mut self, x: ExprId, to: &Type) -> Result<ExprId> {
+    pub fn assign(&mut self, x: ExprId, to: &Type) -> Result<ExprId> {
         match self.ty(x).clone() {
             Ty::Unknown => {
                 self.set_type(x, to);
