@@ -1108,6 +1108,28 @@ fn check_page_doc(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     Ok(examples.len())
 }
 
+/// Every `page-csr/1` example decodes to its summary (wiki: CrossDB-Storage-Format, "CSR pages").
+fn check_page_csr(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    use crossdb_page::golden::{csr_examples, summarize_csr};
+    let examples = csr_examples();
+    for (name, expected) in &examples {
+        let bytes = read(dir, name)?;
+        let page = crossdb_page::CsrPage::open(&bytes[..], expected.id, 0)
+            .map_err(|e| page_fail(dir, name, e))?;
+        let found = summarize_csr(&page);
+        if &found != expected {
+            return Err(fail(
+                dir,
+                name,
+                0,
+                "page",
+                format!("decodes to {found:?}, expected {expected:?}"),
+            ));
+        }
+    }
+    Ok(examples.len())
+}
+
 /// doc-binary/1 (DB 18): every image in `docs.txt` decodes to its document and encodes back to its bytes.
 fn check_doc_binary(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     let text = String::from_utf8(read(dir, "docs.txt")?)
@@ -1691,6 +1713,11 @@ pub const GOLDEN: &[Golden] = &[
         id: "page-doc",
         version: 1,
         check: check_page_doc,
+    },
+    Golden {
+        id: "page-csr",
+        version: 1,
+        check: check_page_csr,
     },
     Golden {
         id: "doc-binary",

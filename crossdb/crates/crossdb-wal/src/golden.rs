@@ -20,9 +20,9 @@ use crossdb_page::{BtreePage, LeafKind, NodeSpec, PageId};
 use crossdb_prims::format::{FormatError, Problem};
 
 use crate::format::{
-    AllocOp, AnchorOp, BATCH_HEADER_LEN, BtreeOp, Checkpoint, CheckpointTxn, Control, DirtyPage,
-    DocOp, Hold, LocatorOp, MIN_SEGMENT_SIZE, PageChange, PageOp, Record, RecordBody, RowOp,
-    SEGMENT_DATA_AT, SegmentHeader, check_batch, decode_control, decode_segment_header,
+    AllocOp, AnchorOp, BATCH_HEADER_LEN, BtreeOp, Checkpoint, CheckpointTxn, Control, CsrOp,
+    DirtyPage, DocOp, Hold, LocatorOp, MIN_SEGMENT_SIZE, PageChange, PageOp, Record, RecordBody,
+    RowOp, SEGMENT_DATA_AT, SegmentHeader, check_batch, decode_control, decode_segment_header,
     encode_control_version, encode_record, encode_segment_header, padded, record_len, seal_batch,
     segment_name,
 };
@@ -584,6 +584,37 @@ fn btree_batch(l: &mut Layout) {
             6,
             RecordBody::Change(PageChange {
                 page: doc,
+                slot: 0,
+                op: op.into(),
+            }),
+        );
+    }
+    // A CSR page of out-edges, formatted and then given one more neighbour.
+    let csr_page = PageId::new(12, 21).expect("a valid example ID");
+    let head = crossdb_page::csr::CsrHead {
+        first_source: 40,
+        first_index: 0,
+        edge_table: 12,
+        direction: crossdb_page::csr::Direction::Out,
+        continues: false,
+    };
+    let nb = |target, edge| crossdb_page::csr::Neighbour { target, edge };
+    let before = crossdb_page::csr::encode_body(&head, &[vec![nb(41, 900)], vec![]]);
+    let after =
+        crossdb_page::csr::encode_body(&head, &[vec![nb(41, 900), nb(41, 901)], vec![nb(40, 902)]]);
+    for op in [
+        CsrOp::Format {
+            body: before.clone(),
+        },
+        CsrOp::ReplaceBody {
+            old: before,
+            new: after,
+        },
+    ] {
+        l.add(
+            6,
+            RecordBody::Change(PageChange {
+                page: csr_page,
                 slot: 0,
                 op: op.into(),
             }),

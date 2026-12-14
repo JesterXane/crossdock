@@ -8,6 +8,7 @@
 //! - [`locator`]: the UID-to-coordinate map's pages (`page-locator/1`, DB 18).
 //! - [`anchor`]: the database's fixed starting page (`page-anchor/1`, DB 18).
 //! - [`doc`]: the overflow pages of large documents (`page-doc/1`, DB 18).
+//! - [`csr`]: a property graph's adjacency index (`page-csr/1`, DB 18).
 //! - [`data_file`]: `crossdb.data.<n>`, the pages of one size class (`data-file/1`).
 //! - [`doublewrite`]: `crossdb.dwb`, the ring of page images that repairs a torn page (`doublewrite/1`).
 //! - [`store`]: [`PageStore`], which writes pages through the doublewrite file and repairs torn pages on open.
@@ -20,6 +21,7 @@ pub mod alloc;
 pub mod anchor;
 pub mod btree;
 pub mod checkpoint;
+pub mod csr;
 pub mod data_file;
 pub mod doc;
 pub mod doublewrite;
@@ -42,6 +44,7 @@ pub fn check_page(bytes: &[u8], expected: PageId, base: u64) -> Result<PageHeade
         PageType::Locator => LocatorPage::open(bytes, expected, base).map(|_| header),
         PageType::Anchor => AnchorPage::open(bytes, expected, base).map(|_| header),
         PageType::Doc => DocPage::open(bytes, expected, base).map(|_| header),
+        PageType::Csr => CsrPage::open(bytes, expected, base).map(|_| header),
         // `read_header` refuses every type this binary cannot read.
         other => unreachable!("an unreadable page type {other:?}"),
     }
@@ -51,6 +54,7 @@ pub use alloc::{AllocError, AllocPage};
 pub use anchor::{AnchorError, AnchorField, AnchorPage};
 pub use btree::{BtreePage, LeafKind, NodeError, NodeKind, NodeSpec};
 pub use checkpoint::{ActiveTxn, Capture, CheckpointSource};
+pub use csr::{CsrHead, CsrPage, Direction, Neighbour};
 pub use doc::{DocFields, DocPage};
 pub use error::PageError;
 pub use header::{PageHeader, PageId, PageType};

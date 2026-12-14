@@ -7,6 +7,7 @@
 use crossdb_page::alloc;
 use crossdb_page::anchor::{AnchorField, anchor_id};
 use crossdb_page::btree::{Delta, HIGH_INFINITE, LOW_INFINITE, NO_PAGE};
+use crossdb_page::csr;
 use crossdb_page::doc;
 use crossdb_page::header::HEADER_LEN;
 use crossdb_page::locator::{self, LOCATOR_CLASS};
@@ -75,6 +76,8 @@ pub const LOCATOR_PAGE_TYPE: u16 = 8;
 pub const ANCHOR_PAGE_TYPE: u16 = 11;
 /// The page type ID of `DOC` pages, logged from `wal-segment/3` (DB 18).
 pub const DOC_PAGE_TYPE: u16 = 5;
+/// The page type ID of `CSR` pages, logged from `wal-segment/3` (DB 18).
+pub const CSR_PAGE_TYPE: u16 = 9;
 /// A logged node header's fixed part (wiki: "BTREE operations").
 pub const NODE_HEADER_FIXED_LEN: usize = 40;
 /// The record version this binary writes and reads.
@@ -488,6 +491,32 @@ impl DocOp {
     }
 }
 
+/// A `CSR` page operation (wiki: "CSR operations (DB 18)"). The change's slot is 0. A body is bytes
+/// `72..72 + body_len(n, m)` of the page ([`crossdb_page::csr::encode_body`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CsrOp {
+    /// Make the page a `CSR` page with this body.
+    Format { body: Vec<u8> },
+    /// Replace the page's body, which is `old`, with `new`.
+    ReplaceBody { old: Vec<u8>, new: Vec<u8> },
+}
+
+impl CsrOp {
+    pub fn code(&self) -> u8 {
+        match self {
+            CsrOp::Format { .. } => 1,
+            CsrOp::ReplaceBody { .. } => 2,
+        }
+    }
+
+    pub fn name(&self) -> &'static str {
+        match self {
+            CsrOp::Format { .. } => "format",
+            CsrOp::ReplaceBody { .. } => "replace body",
+        }
+    }
+}
+
 /// An operation on a page of one type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PageOp {
@@ -497,6 +526,13 @@ pub enum PageOp {
     Locator(LocatorOp),
     Anchor(AnchorOp),
     Doc(DocOp),
+    Csr(CsrOp),
+}
+
+impl From<CsrOp> for PageOp {
+    fn from(op: CsrOp) -> PageOp {
+        PageOp::Csr(op)
+    }
 }
 
 impl From<DocOp> for PageOp {
@@ -545,6 +581,7 @@ impl PageOp {
             PageOp::Locator(_) => LOCATOR_PAGE_TYPE,
             PageOp::Anchor(_) => ANCHOR_PAGE_TYPE,
             PageOp::Doc(_) => DOC_PAGE_TYPE,
+            PageOp::Csr(_) => CSR_PAGE_TYPE,
         }
     }
 
@@ -556,6 +593,7 @@ impl PageOp {
             PageOp::Locator(o) => o.code(),
             PageOp::Anchor(o) => o.code(),
             PageOp::Doc(o) => o.code(),
+            PageOp::Csr(o) => o.code(),
         }
     }
 
@@ -567,6 +605,7 @@ impl PageOp {
             PageOp::Locator(o) => o.name(),
             PageOp::Anchor(o) => o.name(),
             PageOp::Doc(o) => o.name(),
+            PageOp::Csr(o) => o.name(),
         }
     }
 
@@ -578,7 +617,8 @@ impl PageOp {
             | PageOp::Alloc(_)
             | PageOp::Locator(_)
             | PageOp::Anchor(_)
-            | PageOp::Doc(_) => BTREE_SEGMENT_VERSION,
+            | PageOp::Doc(_)
+            | PageOp::Csr(_) => BTREE_SEGMENT_VERSION,
         }
     }
 
@@ -603,6 +643,8 @@ impl PageOp {
             }
             PageOp::Doc(DocOp::Format { .. }) => Vec::new(),
             PageOp::Doc(DocOp::Rewrite { old, .. }) => old.clone(),
+            PageOp::Csr(CsrOp::Format { .. }) => Vec::new(),
+            PageOp::Csr(CsrOp::ReplaceBody { old, .. }) => old.clone(),
         }
     }
 
@@ -626,6 +668,9 @@ impl PageOp {
                 Vec::new()
             }
             PageOp::Doc(DocOp::Format { body } | DocOp::Rewrite { new: body, .. }) => body.clone(),
+            PageOp::Csr(CsrOp::Format { body } | CsrOp::ReplaceBody { new: body, .. }) => {
+                body.clone()
+            }
         }
     }
 
@@ -645,6 +690,8 @@ impl PageOp {
             PageOp::Locator(LocatorOp::Format { .. }) | PageOp::Anchor(AnchorOp::Format) => 0,
             PageOp::Doc(DocOp::Format { .. }) => 0,
             PageOp::Doc(DocOp::Rewrite { old, .. }) => old.len(),
+            PageOp::Csr(CsrOp::Format { .. }) => 0,
+            PageOp::Csr(CsrOp::ReplaceBody { old, .. }) => old.len(),
         }
     }
 
@@ -662,6 +709,9 @@ impl PageOp {
             PageOp::Locator(LocatorOp::Set { .. }) | PageOp::Anchor(AnchorOp::Set { .. }) => 8,
             PageOp::Locator(LocatorOp::Clear { .. }) | PageOp::Anchor(AnchorOp::Format) => 0,
             PageOp::Doc(DocOp::Format { body } | DocOp::Rewrite { new: body, .. }) => body.len(),
+            PageOp::Csr(CsrOp::Format { body } | CsrOp::ReplaceBody { new: body, .. }) => {
+                body.len()
+            }
         }
     }
 }
@@ -1042,6 +1092,9 @@ fn decode_change(b: &[u8], base: u64, segment_version: u16) -> Result<PageChange
         }
         DOC_PAGE_TYPE if segment_version >= BTREE_SEGMENT_VERSION => {
             decode_doc_change(b, base, page)
+        }
+        CSR_PAGE_TYPE if segment_version >= BTREE_SEGMENT_VERSION => {
+            decode_csr_change(b, base, page)
         }
         _ => Err(fail(
             base,
@@ -1424,6 +1477,46 @@ fn decode_anchor_change(b: &[u8], base: u64, page: PageId) -> Result<PageChange,
 
 /// Decodes a `DOC` change body (wiki: "DOC operations (DB 18)").
 fn decode_doc_change(b: &[u8], base: u64, page: PageId) -> Result<PageChange, FormatError> {
+    let (code, old, new) =
+        decode_body_change(b, base, page, doc::class_allowed, doc::check_record_body)?;
+    let op = match (code, old) {
+        (1, _) => DocOp::Format { body: new },
+        (_, old) => DocOp::Rewrite { old, new },
+    };
+    Ok(PageChange {
+        page,
+        slot: 0,
+        op: PageOp::Doc(op),
+    })
+}
+
+/// Decodes a `CSR` change body (wiki: "CSR operations (DB 18)").
+fn decode_csr_change(b: &[u8], base: u64, page: PageId) -> Result<PageChange, FormatError> {
+    let (code, old, new) =
+        decode_body_change(b, base, page, csr::class_allowed, csr::check_record_body)?;
+    let op = match (code, old) {
+        (1, _) => CsrOp::Format { body: new },
+        (_, old) => CsrOp::ReplaceBody { old, new },
+    };
+    Ok(PageChange {
+        page,
+        slot: 0,
+        op: PageOp::Csr(op),
+    })
+}
+
+/// A page format's record-body check: the problem's offset within the body and its field.
+type BodyCheck = fn(&[u8], PageId) -> Result<(), (usize, &'static str)>;
+
+/// Decodes a change body of a page type whose operations are 1 format (a whole body) and 2 replace (old and new
+/// bodies), at slot 0: `DOC` and `CSR`. Returns the operation code and the checked old and new bodies.
+fn decode_body_change(
+    b: &[u8],
+    base: u64,
+    page: PageId,
+    class_allowed: fn(u8) -> bool,
+    check: BodyCheck,
+) -> Result<(u8, Vec<u8>, Vec<u8>), FormatError> {
     let code = b[10];
     if !(1..=2).contains(&code) {
         return Err(fail(
@@ -1434,7 +1527,7 @@ fn decode_doc_change(b: &[u8], base: u64, page: PageId) -> Result<PageChange, Fo
         ));
     }
     let (slot, old, new) = change_parts(b, base)?;
-    if !doc::class_allowed(page.class()) {
+    if !class_allowed(page.class()) {
         return Err(fail(
             base,
             0,
@@ -1453,7 +1546,7 @@ fn decode_doc_change(b: &[u8], base: u64, page: PageId) -> Result<PageChange, Fo
     let old_at = base + CHANGE_FIXED_LEN as u64;
     let new_at = old_at + round8(old.len()) as u64;
     let body = |bytes: &[u8], at: u64| {
-        doc::check_record_body(bytes, page)
+        check(bytes, page)
             .map(|()| bytes.to_vec())
             .map_err(|(o, field)| {
                 fail(
@@ -1466,7 +1559,7 @@ fn decode_doc_change(b: &[u8], base: u64, page: PageId) -> Result<PageChange, Fo
                 )
             })
     };
-    let op = if code == 1 {
+    if code == 1 {
         if !old.is_empty() {
             return Err(fail(
                 base,
@@ -1477,20 +1570,10 @@ fn decode_doc_change(b: &[u8], base: u64, page: PageId) -> Result<PageChange, Fo
                 },
             ));
         }
-        DocOp::Format {
-            body: body(new, new_at)?,
-        }
+        Ok((1, Vec::new(), body(new, new_at)?))
     } else {
-        DocOp::Rewrite {
-            old: body(old, old_at)?,
-            new: body(new, new_at)?,
-        }
-    };
-    Ok(PageChange {
-        page,
-        slot,
-        op: PageOp::Doc(op),
-    })
+        Ok((2, body(old, old_at)?, body(new, new_at)?))
+    }
 }
 
 /// Decodes a `ROW` change body (wiki: "ROW operations").
@@ -3002,5 +3085,69 @@ mod tests {
         );
         b3[10] = 1;
         assert_eq!(err(&b3), (16, "old length"));
+    }
+
+    #[test]
+    fn csr_changes_round_trip_only_from_segment_version_3_and_check_their_bodies() {
+        use crossdb_page::csr::{CsrHead, Direction, Neighbour, encode_body};
+        let page = PageId::new(12, 9).unwrap();
+        let head = CsrHead {
+            first_source: 1,
+            first_index: 0,
+            edge_table: 4,
+            direction: Direction::Out,
+            continues: false,
+        };
+        let nb = |target, edge| Neighbour { target, edge };
+        let a = encode_body(&head, &[vec![nb(2, 20)]]);
+        let b = encode_body(&head, &[vec![nb(2, 20), nb(3, 21)]]);
+        for op in [
+            CsrOp::Format { body: a.clone() },
+            CsrOp::ReplaceBody {
+                old: a.clone(),
+                new: b.clone(),
+            },
+        ] {
+            let c = PageChange {
+                page,
+                slot: 0,
+                op: op.into(),
+            };
+            check_change(&c).unwrap();
+            let mut bytes = Vec::new();
+            encode_change(&mut bytes, &c);
+            assert_eq!(decode_change(&bytes, 0, 3).unwrap(), c, "{}", c.op.name());
+            assert_eq!(decode_change(&bytes, 0, 2).unwrap_err().field, "page type");
+        }
+        let enc = |page: PageId, slot: u32, op: CsrOp| {
+            let mut b = Vec::new();
+            encode_change(
+                &mut b,
+                &PageChange {
+                    page,
+                    slot,
+                    op: op.into(),
+                },
+            );
+            b
+        };
+        let err = |b: &[u8]| {
+            let e = decode_change(b, 0, 3).unwrap_err();
+            (e.offset, e.field)
+        };
+        let format = CsrOp::Format { body: a.clone() };
+        assert_eq!(err(&enc(page, 1, format.clone())), (12, "slot"));
+        let big = PageId::new(17, 1).unwrap();
+        assert_eq!(err(&enc(big, 0, format.clone())), (0, "page ID"));
+        // A direction of 3 in the new body.
+        let mut bad = a.clone();
+        bad[28] = 3;
+        assert_eq!(
+            err(&enc(page, 0, CsrOp::Format { body: bad })),
+            (CHANGE_FIXED_LEN as u64 + 28, "direction")
+        );
+        let mut b2 = enc(page, 0, format);
+        b2[10] = 3;
+        assert_eq!(err(&b2), (10, "operation"));
     }
 }

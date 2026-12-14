@@ -1,4 +1,4 @@
-//! Golden files of `page-row/1`, `page-btree/1`, `page-alloc/1`, `page-locator/1`, `page-anchor/1`, `page-doc/1`, `data-file/1` and `doublewrite/1` (rule 14): every later reader must decode them
+//! Golden files of `page-row/1`, `page-btree/1`, `page-alloc/1`, `page-locator/1`, `page-anchor/1`, `page-doc/1`, `page-csr/1`, `data-file/1` and `doublewrite/1` (rule 14): every later reader must decode them
 //! to the summaries in [`crossdb_page::golden`], and the writer must still write them byte for byte. To regenerate
 //! after an intentional change of the *writer* (never of v1's bytes), run
 //! `cargo test -p crossdb-page --test golden -- --ignored write_golden_files` and review the diff.
@@ -12,13 +12,13 @@ use crossdb_prims::xxhash::xxh64;
 use crossdb_page::anchor::anchor_id;
 use crossdb_page::golden::{
     alloc_examples, anchor_examples, btree_compressed_examples, btree_examples, build_alloc,
-    build_anchor, build_btree, build_compressed_btree, build_data_file, build_doc,
-    build_doublewrite, build_locator, build_row, data_file_example, doc_examples,
+    build_anchor, build_btree, build_compressed_btree, build_csr, build_data_file, build_doc,
+    build_doublewrite, build_locator, build_row, csr_examples, data_file_example, doc_examples,
     doublewrite_example, locator_examples, row_examples, summarize_alloc, summarize_anchor,
-    summarize_btree, summarize_compressed_btree, summarize_data_file, summarize_doc,
+    summarize_btree, summarize_compressed_btree, summarize_csr, summarize_data_file, summarize_doc,
     summarize_doublewrite, summarize_locator, summarize_row,
 };
-use crossdb_page::{AllocPage, AnchorPage, BtreePage, DocPage, LocatorPage, RowPage};
+use crossdb_page::{AllocPage, AnchorPage, BtreePage, CsrPage, DocPage, LocatorPage, RowPage};
 
 fn dir(format: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -71,6 +71,12 @@ fn version_1_golden_files_decode_exactly_and_the_writer_still_writes_them() {
         assert_eq!(summarize_doc(&p), s, "{name}");
         assert_eq!(build_doc(&s), bytes, "{name}");
     }
+    for (name, s) in csr_examples() {
+        let bytes = std::fs::read(dir("page-csr").join(name)).unwrap();
+        let p = CsrPage::open(&bytes[..], s.id, 0).unwrap();
+        assert_eq!(summarize_csr(&p), s, "{name}");
+        assert_eq!(build_csr(&s), bytes, "{name}");
+    }
     let (name, d) = data_file_example();
     let bytes = std::fs::read(dir("data-file").join(name)).unwrap();
     assert_eq!(summarize_data_file(&bytes, d.class).unwrap(), d);
@@ -81,7 +87,7 @@ fn version_1_golden_files_decode_exactly_and_the_writer_still_writes_them() {
     assert_eq!(build_doublewrite(&w), bytes);
 }
 
-/// Writes the `page-btree/1`, `page-alloc/1`, `page-locator/1`, `page-anchor/1` and `page-doc/1` files that are missing, never overwriting one (wiki: "Golden files"). Run with
+/// Writes the `page-btree/1`, `page-alloc/1`, `page-locator/1`, `page-anchor/1`, `page-doc/1` and `page-csr/1` files that are missing, never overwriting one (wiki: "Golden files"). Run with
 /// `CROSSDB_WRITE_GOLDEN=1`.
 #[test]
 fn write_missing_new_golden_files() {
@@ -119,6 +125,13 @@ fn write_missing_new_golden_files() {
         ("page-locator", locator),
         ("page-anchor", anchor),
         ("page-doc", doc),
+        (
+            "page-csr",
+            csr_examples()
+                .into_iter()
+                .map(|(n, s)| (n, build_csr(&s)))
+                .collect(),
+        ),
     ] {
         let d = dir(format);
         std::fs::create_dir_all(&d).unwrap();

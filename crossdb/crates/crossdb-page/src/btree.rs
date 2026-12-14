@@ -66,6 +66,14 @@ pub const DIRECTORY_KEY_LEN: usize = 8;
 pub const DIRECTORY_VALUE_LEN: usize = 16;
 /// Where the object kind is in an object directory value.
 pub const DIRECTORY_KIND_AT: usize = 8;
+/// The highest object kind an object directory value may name (1 to 6; decision 232 adds 5 and 6).
+pub const MAX_OBJECT_KIND: u8 = 6;
+/// An adjacency delta key's length: source, target and edge UIDs.
+pub const ADJACENCY_DELTA_KEY_LEN: usize = 24;
+/// An adjacency directory key's length: source UID and first neighbour index.
+pub const ADJACENCY_DIRECTORY_KEY_LEN: usize = 16;
+/// The value length of both adjacency leaf kinds.
+pub const ADJACENCY_VALUE_LEN: usize = 8;
 
 const LEVEL_AT: usize = 72;
 const KIND_AT: usize = 73;
@@ -99,6 +107,12 @@ pub enum LeafKind {
     /// The object directory: 8-byte object ID, big-endian → root page ID, object kind, 7 reserved bytes (decisions 77,
     /// 79 and 80).
     Directory = 4,
+    /// An adjacency delta: source, target and edge UIDs, each 8 bytes big-endian → the change (1 inserted, 2
+    /// deleted), then 7 reserved bytes (decisions 49 and 233).
+    AdjacencyDelta = 5,
+    /// An adjacency directory: source UID and first neighbour index, each 8 bytes big-endian → the `CSR` page's ID
+    /// (decisions 57 and 232).
+    AdjacencyDirectory = 6,
 }
 
 impl LeafKind {
@@ -108,6 +122,8 @@ impl LeafKind {
             2 => Some(LeafKind::Primary),
             3 => Some(LeafKind::CoAccess),
             4 => Some(LeafKind::Directory),
+            5 => Some(LeafKind::AdjacencyDelta),
+            6 => Some(LeafKind::AdjacencyDirectory),
             _ => None,
         }
     }
@@ -118,6 +134,7 @@ impl LeafKind {
             LeafKind::Secondary | LeafKind::Primary => UID_LEN,
             LeafKind::CoAccess => 16,
             LeafKind::Directory => DIRECTORY_VALUE_LEN,
+            LeafKind::AdjacencyDelta | LeafKind::AdjacencyDirectory => ADJACENCY_VALUE_LEN,
         }
     }
 
@@ -126,17 +143,31 @@ impl LeafKind {
         match self {
             LeafKind::CoAccess => Some(COORDINATE_LEN),
             LeafKind::Directory => Some(DIRECTORY_KEY_LEN),
+            LeafKind::AdjacencyDelta => Some(ADJACENCY_DELTA_KEY_LEN),
+            LeafKind::AdjacencyDirectory => Some(ADJACENCY_DIRECTORY_KEY_LEN),
             LeafKind::Secondary | LeafKind::Primary => None,
         }
     }
 }
 
-/// Whether `value` is a valid object directory value: exactly 16 bytes, an object kind from 1 to 4 at byte 8 and zero
+/// Whether `value` is a valid object directory value: exactly 16 bytes, an object kind from 1 to 6 at byte 8 and zero
 /// bytes after it.
 pub fn directory_value_ok(value: &[u8]) -> bool {
     value.len() == DIRECTORY_VALUE_LEN
-        && (1..=4).contains(&value[DIRECTORY_KIND_AT])
+        && (1..=MAX_OBJECT_KIND).contains(&value[DIRECTORY_KIND_AT])
         && value[DIRECTORY_KIND_AT + 1..] == [0; 7]
+}
+
+/// Whether `value` is a valid adjacency delta value: exactly 8 bytes, a change of 1 or 2, then zeros.
+pub fn adjacency_delta_value_ok(value: &[u8]) -> bool {
+    value.len() == ADJACENCY_VALUE_LEN && (1..=2).contains(&value[0]) && value[1..] == [0; 7]
+}
+
+/// Whether `value` is a valid adjacency directory value: exactly 8 bytes, the ID of a page of a `CSR` page's size
+/// class (12 to 16).
+pub fn adjacency_directory_value_ok(value: &[u8]) -> bool {
+    value.len() == ADJACENCY_VALUE_LEN
+        && PageId::from_raw(u64_at(value, 0)).is_some_and(|p| crate::csr::class_allowed(p.class()))
 }
 
 /// A node's kind: an inner node routes to children; a leaf holds entries of its [`LeafKind`].
@@ -651,6 +682,9 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> BtreePage<B> {
                 if value.len() < kind.value_fixed()
                     || (kind == LeafKind::CoAccess && value[4..8] != [0; 4])
                     || (kind == LeafKind::Directory && !directory_value_ok(value))
+                    || (kind == LeafKind::AdjacencyDelta && !adjacency_delta_value_ok(value))
+                    || (kind == LeafKind::AdjacencyDirectory
+                        && !adjacency_directory_value_ok(value))
                 {
                     return Err(NodeError::Value { len: value.len() });
                 }
@@ -888,7 +922,7 @@ pub fn check_value(
                     ));
                 }
                 let kind = value[DIRECTORY_KIND_AT];
-                if !(1..=4).contains(&kind) {
+                if !(1..=MAX_OBJECT_KIND).contains(&kind) {
                     return Err(fail(
                         base,
                         DIRECTORY_KIND_AT,
@@ -903,6 +937,53 @@ pub fn check_value(
                     base,
                     "value reserved",
                 )?;
+            }
+            if matches!(k, LeafKind::AdjacencyDelta | LeafKind::AdjacencyDirectory) {
+                let want = k.key_len().expect("a fixed key length");
+                if key_len != want {
+                    return Err(fail(
+                        base,
+                        0,
+                        "adjacency key",
+                        Problem::LengthMismatch {
+                            stored: key_len as u64,
+                            computed: want as u64,
+                        },
+                    ));
+                }
+                if value.len() != ADJACENCY_VALUE_LEN {
+                    return Err(fail(
+                        base,
+                        0,
+                        "value length",
+                        Problem::LengthMismatch {
+                            stored: value.len() as u64,
+                            computed: ADJACENCY_VALUE_LEN as u64,
+                        },
+                    ));
+                }
+                if k == LeafKind::AdjacencyDelta {
+                    if !(1..=2).contains(&value[0]) {
+                        return Err(fail(
+                            base,
+                            0,
+                            "change",
+                            Problem::NotAllowed {
+                                value: value[0].into(),
+                            },
+                        ));
+                    }
+                    zero(value, 1, ADJACENCY_VALUE_LEN, base, "value reserved")?;
+                } else if !adjacency_directory_value_ok(value) {
+                    return Err(fail(
+                        base,
+                        0,
+                        "CSR page",
+                        Problem::NotAllowed {
+                            value: u64_at(value, 0),
+                        },
+                    ));
+                }
             }
         }
     }
@@ -1449,7 +1530,7 @@ mod tests {
         value[8] = 2;
         p.insert(&5u64.to_be_bytes(), &value).unwrap();
         assert_eq!(p.insert(b"short", &value), Err(NodeError::Key { len: 5 }));
-        for (at, v) in [(8, 0u8), (8, 5), (9, 1), (15, 1)] {
+        for (at, v) in [(8, 0u8), (8, 7), (9, 1), (15, 1)] {
             let mut bad = value.clone();
             bad[at] = v;
             assert_eq!(
@@ -1514,11 +1595,89 @@ mod tests {
     }
 
     #[test]
+    fn adjacency_leaves_check_their_keys_and_values() {
+        let mut p = BtreePage::init(
+            vec![0u8; 4096],
+            id(),
+            0,
+            &NodeSpec::root_leaf(LeafKind::AdjacencyDelta),
+        );
+        let key = [0u8; 24];
+        p.insert(&key, &[1, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+        assert_eq!(
+            p.insert(&[1u8; 16], &[1, 0, 0, 0, 0, 0, 0, 0]),
+            Err(NodeError::Key { len: 16 })
+        );
+        for bad in [
+            [0u8, 0, 0, 0, 0, 0, 0, 0],
+            [3, 0, 0, 0, 0, 0, 0, 0],
+            [2, 1, 0, 0, 0, 0, 0, 0],
+        ] {
+            assert_eq!(p.insert(&[2u8; 24], &bad), Err(NodeError::Value { len: 8 }));
+        }
+        assert!(
+            check_value(
+                NodeKind::Leaf(LeafKind::AdjacencyDelta),
+                12,
+                24,
+                &[2, 0, 0, 0, 0, 0, 0, 0],
+                0
+            )
+            .is_ok()
+        );
+        assert!(
+            check_value(
+                NodeKind::Leaf(LeafKind::AdjacencyDelta),
+                12,
+                24,
+                &[9, 0, 0, 0, 0, 0, 0, 0],
+                0
+            )
+            .is_err()
+        );
+        assert!(
+            check_value(
+                NodeKind::Leaf(LeafKind::AdjacencyDelta),
+                12,
+                23,
+                &[1, 0, 0, 0, 0, 0, 0, 0],
+                0
+            )
+            .is_err()
+        );
+        let mut d = BtreePage::init(
+            vec![0u8; 4096],
+            id(),
+            0,
+            &NodeSpec::root_leaf(LeafKind::AdjacencyDirectory),
+        );
+        d.insert(&[0u8; 16], &pid(3).raw().to_le_bytes()).unwrap();
+        assert_eq!(
+            d.insert(&[1u8; 16], &PageId::new(17, 1).unwrap().raw().to_le_bytes()),
+            Err(NodeError::Value { len: 8 })
+        );
+        assert_eq!(
+            d.insert(&[1u8; 16], &[0u8; 9]),
+            Err(NodeError::Value { len: 9 })
+        );
+        assert!(
+            check_value(
+                NodeKind::Leaf(LeafKind::AdjacencyDirectory),
+                12,
+                16,
+                &PageId::new(20, 1).unwrap().raw().to_le_bytes(),
+                0
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn every_btree_rule_is_checked_with_its_offset_and_field() {
         // Fences: high "key:z" at 4088, low "key:a" at 4080. Entries: "b" at 4056, "c" at 4032 (24 bytes each:
         // header 8, suffix "b" padded to 8, UID 8).
         assert!(BtreePage::open(sealed(|_| {}), id(), 0).is_ok());
-        assert_eq!(field(sealed(|b| b[73] = 5)), (73, "leaf kind"));
+        assert_eq!(field(sealed(|b| b[73] = 7)), (73, "leaf kind"));
         assert_eq!(field(sealed(|b| b[72] = 1)), (73, "leaf kind"));
         assert_eq!(field(sealed(|b| b[74] = 2)), (74, "codec"));
         assert_eq!(field(sealed(|b| b[75] = 4)), (75, "node flags"));

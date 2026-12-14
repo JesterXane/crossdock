@@ -5,6 +5,7 @@
 use crate::alloc::{AllocPage, bits_per_page};
 use crate::anchor::{AnchorField, AnchorPage};
 use crate::btree::{BtreePage, Delta, LeafKind, NodeKind, NodeSpec, build_compressed};
+use crate::csr::{CsrHead, CsrPage, Direction, Neighbour};
 use crate::data_file;
 use crate::doc::{DocFields, DocPage, encode_body};
 use crate::doublewrite::{self, RING_AT};
@@ -265,6 +266,51 @@ pub fn btree_examples() -> Vec<(&'static str, BtreeSummary)> {
                     let mut v = root.raw().to_le_bytes().to_vec();
                     v.extend_from_slice(&[kind, 0, 0, 0, 0, 0, 0, 0]);
                     (object.to_be_bytes().to_vec(), v)
+                })
+                .collect(),
+            },
+        ),
+        (
+            // An adjacency delta (decisions 49 and 233): two parallel edges inserted between the same nodes, and one
+            // deletion.
+            "adjacency-delta-leaf-16k.page",
+            BtreeSummary {
+                id: id(class, 20),
+                lsn: 0x0001_0000_0000_4000,
+                spec: NodeSpec::root_leaf(LeafKind::AdjacencyDelta),
+                entries: [
+                    (10u64, 20u64, 100u64, 1u8),
+                    (10, 20, 101, 1),
+                    (11, 5, 90, 2),
+                ]
+                .into_iter()
+                .map(|(source, target, edge, change)| {
+                    let mut k = source.to_be_bytes().to_vec();
+                    k.extend_from_slice(&target.to_be_bytes());
+                    k.extend_from_slice(&edge.to_be_bytes());
+                    (k, vec![change, 0, 0, 0, 0, 0, 0, 0])
+                })
+                .collect(),
+            },
+        ),
+        (
+            // An adjacency directory (decisions 57 and 232): a page from source 1, a page from source 300, and the
+            // page that continues source 300's list from its neighbour 249.
+            "adjacency-directory-leaf-16k.page",
+            BtreeSummary {
+                id: id(class, 21),
+                lsn: 0x0001_0000_0000_4000,
+                spec: NodeSpec::root_leaf(LeafKind::AdjacencyDirectory),
+                entries: [
+                    (1u64, 0u64, id(12, 50)),
+                    (300, 0, id(12, 51)),
+                    (300, 249, id(12, 52)),
+                ]
+                .into_iter()
+                .map(|(source, index, page)| {
+                    let mut k = source.to_be_bytes().to_vec();
+                    k.extend_from_slice(&index.to_be_bytes());
+                    (k, page.raw().to_le_bytes().to_vec())
                 })
                 .collect(),
             },
@@ -619,6 +665,91 @@ pub fn doc_examples() -> Vec<(&'static str, DocSummary)> {
     ]
 }
 
+/// A `CSR` page: its ID, LSN, fixed fields and each source's list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CsrSummary {
+    pub id: PageId,
+    pub lsn: u64,
+    pub head: CsrHead,
+    pub lists: Vec<Vec<Neighbour>>,
+}
+
+/// Builds the `CSR` page a summary describes.
+pub fn build_csr(s: &CsrSummary) -> Vec<u8> {
+    let body = crate::csr::encode_body(&s.head, &s.lists);
+    let mut p = CsrPage::init(vec![0u8; s.id.size()], s.id, s.lsn, &body);
+    p.seal();
+    p.into_inner()
+}
+
+/// The summary of a checked `CSR` page.
+pub fn summarize_csr<B: AsRef<[u8]>>(p: &CsrPage<B>) -> CsrSummary {
+    CsrSummary {
+        id: p.id(),
+        lsn: p.header().lsn,
+        head: p.head(),
+        lists: p.lists(),
+    }
+}
+
+/// The `page-csr/1` examples, by file name: a run of out-edges with an empty source and parallel edges, a full page
+/// whose source continues, the page that continues it, and an in-direction page in a 16 KiB class.
+pub fn csr_examples() -> Vec<(&'static str, CsrSummary)> {
+    let nb = |target: u64, edge: u64| Neighbour { target, edge };
+    let head = |first_source, first_index, direction, continues| CsrHead {
+        first_source,
+        first_index,
+        edge_table: 12,
+        direction,
+        continues,
+    };
+    vec![
+        (
+            "run-out.page",
+            CsrSummary {
+                id: id(12, 50),
+                lsn: 0x0001_0000_0000_4000,
+                head: head(1, 0, Direction::Out, false),
+                lists: vec![
+                    vec![nb(7, 1000), nb(7, 1001), nb(9, 1002)],
+                    vec![],
+                    vec![nb(2, 1003)],
+                ],
+            },
+        ),
+        (
+            "long-first.page",
+            CsrSummary {
+                id: id(12, 51),
+                lsn: 0x0001_0000_0000_4000,
+                head: head(300, 0, Direction::Out, true),
+                lists: vec![(0..249).map(|k| nb(k + 1, 2000 + k)).collect()],
+            },
+        ),
+        (
+            "long-next.page",
+            CsrSummary {
+                id: id(12, 52),
+                lsn: 0x0001_0000_0000_4000,
+                head: head(300, 249, Direction::Out, false),
+                lists: vec![
+                    (249..260).map(|k| nb(k + 1, 2000 + k)).collect(),
+                    vec![nb(1, 3000)],
+                ],
+            },
+        ),
+        (
+            "in-16k.page",
+            CsrSummary {
+                id: id(14, 4),
+                lsn: 0x0001_0000_0000_4100,
+                head: head(7, 0, Direction::In, false),
+                lists: vec![vec![nb(1, 1000), nb(1, 1001)], vec![], vec![nb(1, 1002)]],
+            },
+        ),
+    ]
+}
+
 /// What a data file holds: its class and its pages, in index order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataFileSummary {
@@ -781,6 +912,11 @@ mod tests {
             let bytes = build_doc(&s);
             let p = DocPage::open(&bytes[..], s.id, 0).unwrap();
             assert_eq!(summarize_doc(&p), s, "{name}");
+        }
+        for (name, s) in csr_examples() {
+            let bytes = build_csr(&s);
+            let p = CsrPage::open(&bytes[..], s.id, 0).unwrap();
+            assert_eq!(summarize_csr(&p), s, "{name}");
         }
         let (_, d) = data_file_example();
         assert_eq!(summarize_data_file(&build_data_file(&d), 16).unwrap(), d);

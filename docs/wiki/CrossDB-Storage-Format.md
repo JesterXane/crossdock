@@ -662,7 +662,7 @@ Why `xxh3-64/1` rather than the default `crc32c/1`: pages run up to 2 GiB, where
 
 The nonce and tag are sized for AES-GCM: a 96-bit IV and a tag of up to 128 bits ([NIST SP 800-38D](https://csrc.nist.gov/pubs/sp/800/38/d/final)). Until encryption arrives, they are zero and checked to be zero.
 
-**Page type IDs.** 0 is invalid. DB 13 defined `ROW` and reserved the numbers of the others, so they never change; DB 18 (JAM-745) adds `BTREE`, `ALLOC`, `LOCATOR` and `ANCHOR`, and reserves `CSR`, whose format it specifies before it writes it.
+**Page type IDs.** 0 is invalid. DB 13 defined `ROW` and reserved the numbers of the others, so they never change; DB 18 (JAM-745) adds `BTREE`, `ALLOC`, `LOCATOR` `ANCHOR`, `DOC` and `CSR`.
 
 | ID | Page type | Status |
 | -- | -- | -- |
@@ -674,7 +674,7 @@ The nonce and tag are sized for AES-GCM: a 96-bit IV and a tag of up to 128 bits
 | 6 | `LOG` | reserved |
 | 7 | `BTREE`: B+tree nodes | `page-btree/1`, DB 18 |
 | 8 | `LOCATOR`: UID to coordinate | `page-locator/1`, DB 18 |
-| 9 | `CSR` | reserved; planned in DB 18 as `page-csr/1`, the adjacency index |
+| 9 | `CSR`: a property graph's adjacency index | `page-csr/1`, DB 18 |
 | 10 | `ALLOC`: page allocation bitmaps | `page-alloc/1`, DB 18 |
 | 11 | `ANCHOR`: the database's fixed starting point | `page-anchor/1`, DB 18 |
 
@@ -779,9 +779,11 @@ In an inner node, the value is 8 bytes: the page ID of the child that holds keys
 | 1 | secondary index (decision 22) | the index key (with the UID appended when non-unique) | the record's UID (`u64`), then, when the index has `INCLUDE` columns, their [`row-record/1`](#row-record1) body (decision 26) |
 | 2 | primary tree clustered by key (decision 55) | the primary key | the record's UID (`u64`), then the row's `row-record/1` body |
 | 3 | co-access tree (decision 35) | the 8-byte coordinate, big-endian | the table ID (`u32`), 4 reserved zero bytes, the UID (`u64`), then the row's `row-record/1` body |
-| 4 | object directory (decisions 77, 79 and 80) | the object ID, 8 bytes big-endian | exactly 16 bytes: the object's root page ID (`u64`), its object kind (`u8`: 1 primary tree, 2 secondary index, 3 co-access tree, 4 secondary index being built online, whose pages are freed when the database opens (decision 124); others reserved), then 7 reserved zero bytes |
+| 4 | object directory (decisions 77, 79 and 80) | the object ID, 8 bytes big-endian | exactly 16 bytes: the object's root page ID (`u64`), its object kind (`u8`: 1 primary tree, 2 secondary index, 3 co-access tree, 4 secondary index being built online, whose pages are freed when the database opens (decision 124); 5 adjacency delta and 6 adjacency directory (decision 232); others reserved), then 7 reserved zero bytes |
+| 5 | adjacency delta (decisions 49 and 233) | the source UID, the target UID and the edge's UID, each 8 bytes big-endian | exactly 8 bytes: the change (`u8`: 1 inserted, 2 deleted), then 7 reserved zero bytes |
+| 6 | adjacency directory (decisions 57 and 232) | the source UID and the first neighbour index, each 8 bytes big-endian | exactly 8 bytes: the [`CSR` page](#csr-pages-page-csr1)'s page ID (`u64`), of size class 12 to 16 |
 
-A page check verifies the value's fixed part (its length, and for kind 3 the key's length and the reserved bytes; for kind 4 the key's and value's exact lengths, the object kind and the reserved bytes); the `row-record/1` body is checked against its table's schema by the access layer, which knows it.
+A page check verifies the value's fixed part (its length, and for kind 3 the key's length and the reserved bytes; for kind 4 the key's and value's exact lengths, the object kind and the reserved bytes; for kinds 5 and 6 the key's and value's exact lengths, and the change and reserved bytes or the page ID's size class); the `row-record/1` body is checked against its table's schema by the access layer, which knows it.
 
 #### Compressed leaves
 
@@ -946,6 +948,54 @@ A document or `JSON` value too large to store inline is stored as a chain of `DO
 Every page except the last is full (chunk length `page_len − 96`). A chain is written once: an update writes a new chain and frees the old one in the same transaction, through the [allocator](#alloc-pages-page-alloc1).
 
 **Checks.** A `DOC` page passes the common header's checks, then: its size class is 12 to 16; next is 0 or a page ID of the same class; first is a page ID of the same class, equal to the page's own ID when the sequence is 0; the chunk length is within its range; the bytes after the chunk are zero.
+
+### CSR pages (`page-csr/1`)
+
+Approved by the user on 2026-12-14 (DB 18, JAM-745, decisions 49, 56, 57, 232, 233 and 234; rule 14).
+
+The **adjacency index** of a property graph's edge table, in one direction, stores each source node's neighbours in compressed sparse row (CSR) form: an offsets array over a run of source nodes, and one neighbour array. There is one adjacency index per (edge table, direction): direction 1 (out) lists each edge under its source node, direction 2 (in) under its target node. Here "source" is the node an entry is listed under and "target" the node at the edge's other end, in either direction.
+
+An adjacency index has three parts (decisions 49 and 56):
+
+- its **CSR pages** (page type 9), in the size class of its edge table's nodes (12 to 16), each holding a run of consecutive source UIDs;
+- a **directory**, a B+tree of [leaf kind 6](#leaf-kinds), that maps a source UID to the CSR page that holds it;
+- a **delta**, a B+tree of [leaf kind 5](#leaf-kinds), holding the edges inserted and deleted since the CSR pages were last rebuilt. An expand merges a source's CSR neighbours with its delta entries, so a change is visible at once, within its own transaction too.
+
+**Body.**
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 72..80 | first source | `u64`: the UID of the page's first source node |
+| 80..88 | first neighbour index | `u64`: the position, in the first source's whole neighbour list, of this page's first neighbour; 0 unless the page continues a source from the page before it |
+| 88..92 | source count | `u32`, `n`, at least 1: the page covers sources `first source` to `first source + n − 1` |
+| 92..96 | neighbour count | `u32`, `m` |
+| 96..100 | edge table | `u32`: the table ID of the edge table |
+| 100 | direction | `u8`: 1 out, 2 in |
+| 101 | flags | `u8`. Bit 0: the last source's list continues on another page. Bits 1 to 7 are zero |
+| 102..104 | reserved | zero |
+| 104..104 + 4(n + 1) | offsets | `n + 1` `u32`s: source `first source + i`'s neighbours on this page are entries `offsets[i]` to `offsets[i + 1] − 1`. `offsets[0]` is 0, `offsets[n]` is `m`, and they never decrease |
+| .. | padding | zero, to a multiple of 8 |
+| .. | neighbours | `m` entries of 16 bytes |
+| .. | free space | zero, to `page_len` |
+
+A **neighbour**:
+
+| Bytes | Field | Value |
+| -- | -- | -- |
+| 0..8 | target | `u64`: the UID of the node at the edge's other end |
+| 8..16 | edge | `u64`: the UID of the edge's row in its edge table |
+
+Within one source, neighbours are sorted by (target, edge) with no pair twice, so an expand merges them with the delta in one pass. A source with no edges takes an empty range. The body's length is `32 + align8(4(n + 1)) + 16m`, at most `page_len − 72`.
+
+**Long lists.** A source whose neighbours don't fit on one page continues on the next: the page sets flag bit 0, the last source has at least one neighbour on it, and the next page's first source is the same UID with its first neighbour index raised by that count.
+
+**The directory** maps each CSR page's (first source, first neighbour index) to its page ID. To expand source `s`, a reader seeks the directory's greatest key at or below `(s, 0)`: that page holds the start of `s`'s list, if any page covers `s`. While the page's flag bit 0 is set and its last source is `s`, the reader goes on to the next directory entry. A UID that no page covers has no CSR neighbours.
+
+**The delta** holds one entry per edge change since the last rebuild, keyed by (source, target, edge). An insert of an edge that is also deleted in the delta replaces the deletion; a delete of an edge inserted in the delta removes the insertion.
+
+**Rebuild** (decision 49). When a region's delta entries pass a threshold, the scheduler writes new CSR pages for that run of sources with the delta merged in, swaps them into the directory, removes the merged delta entries and frees the old pages, all in one system transaction (decision 68).
+
+**Checks.** A `CSR` page passes the common header's checks, then: its size class is 12 to 16; the source count is at least 1 and `first source + n − 1` does not overflow; the direction is 1 or 2; the flag bits other than bit 0 and the reserved bytes are zero; the offsets start at 0, end at `m` and never decrease; when flag bit 0 is set, the last source has at least one neighbour; within each source, the neighbours are strictly increasing by (target, edge); the body fits, and every byte after it is zero.
 
 ### Data files (`data-file/1`)
 
@@ -1246,6 +1296,19 @@ Approved by the user on 2026-12-13 (DB 18, JAM-745, decisions 43, 44, 188, 189 a
 The change's slot is 0 for both operations. Each body is checked as a `DOC` page's fields for the change's page: the page's class is 12 to 16, the body's length is 24 plus its chunk length, and the fields pass the [DOC page checks](#doc-pages-page-doc1).
 
 As for `BTREE` pages, a newly allocated page is formatted whatever it held before (decision 193, following decision 78): the allocator never hands a transaction a page it freed itself, so the format loses nothing a rollback needs. A rewrite changes a `DOC` page the transaction already holds.
+
+### CSR operations (DB 18)
+
+Approved by the user on 2026-12-14 (DB 18, JAM-745, decisions 57, 66 and 232; rule 14). Valid only in a batch that starts in a [`wal-segment/3`](#segment-files) segment.
+
+| Operation | Name | Old bytes | New bytes | Redo | Undo |
+| -- | -- | -- | -- | -- | -- |
+| 1 | format | none | a body | make the page a `CSR` page with that body; slot must be 0 | none: no CLR is logged (as for `ROW`) |
+| 2 | replace body | the old body | the new body | make bytes `72..page_len` the new body followed by zeros; the page must hold the old body | make them the old body followed by zeros |
+
+The change's slot is 0 for both operations. Each body is checked as a `CSR` page's body for the change's page: the page's class is 12 to 16, the body's length is `32 + align8(4(n + 1)) + 16m` for its own counts, and its fields pass the [CSR page checks](#csr-pages-page-csr1).
+
+As for `BTREE` and `DOC` pages, a newly allocated page is formatted whatever it held before (decision 193, following decision 78). A rebuild formats new pages rather than replacing old ones, so readers of the old pages under MVCC are not disturbed; a replace changes a page the transaction already holds.
 
 ### Checkpoint records (DB 17)
 

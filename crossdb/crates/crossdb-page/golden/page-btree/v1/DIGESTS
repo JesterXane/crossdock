@@ -5,3 +5,5 @@ coaccess-leaf-16k.page len=16384 xxh64=c4d3eb5576dc34b3
 inner-64k.page len=65536 xxh64=327639001cd7fd02
 directory-leaf-16k.page len=16384 xxh64=8785cc18fcd51dca
 compressed-leaf-16k.page len=16384 xxh64=85e3a2f176cc78fe
+adjacency-delta-leaf-16k.page len=16384 xxh64=1dca08ab8a014e1f
+adjacency-directory-leaf-16k.page len=16384 xxh64=3ea199d49e2515cb
