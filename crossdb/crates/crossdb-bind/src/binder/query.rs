@@ -52,7 +52,11 @@ impl Binder<'_> {
             })?,
             ast::QuerySource::Values(rows) => {
                 let hint = self.insert_hint(qq);
-                self.values_rows(rows, hint.as_deref(), span)?
+                let r = self.values_rows(rows, hint.as_deref(), span)?;
+                if top && self.depth == 0 {
+                    self.values_row = rows.first().map(|row| (r, row.span));
+                }
+                r
             }
             ast::QuerySource::Match(m) => self.match_start(m)?,
         };
@@ -400,10 +404,12 @@ impl Binder<'_> {
             }
             for ((_, a), want) in row.items.iter().zip(&names) {
                 let got = a.as_ref().map(ident);
+                // Names come from the first row (decision 25bt): a later row may leave a column unnamed, or
+                // repeat the first row's name.
                 let same = match (&got, want) {
-                    (None, None) => true,
+                    (None, _) => true,
                     (Some(x), Some(y)) => x.matches(y),
-                    _ => false,
+                    (Some(_), None) => false,
                 };
                 if !same {
                     let shown = |x: &Option<Ident>| {
@@ -414,7 +420,7 @@ impl Binder<'_> {
                         Code::Qry0010,
                         row.span,
                         format!(
-                            "every VALUES row gives the same column names: this row gives {} where the first gives {}",
+                            "a VALUES row names its columns as the first row does: this row gives {} where the first gives {}",
                             shown(&got),
                             shown(want)
                         ),
@@ -435,6 +441,22 @@ impl Binder<'_> {
         let mut cols = Vec::new();
         for c in 0..n {
             let es: Vec<ExprId> = bound.iter().map(|r| r[c]).collect();
+            // A column of untyped parameters (and NULLs) has no type to give them: CQ-TYPE-0002, not TEXT.
+            if es.iter().all(|e| *self.ty(*e) == Ty::Unknown)
+                && let Some(p) = es.iter().find_map(|e| match self.tree.expr(*e).kind {
+                    crate::bound::ExprKind::Param(p) => Some(p),
+                    _ => None,
+                })
+            {
+                return Err(self.err(
+                    Code::Type0002,
+                    self.params[p].span,
+                    format!(
+                        "the type of parameter {} can't be inferred: give it a CAST",
+                        self.params[p].name
+                    ),
+                ));
+            }
             let (es, _) = self.unify(&es, span, true)?;
             for (r, e) in bound.iter_mut().zip(es) {
                 r[c] = e;
@@ -485,6 +507,29 @@ impl Binder<'_> {
             cols,
             span,
         )
+    }
+
+    /// An `ORDER BY n`: the position of `r`'s column, or `CQ-QRY-0005` when out of range (decision 25bu). `None`
+    /// when the key isn't an integer literal.
+    pub fn position(&self, e: ast::Id<ast::Expr>, r: RelId) -> Result<Option<usize>> {
+        if let ast::Expr::Literal(l) = &self.ast[e]
+            && l.kind == ast::LiteralKind::Exact
+        {
+            let span = self.ast.span(e);
+            let n = self.columns(r).len();
+            return match self.text(span).parse::<usize>() {
+                Ok(i) if (1..=n).contains(&i) => Ok(Some(i - 1)),
+                _ => Err(self.err(
+                    Code::Qry0005,
+                    span,
+                    format!(
+                        "ORDER BY {} is out of range: the step's input has {n} columns",
+                        self.text(span)
+                    ),
+                )),
+            };
+        }
+        Ok(None)
     }
 
     /// A column reference to an entry of the innermost scope.

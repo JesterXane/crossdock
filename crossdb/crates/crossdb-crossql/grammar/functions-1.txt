@@ -25,7 +25,7 @@
 #   rpr      Row pattern recognition (ISO/IEC 9075-2), as Oracle documents MATCH_RECOGNIZE:
 #            https://docs.oracle.com/en/database/oracle/oracle-database/23/dwhsg/sql-pattern-matching-data-warehouses.html
 #   gql      GQL (ISO/IEC 39075): the names and meanings are not verified against the ISO text
-#   crossdb  CrossDB's own result rule (user decisions 14, 15 and 25)
+#   crossdb  CrossDB's own rule (user decisions 14, 15 and 25; OBJECT_AGG: JAM-1057 decisions 25ar and 25at)
 # Lines starting with '#' and empty lines are ignored. Lines are sorted by name, then in overload order.
 
 ABS scalar (numeric) -> T pg-math
@@ -77,6 +77,7 @@ LOWER scalar (TEXT) -> TEXT pg-str
 LPAD scalar (TEXT, INT64) -> TEXT pg-str
 LPAD scalar (TEXT, INT64, TEXT) -> TEXT pg-str
 LTRIM scalar (TEXT) -> TEXT pg-str
+LTRIM scalar (TEXT, TEXT) -> TEXT pg-str
 MATCH_NUMBER rowpattern () -> INT64 rpr
 MAX aggregate (T) -> T pg-agg
 MIN aggregate (T) -> T pg-agg
@@ -88,6 +89,7 @@ NODES scalar (PATH) -> NODE ARRAY gql
 NTH_VALUE window (T, INT64) -> T pg-win
 NTILE window (INT64) -> INT64 pg-win
 NULLIF scalar (T, T) -> T pg-cond
+OBJECT_AGG aggregate (TEXT, any) -> DOCUMENT crossdb
 OCTET_LENGTH scalar (TEXT) -> INT64 pg-str
 OCTET_LENGTH scalar (BINARY) -> INT64 pg-str
 PATH_LENGTH scalar (PATH) -> INT64 gql
@@ -107,6 +109,7 @@ ROW_NUMBER window () -> INT64 pg-win
 RPAD scalar (TEXT, INT64) -> TEXT pg-str
 RPAD scalar (TEXT, INT64, TEXT) -> TEXT pg-str
 RTRIM scalar (TEXT) -> TEXT pg-str
+RTRIM scalar (TEXT, TEXT) -> TEXT pg-str
 SIGN scalar (numeric) -> T pg-math
 SIN scalar (FLOAT64) -> FLOAT64 pg-math
 SQRT scalar (FLOAT64) -> FLOAT64 pg-math

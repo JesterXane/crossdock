@@ -127,15 +127,32 @@ impl Binder<'_> {
         }
     }
 
-    /// `CQ-GRAPH-0005` when a new variable has the name of a column or alias the step can see.
+    /// `CQ-GRAPH-0005` when a new variable has the name of a column or alias the step can see, or `CQ-GRAPH-0004`
+    /// when that name is already a graph variable (a node used as an edge, or the other way round).
     fn fresh(&self, v: &Ident, span: Span) -> Result<()> {
-        let clash = self.scopes.iter().any(|s| {
-            s.entries.iter().any(|e| {
-                e.name.as_ref().is_some_and(|x| x.matches(v))
-                    || e.qualifier.as_ref().is_some_and(|x| x.matches(v))
-            })
-        });
-        if clash {
+        let mut clash = None;
+        for e in self.scopes.iter().flat_map(|s| &s.entries) {
+            if e.name.as_ref().is_some_and(|x| x.matches(v)) {
+                clash = Some(Some(e.col.ty.clone()));
+                break;
+            }
+            if e.qualifier.as_ref().is_some_and(|x| x.matches(v)) {
+                clash = Some(None);
+            }
+        }
+        if let Some(Some(t @ (Type::Node | Type::Edge))) = &clash {
+            let what = if *t == Type::Node {
+                "a node"
+            } else {
+                "an edge"
+            };
+            return Err(self.err(
+                Code::Graph0004,
+                span,
+                format!("{v} is already bound to {what}: a graph variable names one element"),
+            ));
+        }
+        if clash.is_some() {
             return Err(self.err(
                 Code::Graph0005,
                 span,

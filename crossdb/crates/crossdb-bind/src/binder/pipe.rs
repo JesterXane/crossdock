@@ -354,7 +354,11 @@ impl Binder<'_> {
                 let keys = self.in_step(rel, |b| {
                     let mut keys = Vec::new();
                     for s in specs {
-                        let e = b.expr(s.expr, windows)?;
+                        // A bare integer is a column position of the step's input (decision 25bu).
+                        let e = match b.position(s.expr, rel)? {
+                            Some(i) => b.output_ref(rel, i, b.ast.span(s.expr)),
+                            None => b.expr(s.expr, windows)?,
+                        };
                         b.sortable(e)?;
                         keys.push((e, s.ascending.unwrap_or(true), s.nulls_first));
                     }
@@ -497,7 +501,11 @@ impl Binder<'_> {
             PipeStep::CreateTable(c) => self.pipe_create_table(rel, *c, span),
             PipeStep::Change(c) => match c {
                 ast::ChangeStep::Insert { table, columns } => {
-                    self.insert_rows(rel, &name(table), table.span, columns, span, span)
+                    let arity = match self.values_row {
+                        Some((r, row)) if r == rel => row,
+                        _ => span,
+                    };
+                    self.insert_rows(rel, &name(table), table.span, columns, span, arity)
                 }
                 ast::ChangeStep::Update(set) => {
                     let t = target.expect("pipes() found the target");

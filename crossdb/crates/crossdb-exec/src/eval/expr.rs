@@ -1773,7 +1773,7 @@ fn named(
                 "trailing"
             },
             &text_arg(&a[0]),
-            None,
+            a.get(1).map(text_arg).as_deref(),
         )))),
         "lpad" | "rpad" => Ok(Some(Value::Text(text::pad(
             &text_arg(&a[0]),

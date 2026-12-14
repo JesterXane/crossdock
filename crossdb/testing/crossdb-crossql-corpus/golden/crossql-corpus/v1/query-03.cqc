@@ -242,8 +242,13 @@ FROM orders |> SELECT id |> ORDER BY 2
 case query-window-in-where
 spec CrossDB-CrossQL-Reference#queries
 given orders-basic
-expect error 42P20 CQ-QRY-0004 1:22-1:53
+expect valid
 FROM orders |> WHERE row_number() OVER (ORDER BY id) = 1
+----
+order exact
+column id BIGINT
+column status TEXT
+row 10231, 'late'
 ====
 
 case query-recursive-without-union

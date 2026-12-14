@@ -134,6 +134,8 @@ pub(crate) struct Binder<'a> {
     /// The table the statement's own pipeline starts `FROM`, the target of its `UPDATE` or `DELETE` (decision
     /// 25q).
     pub source: Option<Arc<Table>>,
+    /// The first row of the statement's top-level VALUES source: where an INSERT's arity error points.
+    pub values_row: Option<(RelId, Span)>,
     /// The graph `|> USE g` set for the graph steps after it (decision 24q).
     pub use_graph: Option<Arc<PropertyGraph>>,
     /// The current node: the variable the last graph step bound, where FOLLOW and REACH start (decision 25bk).
@@ -370,6 +372,7 @@ pub fn bind_statement(
         aggregates: Vec::new(),
         change: None,
         source: None,
+        values_row: None,
         use_graph: None,
         current: None,
         created: None,

@@ -66,6 +66,7 @@ codes! {
     Plan0004 "CQ-PLAN-0004" "42601" "-" "EXPLAIN can't explain another EXPLAIN";
     Qry0001 "CQ-QRY-0001" "42803" "relational" "the column must be grouped or used in an aggregate";
     Qry0004 "CQ-QRY-0004" "42P20" "relational" "a window function is used where windows aren't allowed";
+    Qry0005 "CQ-QRY-0005" "42P10" "relational" "ORDER BY position is out of range";
     Qry0006 "CQ-QRY-0006" "42803" "relational" "an aggregate function is used where aggregates aren't allowed";
     Qry0007 "CQ-QRY-0007" "42P10" "relational" "the column list names more columns than the query has";
     Qry0008 "CQ-QRY-0008" "42P20" "relational" "the window frame is invalid";

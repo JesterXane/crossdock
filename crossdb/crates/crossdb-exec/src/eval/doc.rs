@@ -144,7 +144,7 @@ pub fn json_object(
     for (k, v) in pairs {
         let key = match k {
             Some(k) => cast::text_of(k),
-            None => return Err(ExecError::invalid_argument("JSON_OBJECT's key is NULL")),
+            None => return Err(ExecError::invalid_argument("an object's key is NULL")),
         };
         if absent && v.is_none() {
             continue;

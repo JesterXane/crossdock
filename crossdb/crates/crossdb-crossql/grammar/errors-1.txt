@@ -89,7 +89,7 @@ CQ-QRY-0001 42803 bind relational the column must be grouped or used in an aggre
 CQ-QRY-0002 42601 retired relational the queries of a set operation have different numbers of columns
 CQ-QRY-0003 42P19 retired relational WITH RECURSIVE: the query isn't of the form base UNION [ALL] recursive part
 CQ-QRY-0004 42P20 bind relational a window function is used where windows aren't allowed
-CQ-QRY-0005 42P10 retired relational ORDER BY position is out of range
+CQ-QRY-0005 42P10 bind relational ORDER BY position is out of range
 CQ-QRY-0006 42803 bind relational an aggregate function is used where aggregates aren't allowed
 CQ-QRY-0007 42P10 bind relational the column list names more columns than the query has
 CQ-QRY-0008 42P20 bind relational the window frame is invalid

@@ -86,6 +86,7 @@ impl AggDef {
                     | "percentile_disc"
                     | "json_objectagg"
                     | "json_arrayagg"
+                    | "object_agg"
             )
     }
 
@@ -376,6 +377,17 @@ impl AggDef {
                     &self.ty,
                 )
                 .map(Some)
+            }
+            // object_agg(key, value): one DOCUMENT object; a repeated key is CQ-JSON-0001 (decisions 25ar, 25at).
+            "object_agg" => {
+                if items.is_empty() {
+                    return Ok(None);
+                }
+                let pairs: Vec<(Option<Value>, Option<Value>)> = items
+                    .iter()
+                    .map(|it| (first(it), it.args.get(1).cloned().flatten()))
+                    .collect();
+                doc::json_object(&pairs, false, true, &Type::Document).map(Some)
             }
             "mode" | "percentile_cont" | "percentile_disc" => self.ordered_set(&items),
             _ => {
