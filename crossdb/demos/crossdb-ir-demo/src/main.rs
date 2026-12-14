@@ -56,11 +56,11 @@ fn scene_query() -> bool {
     match lower_query() {
         Ok((text, ops)) => {
             ir(&text);
-            let ok = ["Scan", "Filter", "Match", "Aggregate", "Sort"]
+            let ok = ["Scan", "Filter", "NodeScan", "Expand", "Aggregate", "Sort"]
                 .iter()
                 .all(|o| ops.contains(o));
             println!(
-                "   {} one plan: the graph Match beside the Scan, Filter, Aggregate and Sort, each with its keys, cardinality and provenance",
+                "   {} one plan: the graph's NodeScan and Expand beside the Scan, Filter, Aggregate and Sort, each with its keys, cardinality and provenance",
                 mark(ok)
             );
             ok
@@ -73,7 +73,9 @@ fn scene_query() -> bool {
 }
 
 fn scene_pairs() -> bool {
-    heading("2. A pipe query and its nested SQL lower to the same bytes (decision 21)");
+    heading(
+        "2. A pipe query and the same query with an input nested lower to the same bytes (decisions 21, 25bw)",
+    );
     let rows = match pairs() {
         Ok(r) => r,
         Err(e) => {
@@ -85,7 +87,7 @@ fn scene_pairs() -> bool {
     for p in &rows {
         println!();
         println!("   {DIM}pipe{RESET} {}", p.pipe);
-        println!("   {DIM}SQL {RESET} {}", p.sql);
+        println!("   {DIM}nest{RESET} {}", p.nested);
         ir(&p.ir);
         println!("   {} same IR text with --no-names", mark(p.same));
         ok &= p.same;
@@ -179,7 +181,7 @@ fn scene_metrics() -> bool {
 
 fn repl() -> bool {
     println!(
-        "{BOLD}CrossQL to IR REPL{RESET}: each statement is bound and lowered; the catalog starts with the demo's schema and keeps your CREATE, ALTER and DROP statements. End a statement with ; or an empty line. \\gql or \\crossql sets the dialect, \\metrics shows the lowering metrics, \\q quits."
+        "{BOLD}CrossQL to IR REPL{RESET}: each statement is bound and lowered; the catalog starts with the demo's schema and keeps your CREATE, ALTER and DROP statements. End a statement with ; or an empty line. \\metrics shows the lowering metrics, \\q quits."
     );
     let mut r = match Repl::new() {
         Ok(r) => r,
@@ -192,16 +194,16 @@ fn repl() -> bool {
     let stdin = std::io::stdin();
     // Input from a file or pipe is echoed after the prompt, so a scripted session reads like a typed one.
     let echo = !stdin.is_terminal();
-    let prompt = |buf: &str, d: Dialect| {
+    let prompt = |buf: &str| {
         let p = if buf.is_empty() {
-            format!("{} > ", d.name())
+            "crossql > ".to_string()
         } else {
             "  ... ".to_string()
         };
         print!("{p}");
         let _ = std::io::stdout().flush();
     };
-    prompt(&buf, r.dialect);
+    prompt(&buf);
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
         if echo {
@@ -211,19 +213,9 @@ fn repl() -> bool {
         if buf.is_empty() {
             match t {
                 "\\q" => return true,
-                "\\gql" => {
-                    r.dialect = Dialect::Gql;
-                    prompt(&buf, r.dialect);
-                    continue;
-                }
-                "\\crossql" => {
-                    r.dialect = Dialect::CrossQl1;
-                    prompt(&buf, r.dialect);
-                    continue;
-                }
                 "\\metrics" => {
                     print!("{}", r.observer.export());
-                    prompt(&buf, r.dialect);
+                    prompt(&buf);
                     continue;
                 }
                 _ => {}
@@ -239,7 +231,7 @@ fn repl() -> bool {
             print!("{}", r.run(&buf));
             buf.clear();
         }
-        prompt(&buf, r.dialect);
+        prompt(&buf);
     }
     if !buf.trim().is_empty() {
         print!("{}", r.run(&buf));

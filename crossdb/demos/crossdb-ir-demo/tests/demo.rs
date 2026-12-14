@@ -15,18 +15,18 @@ fn root() -> PathBuf {
 #[test]
 fn the_query_lowers_to_one_plan_with_its_graph_match() {
     let (text, ops) = lower_query().unwrap();
-    for op in ["Scan", "Filter", "Match", "Aggregate", "Sort"] {
+    for op in ["Scan", "Filter", "NodeScan", "Expand", "Aggregate", "Sort"] {
         assert!(ops.contains(&op), "{op}:\n{text}");
     }
     assert!(text.contains("param $min DECIMAL(10, 2)"), "{text}");
 }
 
 #[test]
-fn every_pipe_query_prints_as_its_sql() {
+fn every_pipe_query_prints_as_its_nested_twin() {
     let rows = pairs().unwrap();
     assert_eq!(rows.len(), PAIRS.len());
     for p in &rows {
-        assert!(p.same, "{}\n{}", p.pipe, p.sql);
+        assert!(p.same, "{}\n{}", p.pipe, p.nested);
     }
 }
 
@@ -51,10 +51,10 @@ fn the_repl_keeps_schema_changes() {
     let mut r = Repl::new().unwrap();
     let out = r.run("CREATE TABLE parts (id BIGINT PRIMARY KEY, title TEXT NOT NULL)");
     assert!(out.contains("= CreateTable table(parts)"), "{out}");
-    let out = r.run("SELECT title FROM parts WHERE id = 7");
+    let out = r.run("FROM parts |> WHERE id = 7 |> SELECT title");
     assert!(out.contains("= Scan table(parts)"), "{out}");
-    let out = r.run("SELECT nope FROM parts");
-    assert!(out.contains("CQ-NAME-0002"), "{out}");
+    let out = r.run("FROM parts |> SELECT nope");
+    assert!(out.contains("CQ-PIPE-0002"), "{out}");
 }
 
 #[test]
@@ -69,7 +69,7 @@ fn the_binary_runs_the_repl_from_a_pipe() {
         .stdin
         .take()
         .unwrap()
-        .write_all(b"SELECT id FROM customers;\n\\metrics\n\\q\n")
+        .write_all(b"FROM customers |> SELECT id;\n\\metrics\n\\q\n")
         .unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());

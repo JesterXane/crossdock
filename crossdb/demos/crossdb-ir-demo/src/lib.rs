@@ -1,10 +1,11 @@
 //! The DB 37 visual demo (user decision 20): CrossDB's logical IR (`crossdb-ir`) and lowering (`crossdb-lower`)
 //! in five scenes and a REPL.
 //!
-//! 1. [`QUERY`], a pipe query over tables and a property graph, lowered to one IR: the `Match` sits in the same
-//!    plan as the `Scan`, `Filter` and `Aggregate`, with each node's derived properties ([`lower_query`]).
-//! 2. [`PAIRS`]: pipe queries and their nested SQL equivalents, whose IR prints the same bytes (decision 21;
-//!    [`pairs`]).
+//! 1. [`QUERY`], a pipe query over tables and a property graph, lowered to one IR: the `NodeScan` and `Expand`
+//!    sit in the same plan as the `Scan`, `Filter` and `Aggregate`, with each node's derived properties
+//!    ([`lower_query`]).
+//! 2. [`PAIRS`]: pipe queries and the same queries with an input nested, whose IR prints the same bytes
+//!    (decisions 21 and 25bw; [`pairs`]).
 //! 3. The hand-written golden IR files, covering every operator: each is read and printed back byte for byte
 //!    ([`goldens`]).
 //! 4. The conformance corpus through lowering (`check-lower`, [`corpus`]).
@@ -75,38 +76,39 @@ CREATE PROPERTY GRAPH supply
 /// Scene 1: late orders per warehouse city, through the graph.
 pub const QUERY: &str = "FROM customer_orders AS o
 |> WHERE o.status = 'late' AND o.total > $min
-|> MATCH ON supply (c:Customer {id: o.customer_id})-[:SHIPS_TO]->(w:Warehouse)
+|> MATCH ON supply NODE c IS Customer WHERE c.id = o.customer_id
+|> FOLLOW OUT SHIPS_TO TO w IS Warehouse
 |> AGGREGATE SUM(o.total) AS late_total, COUNT(*) AS orders GROUP BY w.city
 |> ORDER BY late_total DESC";
 
-/// Scene 2: pipe queries and their nested SQL equivalents.
+/// Scene 2: pipe queries and the same queries with a step's input nested as `(FROM ... |> ...)` (decision 25bw).
 pub const PAIRS: [(&str, &str); 4] = [
     (
         "FROM customer_orders |> WHERE status = 'late' |> SELECT id, total",
-        "SELECT id, total FROM customer_orders WHERE status = 'late'",
+        "FROM (FROM customer_orders |> WHERE status = 'late') AS t |> SELECT id, total",
     ),
     (
-        "FROM customer_orders |> AGGREGATE SUM(total) GROUP BY status",
-        "SELECT status, SUM(total) FROM customer_orders GROUP BY status",
+        "FROM customer_orders |> WHERE status = 'late' |> AGGREGATE SUM(total) GROUP BY customer_id",
+        "FROM (FROM customer_orders |> WHERE status = 'late') AS t |> AGGREGATE SUM(total) GROUP BY customer_id",
     ),
     (
         "FROM customer_orders |> EXTEND total * 2 AS twice |> SELECT id, twice",
-        "SELECT id, twice FROM (SELECT *, total * 2 AS twice FROM customer_orders) AS t",
+        "FROM (FROM customer_orders |> EXTEND total * 2 AS twice) AS t |> SELECT id, twice",
     ),
     (
         "FROM customers c |> JOIN customer_orders o ON o.customer_id = c.id |> ORDER BY o.total DESC |> LIMIT 3",
-        "SELECT * FROM customers c JOIN customer_orders o ON o.customer_id = c.id ORDER BY o.total DESC LIMIT 3",
+        "FROM customers c |> JOIN (FROM customer_orders) AS o ON o.customer_id = c.id |> ORDER BY o.total DESC |> LIMIT 3",
     ),
 ];
 
 /// Scene 5's workload, besides [`QUERY`] and [`PAIRS`]: one statement of each other kind and model family.
 pub const WORKLOAD: [&str; 6] = [
-    "USE supply MATCH (c:Customer)-[:SHIPS_TO]->(w:Warehouse) RETURN c.name AS name, w.city AS city",
-    "SELECT id FROM notes WHERE doc HAS tags[* WHERE @ = 'urgent']",
-    "INSERT INTO customers VALUES ('C-91', 'Acme')",
+    "MATCH ON supply NODE c IS Customer |> FOLLOW OUT SHIPS_TO TO w IS Warehouse |> SELECT c.name AS name, w.city AS city",
+    "FROM notes |> WHERE doc HAS tags[* WHERE @ = 'urgent'] |> SELECT id",
+    "VALUES ('C-91', 'Acme') |> INSERT INTO customers",
     "CREATE INDEX customers_name ON customers (name)",
     "START TRANSACTION READ ONLY",
-    "SESSION SET GRAPH supply",
+    "SET SESSION SCAN POLICY FORBID",
 ];
 
 /// Where the golden IR files are, under the workspace root.
@@ -166,7 +168,7 @@ pub fn lower_query() -> Result<(String, Vec<&'static str>), String> {
 #[derive(Debug, Clone)]
 pub struct Pair {
     pub pipe: &'static str,
-    pub sql: &'static str,
+    pub nested: &'static str,
     pub same: bool,
     pub ir: String,
 }
@@ -179,12 +181,12 @@ pub fn pairs() -> Result<Vec<Pair>, String> {
         props: false,
     };
     let mut out = Vec::new();
-    for (pipe, sql) in PAIRS {
+    for (pipe, nested) in PAIRS {
         let (_, a) = lower_one(pipe, &mut cat)?;
-        let (_, b) = lower_one(sql, &mut cat)?;
+        let (_, b) = lower_one(nested, &mut cat)?;
         out.push(Pair {
             pipe,
-            sql,
+            nested,
             same: text::write(&a, unnamed) == text::write(&b, unnamed),
             ir: text::write(&a, unnamed),
         });
@@ -430,7 +432,6 @@ pub fn metrics_scene() -> Result<MetricsScene, String> {
 pub struct Repl {
     pub catalog: MemoryCatalog,
     pub session: Session,
-    pub dialect: Dialect,
     pub observer: Observer,
     shard: usize,
 }
@@ -440,7 +441,6 @@ impl Repl {
         Ok(Repl {
             catalog: catalog()?,
             session: Session::default(),
-            dialect: Dialect::CrossQl1,
             observer: Observer::new(1),
             shard: 0,
         })
@@ -448,7 +448,7 @@ impl Repl {
 
     /// Binds and lowers `text`'s statements in order: each one's IR, or the first error. Schema changes are applied.
     pub fn run(&mut self, text: &str) -> String {
-        let script = parse(text, self.dialect);
+        let script = parse(text);
         if let Some(d) = script.primary() {
             return d.render(text);
         }
@@ -464,7 +464,7 @@ impl Repl {
                         return out;
                     }
                 };
-            match lower_observed(&bound, self.dialect, &self.observer.metrics, self.shard) {
+            match lower_observed(&bound, &self.observer.metrics, self.shard) {
                 Ok(ir) => out.push_str(&ir_text(&ir)),
                 Err(e) => {
                     out.push_str(&format!("{e}\n"));
