@@ -1,6 +1,6 @@
 # CrossDB IR Text Format
 
-_Last updated: 2026-12-12, during JAM-768 (DB 41)._
+_Last updated: 2026-12-14, during JAM-1057 (DB 46b and DB 167a)._
 
 `crossdb-ir-text/2` is the text form of CrossDB's **unified logical IR** (intermediate representation), the one tree every CrossQL statement lowers into before the optimizer and executor see it. The format is our own, UTF-8 text, and **test-only**: the engine never stores or sends it. Lowering tests, the optimizer's tests (DB 38–40), the plan API's tests (DB 46) and the demo compare IR as this text. `crossdb-ir`'s `text` module (`crossdb/crates/crossdb-ir/src/text/`) reads and writes it.
 
@@ -275,11 +275,19 @@ A `mark` Apply (DB 37 decision 38) is HyPer's mark join ([Neumann, Leis and Kemp
 | Operator | Inputs | Fields | Outputs |
 | -- | -- | -- | -- |
 | `Match` | 0 or 1 | `graph(g)`, `pattern(<path pattern>, …)`, `keep(<prefix>)?`, `match-mode(repeatable-elements|different-edges)?`, `where(e)?`, `optional` | the input's columns, then each element and path variable the pattern defines, in pattern order |
-| `Expand` | 1 | `graph(g)`, `from(#n)`, `edge(label, out|in|any)`, `to(#m)`, `via(#e)?` | passes; defines `to`, `via` |
-| `PathSearch` | 1 | `graph(g)`, `from(#n)`, `edge(label, out|in|any)`, `hops(min..max)` (`max` a number or `inf`), `mode(walk|trail|acyclic|simple)`, `select(all|any|shortest k)` (`k` a count, as in patterns), `to(#m)`, `path(#p)` | passes; defines `to`, `path` |
+| `NodeScan` | 0 or 1 | `graph(g)`, `node(#n)`, `labels(<labels>)?`, `where(e)?`, `optional` | the input's columns, then `node` |
+| `Expand` | 1 | `graph(g)`, `from(#n)`, `edge(<labels>, out|in|any)`, `to(#m)`, `via(#e)?`, `edge-where(e)?`, `to-labels(<labels>)?`, `to-where(e)?`, `optional` | passes; defines `via`, and `to` unless the input has it |
+| `PathSearch` | 1 | `graph(g)`, `from(#n)`, `edge(<labels>, out|in|any)` or `steps(<hop>, …)`, `hops(min..max)`, `mode(walk|trail|acyclic|simple)`, `select(<selection>)`, `to(#m)`, `path(#p)`, `to-labels(<labels>)?`, `where(e)?`, `each-edge(#e, e)` and `each-node(#v, e)` (each zero or more times), `optional` | passes; defines `to`, `path` |
 | `WcojJoin` | 2 or more | `vars(#a, …)`, `order(#a, …)` | every input's columns, each once |
 
-Lowering emits only `Match` (DB 37 decision 15). The optimizer rewrites it into the others.
+Lowering emits `NodeScan`, `Expand` and `PathSearch`, one per CrossQL graph step (JAM-1057, decision 25az): `MATCH` is a `NodeScan`, `FOLLOW` an `Expand` and `REACH` a `PathSearch`. Version 2 files written before that hold GQL-shaped `Match` nodes (DB 37 decision 15); the reader still reads them, and lowering no longer makes them.
+
+- **`NodeScan`** reads the nodes of the graph whose labels match `labels` and for which `where` holds. With no input it starts a query (`MATCH ON g NODE n`); with an input it runs once for each input row, like an `Apply`, and `where` may use the input's columns. `optional` keeps an input row that finds no node, with `node` null.
+- **`Expand`** takes one hop from the node in `from` along an edge whose labels match `edge`'s, in the direction given (`any` is CrossQL's `EITHER`), to the node `to`. `via` is the edge's column, present when the step names the edge (`AS e`). `edge-where` filters the edge, and `to-labels` and `to-where` the node reached. When `to` is a column the input already has (a cycle closed by following to a bound variable), the hop must reach that node, and no column is defined. `optional` keeps an input row with no such hop, with the new columns null.
+- **`PathSearch`** searches paths from `from` that repeat a unit `min` to `max` times. The unit is one edge, `edge(<labels>, <direction>)`, or a sequence of hops, `steps(…)`, each `hop(edge(<labels>, <direction>), to(#x)[, via(#e)][, edge-where(e)][, to-labels(<labels>)][, to-where(e)])`. `min` and `max` are counts (a number at least 0, or a parameter), and `max` may be `inf`. `mode` is the repetition rule: `acyclic` is `NO REPEATED NODES`, `trail` is `NO REPEATED EDGES` and `walk` is `REPEATS ALLOWED`. `to-labels` and `where` filter the path's last node, and `each-edge` and `each-node` give the condition every edge or node on the path must meet; the search checks them as it goes, so a pruned path is never built. `to` is the last node and `path` the path (`PATH`, defined whether or not the step names it). `optional` keeps an input row with no path.
+- A `<selection>` is `all` (`ALL PATHS`), `any` (`ANY PATH`), `any k` (`ANY k PATHS`), `shortest k` (`SHORTEST k PATHS`; `SHORTEST PATH` is `shortest lit(INT64, 1)`) or `all-shortest` (`ALL SHORTEST PATHS`). A count `k` is an `INT64` literal or a parameter, as in patterns.
+- The columns a `steps` hop or an `each-edge`/`each-node` condition defines are local to one repetition: the `PathSearch` defines them, but they are not among its outputs, and only its own conditions may use them (decision 25am).
+- `<labels>` is a label expression, printed as the **Labels** rule below says. A single name prints as before (`"ROUTE"`), so version 2 files written before these fields read unchanged.
 
 **Patterns** are structured (DB 37 decision 30), in GQL's own notation ([ISO/IEC 39075:2024](https://www.iso.org/standard/76120.html), "Graph pattern"), with each variable written as the column it defines and every filter an IR expression:
 
@@ -296,7 +304,7 @@ Lowering emits only `Match` (DB 37 decision 15). The optimizer rewrites it into 
 
 - A count literal is at least 0. A parameter count is `INT64`, and a negative value is an error when the statement runs.
 - Every element defines a column, named or not, so `Match` outputs one per element; inside a quantifier the column is a group variable, typed `NODE ARRAY` or `EDGE ARRAY` as DB 36 types it.
-- **Labels** use GQL's label expressions: names, `%`, `!x`, `x&y`, `x|y`, and parentheses, printed with the fewest parentheses that keep the meaning (`!` binds tightest, then `&`, then `|`).
+- **Labels** use GQL's label expressions: names, `%`, `!x`, `x&y`, `x|y`, and parentheses, printed with the fewest parentheses that keep the meaning (`!` binds tightest, then `&`, then `|`). CrossQL's words map onto them: `ANY LABEL` is `%`, `NOT` is `!`, `AND` is `&` and `OR` is `|`. The graph operators above use the same printing.
 - A property map `{p: e}` lowers to `eq(member<T>(#v, 'p'), e)` in that element's `where`. An element's own `WHERE` stays on the element, since inside a quantifier it holds per iteration; the pattern's final `WHERE` is the `Match`'s `where`.
 - An element with no variable in CrossQL still gets a column; one that repeats a variable of the same pattern or of the input refers to that column instead of defining one.
 
@@ -381,7 +389,7 @@ None of them outputs columns.
 
 **Graphs and documents**
 
-- A graph pattern lowers to one `Match` (decision 15), its element filters, path filters and `WHERE` as the bound tree holds them (decision 30). An element's property-map equalities and `WHERE` join into one `and(…)` filter. A `Match` with an input is correlated through it; an uncorrelated one keeps the one-row `Values` input the binder gives it.
+- Each graph step lowers to one operator (JAM-1057, decision 25az): `MATCH` to `NodeScan`, `FOLLOW` to `Expand` and `REACH` to `PathSearch`, with `OPTIONAL` as the operator's `optional` flag. A `MATCH` that starts a query has no input; any other graph step takes the rows before it as its input.
 - `JSON_TABLE` lowers to `JsonTable`; one whose context reads another source's columns is the inner side of an `Apply`.
 - GQL writes lower to `GraphChange` (decision 28). An inserted element whose variable the input binds refers to that column; any other defines a new column, which later mentions in the same `INSERT` share. `DELETE` without `DETACH` is `NODETACH`.
 
@@ -428,4 +436,4 @@ The version 1 golden files are checked by reading each one and printing it: the 
 | Version | Since | Change |
 | -- | -- | -- |
 | 1 | DB 37 (JAM-764) | First version. Revised before its first merge for DB 37 decisions 26 to 30 (the functions of the binder's operators, structured paths and patterns, `JsonTable` and `GraphChange`), 35 (path counts are expressions), 38 (the `mark` Apply) and 39 (parameter names). |
-| 2 | DB 41 (JAM-768) | Window frames are structured (unit, bounds with offset expressions, `exclude`); `MatchRecognize`'s `measures` and `define` are expressions with the row-pattern functions, and its `pattern` is structured (decisions 50 to 54). Version 1 files still read. |
+| 2 | DB 41 (JAM-768) | Window frames are structured (unit, bounds with offset expressions, `exclude`); `MatchRecognize`'s `measures` and `define` are expressions with the row-pattern functions, and its `pattern` is structured (decisions 50 to 54). Version 1 files still read. JAM-1057 (decision 25az) added `NodeScan`, label expressions, filters, `steps`, `each-edge`, `each-node`, `optional` and the `any k` and `all-shortest` selections to the graph operators: additions, so still version 2. |
