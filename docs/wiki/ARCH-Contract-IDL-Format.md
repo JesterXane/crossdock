@@ -329,7 +329,7 @@ What differs from the Rust side:
 
 ### Location transparency (ARCH 8)
 
-_Approved by the user in ARCH 8 (JAM-675, decisions 1, 2, 6, 11, 13, 16, 20 to 22) and built there._
+_Approved by the user in ARCH 8 (JAM-675, decisions 1, 2, 6, 7, 9, 11, 13 to 16, 20 to 22 and 34 to 36) and built there._
 
 Calling code uses the contract and never knows whether the callee runs in the same process, in another process over HTTP/2, or (C# calling Rust) as a native library loaded into the .NET process. The wire package adds, for each service:
 
@@ -347,6 +347,36 @@ Calling code uses the contract and never knows whether the callee runs in the sa
 - a streaming method's items are cxw messages on every path, so its `Local` method runs the generated client over an in-process channel (`LocalChannel` in Rust) that drives the handler in the caller's task, one message at a time: the handler's next item waits until the caller has read the last one, so an endless stream is read lazily.
 
 **Strict mode** (`StrictMode` in C#, `strict` in Rust; off by default, on in test hosts, decision 21) also writes the request and the reply through the cxw codec and reads them back, so a value that would not survive the wire fails in-process too, and counts calls per method within one call context (one inbound call: a handler's `CallContext` or `RpcScope`, or a scope a test opens; a nested handler on the callee side has its own count; decision 25): a method that is not `@batch`, called a second time in the same context, fails with `FAILED_PRECONDITION` and the message `chatty call: <path> called twice in one call context` (decision 9).
+
+**Chatty-interface checks at build time** (decisions 7, 9, 14, 15 and 34 to 36). Strict mode catches a repeated call when a test runs it. Two static checks catch a call to a contract method inside a loop before anything runs. A `@batch` method is exempt from both.
+
+- **C#: the analyzer `Crossdock.Rpc.Analyzers`** (decisions 7 and 14).
+  - **CXRPC001** (error) is reported on a call to a contract method inside a loop. Its message is `chatty call: <Service>.<Method> is called inside a loop; use a @batch method`.
+  - A contract method is a method of an interface that `arch-idlgen` generated (marked `[GeneratedCode("arch-idlgen", …)]`), or a class method that implements one, such as the generated client, `<Service>Local` and the native client. A method whose interface method carries `[BatchApi]` is exempt.
+  - The loop is found by walking the call's syntax ancestors up to the enclosing member or local function. A lambda inside a loop counts. These count as a loop:
+    - a `for` loop's body, condition and incrementors;
+    - the body of `foreach` or `await foreach`, but not its collection expression;
+    - the body and condition of `while` and `do`;
+    - a lambda passed to a method of `System.Linq.Enumerable`, `System.Linq.Queryable` or `System.Linq.AsyncEnumerable`.
+  - **CXRPC002** (error) is reported on two things: a `[SuppressMessage("Crossdock.Rpc", "CXRPC001")]` whose `Justification` is missing or blank, and a `#pragma warning disable CXRPC001`. An allowed call site gives its reason in the `Justification` (decision 36).
+  - Every C# project gets the analyzer, except the analyzer and its tests (decision 34). A ProjectReference does not pass an analyzer on to the projects that use it, so the reference can't come from the wire packages. `arch-fitness` refuses a conditional `ProjectReference`, so the reference can't go in `Directory.Build.props` either. Instead, before `CoreCompile`, a target in `Directory.Build.targets` builds `src/Crossdock.Rpc.Analyzers` with the MSBuild task and adds its assembly as an `Analyzer` item.
+  - Tests: `tests/Crossdock.Rpc.Analyzers.Tests` drives the analyzer through `CSharpCompilation`.
+- **Rust: `arch-chatty`** (`arch/tools/arch-chatty`; `cargo run -p arch-chatty -- check --root ..`, decisions 9, 15 and 35). It is a source checker with the standard library only, and has no type information, so it matches by name and await.
+  - **Generated methods.** It reads the `pub async fn` methods of the `impl` blocks of every `<Service>Client`, `<Service>Local` and `<Service>Caller` in the crates under `arch/contracts/` whose package name ends in `-wire`. It leaves out the methods whose doc comment reads `Batch API (\`@batch\`): exempt from the chatty-interface check.`
+  - **Checked crates.** It checks every `.rs` file of each `arch/` workspace member that lists one of those wire crates in `[dependencies]`, `[dev-dependencies]` or `[build-dependencies]`. The wire crates themselves are not checked.
+  - **Loops.** These count as a loop:
+    - the body of `for`;
+    - the condition and body of `while` and `while let`;
+    - the body of `loop`;
+    - a closure passed to one of `Iterator`'s methods that take a closure: `all`, `any`, `filter`, `filter_map`, `find`, `find_map`, `flat_map`, `fold`, `for_each`, `inspect`, `map`, `map_while`, `max_by`, `max_by_key`, `min_by`, `min_by_key`, `partition`, `position`, `reduce`, `rposition`, `scan`, `skip_while`, `take_while`, `try_fold` and `try_for_each`.
+  - **Findings.** A call `.name(…)` to one of the generated methods inside a loop is a finding when its future is awaited or collected:
+    - it is followed by `.await`;
+    - it is the argument of `push`, `push_back`, `insert` or `extend`;
+    - it is the closure's final expression in an iterator closure.
+
+    A method of the same name that is not awaited or collected, such as `HashMap::get`, is not flagged.
+  - **Allowing a call.** The comment `// arch-chatty: allow <reason>` allows the call below it, in the same statement: there may be lines between the comment and the method name (rustfmt can split a call over several lines), but none holding a `;`, `{` or `}` (decision 36). An allow comment with no reason is itself a finding.
+  - **Output and exit codes.** Each finding is printed as `FAIL [chatty] <file>:<line>: …`, and `--github` also prints GitHub annotations. Exit code 0 means no findings, 1 means findings, 2 means a usage or I/O error.
 
 **Bindings** (decision 11): a table from service name (the `.cxi` package and service, for example `pim.ItemCatalog`) to one binding:
 - `local`: the in-process adapter over the implementation registered in the same host;

@@ -57,6 +57,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "arch-chatty"
+version = "0.1.0"
+dependencies = [
+ "crossdb-policy",
+]
+
+[[package]]
 name = "arch-contracts-demo"
 version = "0.1.0"
 dependencies = [

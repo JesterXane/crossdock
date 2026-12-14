@@ -141,6 +141,11 @@ jobs:
       - name: Generated contract packages are up to date
         run: cargo run -q -p arch-idlgen --locked -- check --root .. --github
 
+      # ARCH 8 (JAM-675, decisions 9, 15, 35 and 36; wiki ARCH-Contract-IDL-Format, "Chatty-interface checks at build
+      # time"): no crate that uses a generated wire crate calls a non-@batch client method inside a loop.
+      - name: Chatty-interface check (arch-chatty)
+        run: cargo run -q -p arch-chatty --locked -- check --root .. --github
+
       # ARCH 2's visual demo (JAM-669, decisions 23 and 45): scenes 1 to 4, on Linux only. Scene 3 runs the Kernel's
       # .NET stability test on a temporary copy, so this job installs the SDK pinned in global.json, as ci.yml does.
       # Scene 5 is a .NET test that ci.yml's .NET job already runs. Windows runs the Rust parts through cargo test.
