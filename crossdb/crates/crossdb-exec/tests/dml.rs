@@ -28,14 +28,17 @@ CREATE TABLE incoming (sku TEXT NOT NULL, price INT64 NOT NULL)";
 fn db() -> Arc<Db> {
     let db = Db::new(SCHEMA);
     assert_eq!(
-        change(&db, "INSERT INTO parts (sku) VALUES ('a'), ('b')"),
+        change(&db, "VALUES ('a'), ('b') |> INSERT INTO parts (sku)"),
         2
     );
     db
 }
 
 fn parts(db: &Arc<Db>) -> Vec<Row> {
-    q(db, "SELECT id, sku, price, doubled FROM parts ORDER BY id")
+    q(
+        db,
+        "FROM parts |> ORDER BY id |> SELECT id, sku, price, doubled",
+    )
 }
 
 fn err(db: &Arc<Db>, sql: &str) -> (&'static str, &'static str) {
@@ -47,7 +50,7 @@ fn err(db: &Arc<Db>, sql: &str) -> (&'static str, &'static str) {
 fn inserts_fill_identity_defaults_and_generated_columns() {
     let db = db();
     assert_eq!(
-        change(&db, "INSERT INTO parts (sku, price) VALUES ('c', 5)"),
+        change(&db, "VALUES ('c', 5) |> INSERT INTO parts (sku, price)"),
         1
     );
     assert_eq!(
@@ -60,26 +63,29 @@ fn inserts_fill_identity_defaults_and_generated_columns() {
     );
     // BY DEFAULT takes a given value.
     assert_eq!(
-        change(&db, "INSERT INTO orders (id, part, qty) VALUES (7, 1, 2)"),
+        change(
+            &db,
+            "VALUES (7, 1, 2) |> INSERT INTO orders (id, part, qty)"
+        ),
         1
     );
     assert_eq!(
-        change(&db, "INSERT INTO orders (part, qty) VALUES (2, 3)"),
+        change(&db, "VALUES (2, 3) |> INSERT INTO orders (part, qty)"),
         1
     );
     assert_eq!(
-        q(&db, "SELECT id, part, qty FROM orders ORDER BY id"),
+        q(&db, "FROM orders |> ORDER BY id |> SELECT id, part, qty"),
         vec![vec![l(1), l(2), l(3)], vec![l(7), l(1), l(2)]]
     );
     // INSERT … SELECT.
     assert_eq!(
         change(
             &db,
-            "INSERT INTO parts (sku, price) SELECT sku || 'x', price + 1 FROM parts"
+            "FROM parts |> SELECT sku || 'x', price + 1 |> INSERT INTO parts (sku, price)"
         ),
         3
     );
-    assert_eq!(q(&db, "SELECT count(*) FROM parts"), vec![vec![l(6)]]);
+    assert_eq!(q(&db, "FROM parts |> AGGREGATE count(*)"), vec![vec![l(6)]]);
 }
 
 #[test]
@@ -87,52 +93,52 @@ fn constraint_errors_change_nothing() {
     let db = db();
     let before = parts(&db);
     assert_eq!(
-        err(&db, "INSERT INTO parts (id, sku) VALUES (9, 'x')"),
+        err(&db, "VALUES (9, 'x') |> INSERT INTO parts (id, sku)"),
         ("CQ-DML-0007", "428C9")
     );
     assert_eq!(
-        err(&db, "INSERT INTO parts (sku, doubled) VALUES ('x', 1)"),
+        err(&db, "VALUES ('x', 1) |> INSERT INTO parts (sku, doubled)"),
         ("CQ-DML-0007", "428C9")
     );
     assert_eq!(
-        err(&db, "INSERT INTO parts (sku, price) VALUES ('x', -1)"),
+        err(&db, "VALUES ('x', -1) |> INSERT INTO parts (sku, price)"),
         ("CQ-DML-0005", "23514")
     );
     assert_eq!(
-        err(&db, "INSERT INTO parts (sku) VALUES ('x'), ('a')"),
+        err(&db, "VALUES ('x'), ('a') |> INSERT INTO parts (sku)"),
         ("CQ-DML-0003", "23505")
     );
     assert_eq!(
-        err(&db, "INSERT INTO parts (sku) VALUES ('y'), ('y')"),
+        err(&db, "VALUES ('y'), ('y') |> INSERT INTO parts (sku)"),
         ("CQ-DML-0003", "23505")
     );
     assert_eq!(
-        err(&db, "INSERT INTO orders (part, qty) VALUES (99, 1)"),
+        err(&db, "VALUES (99, 1) |> INSERT INTO orders (part, qty)"),
         ("CQ-DML-0004", "23503")
     );
     assert_eq!(
         err(
             &db,
-            "INSERT INTO parts (sku, price) SELECT 'z', CAST(NULL AS INT64) FROM parts"
+            "FROM parts |> SELECT 'z', CAST(NULL AS INT64) |> INSERT INTO parts (sku, price)"
         ),
         ("CQ-DML-0002", "23502")
     );
     assert_eq!(
-        err(&db, "UPDATE parts SET doubled = 1"),
+        err(&db, "FROM parts |> UPDATE SET doubled = 1"),
         ("CQ-DML-0007", "428C9")
     );
     assert_eq!(
-        err(&db, "UPDATE parts SET price = price - 10 - id + 1"),
+        err(&db, "FROM parts |> UPDATE SET price = price - 10 - id + 1"),
         ("CQ-DML-0005", "23514")
     );
     assert_eq!(
-        err(&db, "UPDATE parts SET sku = 'same'"),
+        err(&db, "FROM parts |> UPDATE SET sku = 'same'"),
         ("CQ-DML-0003", "23505")
     );
     assert_eq!(parts(&db), before);
     // A NULL foreign key is not checked.
     assert_eq!(
-        change(&db, "INSERT INTO orders (part, qty) VALUES (NULL, 1)"),
+        change(&db, "VALUES (NULL, 1) |> INSERT INTO orders (part, qty)"),
         1
     );
 }
@@ -141,18 +147,24 @@ fn constraint_errors_change_nothing() {
 fn updates_recompute_generated_columns() {
     let db = db();
     assert_eq!(
-        change(&db, "UPDATE parts SET price = price + 1 WHERE sku = 'a'"),
+        change(
+            &db,
+            "FROM parts |> WHERE sku = 'a' |> UPDATE SET price = price + 1"
+        ),
         1
     );
     assert_eq!(
-        change(&db, "UPDATE parts SET price = 0 WHERE sku = 'none'"),
+        change(
+            &db,
+            "FROM parts |> WHERE sku = 'none' |> UPDATE SET price = 0"
+        ),
         0
     );
     // Swapping two unique keys in one statement is fine.
     assert_eq!(
         change(
             &db,
-            "UPDATE parts SET sku = CASE sku WHEN 'a' THEN 'b' ELSE 'a' END"
+            "FROM parts |> UPDATE SET sku = CASE sku WHEN 'a' THEN 'b' ELSE 'a' END"
         ),
         2
     );
@@ -168,18 +180,18 @@ fn updates_recompute_generated_columns() {
 #[test]
 fn deletes_keep_foreign_keys() {
     let db = db();
-    change(&db, "INSERT INTO orders (part, qty) VALUES (1, 1)");
+    change(&db, "VALUES (1, 1) |> INSERT INTO orders (part, qty)");
     assert_eq!(
-        err(&db, "DELETE FROM parts WHERE id = 1"),
+        err(&db, "FROM parts |> WHERE id = 1 |> DELETE"),
         ("CQ-DML-0004", "23503")
     );
-    assert_eq!(change(&db, "DELETE FROM parts WHERE id = 2"), 1);
-    assert_eq!(change(&db, "DELETE FROM orders"), 1);
-    assert_eq!(change(&db, "DELETE FROM parts WHERE id = 1"), 1);
-    assert_eq!(q(&db, "SELECT count(*) FROM parts"), vec![vec![l(0)]]);
+    assert_eq!(change(&db, "FROM parts |> WHERE id = 2 |> DELETE"), 1);
+    assert_eq!(change(&db, "FROM orders |> DELETE"), 1);
+    assert_eq!(change(&db, "FROM parts |> WHERE id = 1 |> DELETE"), 1);
+    assert_eq!(q(&db, "FROM parts |> AGGREGATE count(*)"), vec![vec![l(0)]]);
     // Identity values aren't reused.
-    change(&db, "INSERT INTO parts (sku) VALUES ('c')");
-    assert_eq!(q(&db, "SELECT id FROM parts"), vec![vec![l(3)]]);
+    change(&db, "VALUES ('c') |> INSERT INTO parts (sku)");
+    assert_eq!(q(&db, "FROM parts |> SELECT id"), vec![vec![l(3)]]);
 }
 
 #[test]
@@ -187,9 +199,9 @@ fn merge_updates_deletes_and_inserts() {
     let db = db();
     change(
         &db,
-        "INSERT INTO incoming (sku, price) VALUES ('a', 0), ('b', 30), ('c', 40)",
+        "VALUES ('a', 0), ('b', 30), ('c', 40) |> INSERT INTO incoming (sku, price)",
     );
-    let sql = "MERGE INTO parts p USING incoming i ON p.sku = i.sku \
+    let sql = "FROM incoming i |> MERGE INTO parts p ON p.sku = i.sku \
                WHEN MATCHED AND i.price = 0 THEN DELETE \
                WHEN MATCHED THEN UPDATE SET price = i.price \
                WHEN NOT MATCHED THEN INSERT (sku, price) VALUES (i.sku, i.price)";
@@ -202,44 +214,23 @@ fn merge_updates_deletes_and_inserts() {
         ]
     );
     // A target row matched by two source rows.
-    change(&db, "INSERT INTO incoming (sku, price) VALUES ('b', 50)");
+    change(&db, "VALUES ('b', 50) |> INSERT INTO incoming (sku, price)");
     assert_eq!(err(&db, sql), ("CQ-DML-0006", "21000"));
     assert_eq!(parts(&db).len(), 2);
 }
 
+/// A change step passes on the rows it changed, as written (JAM-1057 decision 25s): lowering gives `Update` and
+/// `Delete` a `returning` list of every column of the table.
 #[test]
 fn returning_reads_the_rows_as_written() {
     let db = db();
-    // Lower an UPDATE and a DELETE, then give each a RETURNING list over the target's columns.
-    let up = ir_text(&db, "UPDATE parts SET price = 7 WHERE sku = 'a'");
-    let up = with_returning(&up);
+    let up = ir_text(&db, "FROM parts |> WHERE sku = 'a' |> UPDATE SET price = 7");
+    assert!(up.contains("returning("), "{up}");
     let (n, rows) = try_ir_change(&db, &up).unwrap();
     assert_eq!(n, 1);
-    assert_eq!(rows, vec![vec![t("a"), l(7), l(14)]]);
-    let del = ir_text(&db, "DELETE FROM parts WHERE sku = 'b'");
-    let (n, rows) = try_ir_change(&db, &with_returning(&del)).unwrap();
+    assert_eq!(rows, vec![vec![l(1), t("a"), l(7), l(14)]]);
+    let del = ir_text(&db, "FROM parts |> WHERE sku = 'b' |> DELETE");
+    let (n, rows) = try_ir_change(&db, &del).unwrap();
     assert_eq!(n, 1);
-    assert_eq!(rows, vec![vec![t("b"), l(10), l(20)]]);
-}
-
-/// Adds `returning(#2, #3, #4)` (sku, price and doubled of `parts`) to the data change of an IR text.
-fn with_returning(text: &str) -> String {
-    let mut out = Vec::new();
-    for line in text.lines() {
-        if line.contains("= Update ") || line.contains("= Delete ") {
-            out.push(format!("{line} returning(#2, #3, #4)"));
-        } else if line.starts_with("return") {
-            let last = out
-                .iter()
-                .rev()
-                .find(|l: &&String| l.contains("= Update ") || l.contains("= Delete "))
-                .and_then(|l| l.split_whitespace().next())
-                .unwrap()
-                .to_owned();
-            out.push(format!("return {last}"));
-        } else {
-            out.push(line.to_owned());
-        }
-    }
-    out.join("\n") + "\n"
+    assert_eq!(rows, vec![vec![l(2), t("b"), l(10), l(20)]]);
 }

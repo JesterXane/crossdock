@@ -430,6 +430,8 @@ pub fn castable(from: &Type, to: &Type) -> bool {
     match (from, to) {
         (Text, t) | (t, Text) => !graph(t),
         (Json | Document, Json | Document) => true,
+        // Records and arrays convert to documents (decision 25ar).
+        (Record | Array(_) | Multiset(_), Document) => true,
         (Boolean, n) | (n, Boolean) => integer(n).is_some(),
         (Array(x), Array(y)) | (Multiset(x), Multiset(y)) => castable(x, y),
         _ => false,

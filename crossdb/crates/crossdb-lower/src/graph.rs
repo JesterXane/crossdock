@@ -481,7 +481,7 @@ impl Lowerer<'_> {
     }
 
     /// One change per mapped table: a single branch is the result; several are unioned (`UNION ALL`).
-    fn union_branches(
+    pub(crate) fn union_branches(
         &mut self,
         branches: Vec<(NodeId, Vec<OutItem>)>,
         in_cols: &[ColId],

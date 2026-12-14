@@ -47,7 +47,7 @@ fn every_node_reports_the_rows_it_produced() {
     let db = db();
     let rows = analyze(
         &db,
-        "SELECT category, COUNT(*) FROM item WHERE id <= 7 GROUP BY category",
+        "FROM item |> WHERE id <= 7 |> AGGREGATE COUNT(*) GROUP BY category",
     );
     assert_eq!(op(&rows, "Aggregate"), vec![Some(2)], "{rows:?}");
     assert_eq!(op(&rows, "Scan index-range"), vec![Some(7)], "{rows:?}");
@@ -61,7 +61,7 @@ fn a_repeated_inner_side_reports_its_total_over_every_run() {
     let db = db();
     let rows = analyze(
         &db,
-        "SELECT i.sku, l.qty FROM item i JOIN line l ON l.item = i.id WHERE i.id <= 4",
+        "FROM item i |> JOIN line l ON l.item = i.id |> WHERE i.id <= 4 |> SELECT i.sku, l.qty",
     );
     // Four outer items, three lines each: the inner index seek runs four times and returns 12 rows in all.
     assert_eq!(op(&rows, "IndexNestedLoopJoin"), vec![Some(12)], "{rows:?}");
@@ -74,7 +74,7 @@ fn a_node_that_never_ran_is_null_and_one_that_ran_empty_is_zero() {
     let db = db();
     let rows = analyze(
         &db,
-        "SELECT i.sku, l.qty FROM item i JOIN line l ON l.item = i.id WHERE i.id > 100",
+        "FROM item i |> JOIN line l ON l.item = i.id |> WHERE i.id > 100 |> SELECT i.sku, l.qty",
     );
     assert_eq!(op(&rows, "Scan index-range"), vec![Some(0)], "{rows:?}");
     assert_eq!(op(&rows, "Scan index-seek"), vec![None], "{rows:?}");
@@ -84,22 +84,22 @@ fn a_node_that_never_ran_is_null_and_one_that_ran_empty_is_zero() {
 #[test]
 fn a_data_change_is_applied() {
     let db = db();
-    let rows = analyze(&db, "DELETE FROM line WHERE item = 3");
+    let rows = analyze(&db, "FROM line |> WHERE item = 3 |> DELETE");
     assert_eq!(op(&rows, "Scan index-seek"), vec![Some(3)], "{rows:?}");
-    assert_eq!(q(&db, "SELECT COUNT(*) FROM line"), vec![vec![l(27)]]);
+    assert_eq!(q(&db, "FROM line |> AGGREGATE COUNT(*)"), vec![vec![l(27)]]);
 }
 
 #[test]
 fn the_scan_policy_refuses_it_as_it_would_the_statement() {
     let db = db();
-    let e = try_analyze(&db, "SELECT id FROM item WHERE sku = 's1'", true).unwrap_err();
+    let e = try_analyze(&db, "FROM item |> WHERE sku = 's1' |> SELECT id", true).unwrap_err();
     assert_eq!(e.code, "CQ-PLAN-0001", "{e}");
-    let rows = try_analyze(&db, "SELECT sku FROM item WHERE id = 1", true).unwrap();
+    let rows = try_analyze(&db, "FROM item |> WHERE id = 1 |> SELECT sku", true).unwrap();
     assert_eq!(rows[0].1, Some(1), "{rows:?}");
 }
 
-/// The `EXPLAIN ANALYZE` golden files of `crossdb-plan/2` (wiki CrossDB-Plan-Format, "Golden files"): (file stem,
-/// setup, statement). The setup's `INSERT`s run before the statement; crossdb-opt's golden test checks the rest of
+/// The `EXPLAIN ANALYZE` golden files of `crossdb-plan/3` (wiki CrossDB-Plan-Format, "Golden files"): (file stem,
+/// setup, statement). The setup's `VALUES ... |> INSERT INTO` statements run before the statement; crossdb-opt's golden test checks the rest of
 /// each row against plain `EXPLAIN`.
 const GOLDEN: &[(&str, &str, &str)] = &[
     (
@@ -107,23 +107,23 @@ const GOLDEN: &[(&str, &str, &str)] = &[
         "CREATE TABLE item (id BIGINT PRIMARY KEY, sku TEXT NOT NULL);
 CREATE TABLE line (id BIGINT PRIMARY KEY, item BIGINT NOT NULL REFERENCES item (id), qty INT NOT NULL);
 CREATE INDEX line_item ON line (item);
-INSERT INTO item VALUES (1, 'a'), (2, 'b'), (3, 'c');
-INSERT INTO line VALUES (10, 1, 5), (11, 1, 6), (12, 2, 7), (13, 3, 8);",
-        "EXPLAIN ANALYZE SELECT i.sku, l.qty FROM item i JOIN line l ON l.item = i.id WHERE i.id <= 2",
+VALUES (1, 'a'), (2, 'b'), (3, 'c') |> INSERT INTO item;
+VALUES (10, 1, 5), (11, 1, 6), (12, 2, 7), (13, 3, 8) |> INSERT INTO line;",
+        "EXPLAIN ANALYZE FROM item i |> JOIN line l ON l.item = i.id |> WHERE i.id <= 2 |> SELECT i.sku, l.qty",
     ),
     (
         "analyze-never-executed",
         "CREATE TABLE item (id BIGINT PRIMARY KEY, sku TEXT NOT NULL);
 CREATE TABLE line (id BIGINT PRIMARY KEY, item BIGINT NOT NULL REFERENCES item (id), qty INT NOT NULL);
 CREATE INDEX line_item ON line (item);
-INSERT INTO item VALUES (1, 'a');",
-        "EXPLAIN ANALYZE SELECT i.sku, l.qty FROM item i JOIN line l ON l.item = i.id WHERE i.id > 5",
+VALUES (1, 'a') |> INSERT INTO item;",
+        "EXPLAIN ANALYZE FROM item i |> JOIN line l ON l.item = i.id |> WHERE i.id > 5 |> SELECT i.sku, l.qty",
     ),
 ];
 
 fn golden_dir() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../crossdb-opt/golden/crossdb-plan/v2")
+        .join("../crossdb-opt/golden/crossdb-plan/v3")
 }
 
 fn golden_rows(setup: &str, statement: &str) -> String {
@@ -131,13 +131,13 @@ fn golden_rows(setup: &str, statement: &str) -> String {
         .split_inclusive(";\n")
         .chain(std::iter::once(""))
         .filter(|s| !s.trim().is_empty())
-        .partition(|s| s.trim_start().starts_with("INSERT"));
+        .partition(|s| s.trim_start().starts_with("VALUES"));
     let db = Db::new(&ddl.concat());
     for i in inserts {
         change(&db, i.trim().trim_end_matches(';'));
     }
     let body = statement
-        .strip_prefix("EXPLAIN ANALYZE ")
+        .strip_prefix("EXPLAIN ANALYZE")
         .expect("an EXPLAIN ANALYZE statement");
     crossdb_opt::write_rows(&analyze_rows(&db, body))
 }
@@ -152,7 +152,7 @@ fn analyze_golden_files_give_their_actual_rows() {
             std::fs::write(
                 &path,
                 format!(
-                    "crossdb-plan 2\n-- setup\n{setup}\n-- statement\n{statement}\n-- rows\n{rows}"
+                    "crossdb-plan 3\n-- setup\n{setup}\n-- statement\n{statement}\n-- rows\n{rows}"
                 ),
             )
             .unwrap();

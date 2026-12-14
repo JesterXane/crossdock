@@ -691,6 +691,15 @@ impl Lowerer<'_> {
         if *ty == Type::Text {
             return self.lit(Type::Text, Some(Value::Text(s.to_string())), e);
         }
+        // A repeated member fails when the cast runs (CQ-JSON-0001, decision 25at), not folded into a literal.
+        if *ty == Type::Document
+            && matches!(
+                crossdb_types::document::Document::parse_unique(s),
+                Ok((_, Some(_)))
+            )
+        {
+            return self.failing_cast(s, ty.clone(), e);
+        }
         match Value::parse(ty, s) {
             Ok(v) => self.lit(ty.clone(), Some(v), e),
             Err(_) => self.failing_cast(s, ty.clone(), e),

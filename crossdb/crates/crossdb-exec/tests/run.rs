@@ -225,11 +225,11 @@ fn db() -> Arc<Db> {
 fn scan_filter_project_limit_and_order() {
     let db = db();
     assert_eq!(
-        sorted(q(&db, "SELECT id, qty * 2 FROM orders WHERE qty > 3")),
+        sorted(q(&db, "FROM orders |> WHERE qty > 3 |> SELECT id, qty * 2")),
         vec![vec![i(10), i(10)], vec![i(12), i(14)], vec![i(15), i(8)]]
     );
     assert_eq!(
-        q(&db, "SELECT id FROM orders ORDER BY qty DESC"),
+        q(&db, "FROM orders |> ORDER BY qty DESC |> SELECT id"),
         vec![
             vec![i(12)],
             vec![i(10)],
@@ -240,22 +240,31 @@ fn scan_filter_project_limit_and_order() {
         ]
     );
     assert_eq!(
-        q(&db, "SELECT id FROM orders ORDER BY qty LIMIT 2 OFFSET 1"),
+        q(
+            &db,
+            "FROM orders |> ORDER BY qty |> LIMIT 2 OFFSET 1 |> SELECT id"
+        ),
         vec![vec![i(14)], vec![i(11)]]
     );
-    assert_eq!(q(&db, "SELECT id FROM orders LIMIT 4").len(), 4);
-    assert_eq!(q(&db, "SELECT id FROM orders LIMIT 2 OFFSET 5").len(), 1);
+    assert_eq!(q(&db, "FROM orders |> LIMIT 4 |> SELECT id").len(), 4);
+    assert_eq!(
+        q(&db, "FROM orders |> LIMIT 2 OFFSET 5 |> SELECT id").len(),
+        1
+    );
     assert_eq!(
         q(
             &db,
-            "SELECT note FROM orders ORDER BY note NULLS FIRST LIMIT 2"
+            "FROM orders |> ORDER BY note NULLS FIRST |> LIMIT 2 |> SELECT note"
         ),
         vec![vec![None], vec![t("a")]]
     );
     // Top-N over the big table, and a full sort of it.
-    let top = q(&db, "SELECT id FROM big ORDER BY tag DESC, id LIMIT 3");
+    let top = q(
+        &db,
+        "FROM big |> ORDER BY tag DESC, id |> LIMIT 3 |> SELECT id",
+    );
     assert_eq!(top.len(), 3);
-    let all = q(&db, "SELECT id, tag FROM big ORDER BY tag DESC, id");
+    let all = q(&db, "FROM big |> ORDER BY tag DESC, id |> SELECT id, tag");
     assert_eq!(all.len(), 60_000);
     assert_eq!(
         top,
@@ -265,11 +274,11 @@ fn scan_filter_project_limit_and_order() {
             .collect::<Vec<_>>()
     );
     assert!(all.windows(2).all(|w| w[0][1].as_ref().map(|v| v.to_text()) >= w[1][1].as_ref().map(|v| v.to_text())));
-    assert_eq!(q(&db, "SELECT 1 + 2"), vec![vec![i(3)]]);
+    assert_eq!(q(&db, "VALUES (1 + 2)"), vec![vec![i(3)]]);
     assert_eq!(
         sorted(q(
             &db,
-            "SELECT * FROM (VALUES (1, 'x'), (2, 'y')) AS v (a, b) WHERE a > 1"
+            "VALUES (1 AS a, 'x' AS b), (2 AS a, 'y' AS b) |> WHERE a > 1"
         )),
         vec![vec![i(2), t("y")]]
     );
@@ -281,7 +290,7 @@ fn hash_joins_of_every_kind() {
     assert_eq!(
         sorted(q(
             &db,
-            "SELECT o.id, p.name FROM orders o JOIN parts p ON p.id = o.part AND o.qty > 2"
+            "FROM orders o |> JOIN parts p ON p.id = o.part AND o.qty > 2 |> SELECT o.id, p.name"
         )),
         vec![
             vec![i(10), t("bolt")],
@@ -292,45 +301,45 @@ fn hash_joins_of_every_kind() {
     assert_eq!(
         sorted(q(
             &db,
-            "SELECT o.id, p.name FROM orders o LEFT JOIN parts p ON p.id = o.part"
+            "FROM orders o |> LEFT JOIN parts p ON p.id = o.part |> SELECT o.id, p.name"
         ))
         .len(),
         6
     );
     let right = sorted(q(
         &db,
-        "SELECT o.id, p.id FROM orders o RIGHT JOIN parts p ON p.id = o.part",
+        "FROM orders o |> RIGHT JOIN parts p ON p.id = o.part |> SELECT o.id, p.id",
     ));
     assert!(right.contains(&vec![None, i(4)]));
     assert_eq!(right.len(), 5);
     let full = sorted(q(
         &db,
-        "SELECT o.id, p.id FROM orders o FULL JOIN parts p ON p.id = o.part",
+        "FROM orders o |> FULL JOIN parts p ON p.id = o.part |> SELECT o.id, p.id",
     ));
     assert_eq!(full.len(), 7);
     assert!(full.contains(&vec![i(14), None]) && full.contains(&vec![None, i(4)]));
     assert_eq!(
         sorted(q(
             &db,
-            "SELECT p.id FROM parts p WHERE EXISTS (SELECT 1 FROM orders o WHERE o.part = p.id AND o.qty > 4)"
+            "FROM parts p |> WHERE EXISTS (FROM orders o |> WHERE o.part = p.id AND o.qty > 4 |> SELECT 1) |> SELECT p.id"
         )),
         vec![vec![i(1)], vec![i(2)]]
     );
     assert_eq!(
         sorted(q(
             &db,
-            "SELECT p.id FROM parts p WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.part = p.id)"
+            "FROM parts p |> WHERE NOT EXISTS (FROM orders o |> WHERE o.part = p.id |> SELECT 1) |> SELECT p.id"
         )),
         vec![vec![i(4)]]
     );
     assert_eq!(
-        q(&db, "SELECT COUNT(*) FROM parts CROSS JOIN orders"),
+        q(&db, "FROM parts |> CROSS JOIN orders |> AGGREGATE COUNT(*)"),
         vec![vec![l(24)]]
     );
     // A join of two large inputs.
     let n = q(
         &db,
-        "SELECT COUNT(*), SUM(b.val) FROM big b JOIN other o ON o.grp = b.grp",
+        "FROM big b |> JOIN other o ON o.grp = b.grp |> AGGREGATE COUNT(*), SUM(b.val)",
     );
     let expect: i64 = (0..60_000i64)
         .map(|k| {
@@ -347,7 +356,7 @@ fn aggregates_distinct_and_set_operations() {
     assert_eq!(
         sorted(q(
             &db,
-            "SELECT part, COUNT(*), SUM(qty), MIN(note) FROM orders GROUP BY part"
+            "FROM orders |> AGGREGATE COUNT(*), SUM(qty), MIN(note) GROUP BY part"
         )),
         sorted(vec![
             vec![i(1), l(2), Some(Value::Int128(8)), t("a")],
@@ -368,48 +377,51 @@ fn aggregates_distinct_and_set_operations() {
     assert_eq!(
         q(
             &db,
-            "SELECT part, SUM(qty) AS units FROM orders GROUP BY part ORDER BY units DESC"
+            "FROM orders |> AGGREGATE SUM(qty) AS units GROUP BY part |> ORDER BY units DESC"
         ),
         by_units
     );
     assert_eq!(
         q(
             &db,
-            "SELECT part, SUM(qty) AS units FROM orders GROUP BY part ORDER BY 2 DESC"
+            "FROM orders |> AGGREGATE SUM(qty) AS units GROUP BY part |> ORDER BY units DESC"
         ),
         by_units
     );
     assert_eq!(
         q(
             &db,
-            "SELECT part, COUNT(*) AS n FROM orders GROUP BY part ORDER BY n DESC, part LIMIT 1"
+            "FROM orders |> AGGREGATE COUNT(*) AS n GROUP BY part |> ORDER BY n DESC, part |> LIMIT 1"
         ),
         vec![vec![i(1), l(2)]]
     );
     assert_eq!(
-        q(&db, "SELECT COUNT(*), SUM(v) FROM empty"),
+        q(&db, "FROM empty |> AGGREGATE COUNT(*), SUM(v)"),
         vec![vec![l(0), None]]
     );
     assert_eq!(
         q(
             &db,
-            "SELECT STRING_AGG(note, ',' ORDER BY qty DESC) FILTER (WHERE qty > 2) FROM orders"
+            "FROM orders |> AGGREGATE STRING_AGG(note, ',' ORDER BY qty DESC) FILTER (WHERE qty > 2)"
         ),
         vec![vec![t("b,a,e")]]
     );
     assert_eq!(
         q(
             &db,
-            "SELECT PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY qty) FROM orders"
+            "FROM orders |> AGGREGATE PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY qty)"
         ),
         vec![vec![i(3)]]
     );
     assert_eq!(
-        sorted(q(&db, "SELECT DISTINCT kind FROM parts")),
+        sorted(q(&db, "FROM parts |> SELECT DISTINCT kind")),
         vec![vec![None], vec![t("metal")], vec![t("plastic")]]
     );
     assert_eq!(
-        sorted(q(&db, "SELECT part FROM orders UNION SELECT id FROM parts")),
+        sorted(q(
+            &db,
+            "FROM orders |> SELECT part |> UNION (FROM parts |> SELECT id)"
+        )),
         sorted(vec![
             vec![None],
             vec![i(1)],
@@ -422,39 +434,39 @@ fn aggregates_distinct_and_set_operations() {
     assert_eq!(
         q(
             &db,
-            "SELECT COUNT(*) FROM (SELECT part FROM orders UNION ALL SELECT id FROM parts) AS u"
+            "FROM (FROM orders |> SELECT part |> UNION ALL (FROM parts |> SELECT id)) AS u |> AGGREGATE COUNT(*)"
         ),
         vec![vec![l(10)]]
     );
     assert_eq!(
         sorted(q(
             &db,
-            "SELECT part FROM orders INTERSECT SELECT id FROM parts"
+            "FROM orders |> SELECT part |> INTERSECT (FROM parts |> SELECT id)"
         )),
         vec![vec![i(1)], vec![i(2)], vec![i(3)]]
     );
     assert_eq!(
         sorted(q(
             &db,
-            "SELECT part FROM orders INTERSECT ALL SELECT part FROM orders WHERE qty > 2"
+            "FROM orders |> SELECT part |> INTERSECT ALL (FROM orders |> WHERE qty > 2 |> SELECT part)"
         )),
         sorted(vec![vec![i(1)], vec![i(1)], vec![i(2)], vec![i(9)]])
     );
     assert_eq!(
         sorted(q(
             &db,
-            "SELECT id FROM parts EXCEPT SELECT part FROM orders"
+            "FROM parts |> SELECT id |> EXCEPT (FROM orders |> SELECT part)"
         )),
         vec![vec![i(4)]]
     );
     assert_eq!(
         sorted(q(
             &db,
-            "SELECT part FROM orders EXCEPT ALL SELECT id FROM parts"
+            "FROM orders |> SELECT part |> EXCEPT ALL (FROM parts |> SELECT id)"
         )),
         sorted(vec![vec![None], vec![i(1)], vec![i(9)]])
     );
-    let groups = q(&db, "SELECT grp, COUNT(*), SUM(val) FROM big GROUP BY grp");
+    let groups = q(&db, "FROM big |> AGGREGATE COUNT(*), SUM(val) GROUP BY grp");
     assert_eq!(groups.len(), 997);
     let total: i64 = groups
         .iter()
@@ -470,30 +482,36 @@ fn aggregates_distinct_and_set_operations() {
 fn index_seeks_ranges_and_nested_loop_joins() {
     let db = db();
     assert_eq!(
-        q(&db, "SELECT qty FROM orders WHERE id = 12"),
+        q(&db, "FROM orders |> WHERE id = 12 |> SELECT qty"),
         vec![vec![i(7)]]
     );
     assert_eq!(
-        sorted(q(&db, "SELECT id FROM orders WHERE id > 12 AND id <= 14")),
+        sorted(q(
+            &db,
+            "FROM orders |> WHERE id > 12 AND id <= 14 |> SELECT id"
+        )),
         vec![vec![i(13)], vec![i(14)]]
     );
     assert_eq!(
-        sorted(q(&db, "SELECT id FROM big WHERE id BETWEEN 100 AND 103")),
+        sorted(q(
+            &db,
+            "FROM big |> WHERE id BETWEEN 100 AND 103 |> SELECT id"
+        )),
         vec![vec![i(100)], vec![i(101)], vec![i(102)], vec![i(103)]]
     );
     assert_eq!(
-        q(&db, "SELECT id FROM orders WHERE id = NULL"),
+        q(&db, "FROM orders |> WHERE id = NULL |> SELECT id"),
         Vec::<Row>::new()
     );
     assert_eq!(
-        sorted(q(&db, "SELECT id FROM orders WHERE part = 1")),
+        sorted(q(&db, "FROM orders |> WHERE part = 1 |> SELECT id")),
         vec![vec![i(10)], vec![i(11)]]
     );
     // An index nested-loop join: the parts side is read by its primary key for each order.
     assert_eq!(
         sorted(q(
             &db,
-            "SELECT o.id, p.name FROM orders o JOIN parts p ON p.id = o.part WHERE o.id < 13"
+            "FROM orders o |> JOIN parts p ON p.id = o.part |> WHERE o.id < 13 |> SELECT o.id, p.name"
         )),
         vec![
             vec![i(10), t("bolt")],
@@ -504,7 +522,7 @@ fn index_seeks_ranges_and_nested_loop_joins() {
     assert_eq!(
         sorted(q(
             &db,
-            "SELECT o.id, p.name FROM orders o LEFT JOIN parts p ON p.id = o.part WHERE o.id >= 14"
+            "FROM orders o |> LEFT JOIN parts p ON p.id = o.part |> WHERE o.id >= 14 |> SELECT o.id, p.name"
         )),
         vec![vec![i(14), None], vec![i(15), None]]
     );
@@ -516,18 +534,18 @@ fn subqueries_through_apply() {
     assert_eq!(
         sorted(q(
             &db,
-            "SELECT id FROM orders WHERE part IN (SELECT id FROM parts WHERE kind = 'metal')"
+            "FROM orders |> WHERE part IN (FROM parts |> WHERE kind = 'metal' |> SELECT id) |> SELECT id"
         )),
         vec![vec![i(10)], vec![i(11)], vec![i(12)]]
     );
     assert_eq!(
         sorted(q(
             &db,
-            "SELECT id, (SELECT MAX(qty) FROM orders o2 WHERE o2.part = o.part) FROM orders o WHERE id < 13"
+            "FROM orders o |> WHERE id < 13 |> SELECT id, (FROM orders o2 |> WHERE o2.part = o.part |> AGGREGATE MAX(qty))"
         )),
         vec![vec![i(10), i(5)], vec![i(11), i(5)], vec![i(12), i(7)]]
     );
-    let e = try_q(&db, "SELECT id, (SELECT qty FROM orders) FROM parts").unwrap_err();
+    let e = try_q(&db, "FROM parts |> SELECT id, (FROM orders |> SELECT qty)").unwrap_err();
     assert_eq!(e.code, "CQ-RUN-0008");
 }
 
@@ -568,7 +586,7 @@ fn spills(db: &Arc<Db>, sql: &str, small: u64, op: &str, ordered: bool) {
 #[test]
 fn the_nested_loop_join_reads_its_inner_rows_in_memory() {
     let db = db();
-    let sql = "SELECT o.id, b.val FROM other o JOIN big b ON b.id = o.id";
+    let sql = "FROM other o |> JOIN big b ON b.id = o.id |> SELECT o.id, b.val";
     let want = sorted(q(&db, sql));
     assert_eq!(want.len(), 20_000);
     std::thread::Builder::new()
@@ -600,7 +618,7 @@ fn the_hash_join_spills_partitions() {
     let db = db();
     spills(
         &db,
-        "SELECT b.id, o.id FROM big b JOIN other o ON o.w = b.val",
+        "FROM big b |> JOIN other o ON o.w = b.val |> SELECT b.id, o.id",
         512 * 1024,
         "hash join",
         false,
@@ -608,7 +626,7 @@ fn the_hash_join_spills_partitions() {
     // Too little memory for any partition: they are split again.
     spills(
         &db,
-        "SELECT b.id, o.id FROM big b LEFT JOIN other o ON o.w = b.val AND o.grp > 5",
+        "FROM big b |> LEFT JOIN other o ON o.w = b.val AND o.grp > 5 |> SELECT b.id, o.id",
         96 * 1024,
         "hash join",
         false,
@@ -620,14 +638,14 @@ fn the_hash_aggregation_spills_states() {
     let db = db();
     spills(
         &db,
-        "SELECT tag, COUNT(*), SUM(val), MAX(id) FROM big GROUP BY tag",
+        "FROM big |> AGGREGATE COUNT(*), SUM(val), MAX(id) GROUP BY tag",
         512 * 1024,
         "hash aggregate",
         false,
     );
     spills(
         &db,
-        "SELECT grp, STRING_AGG(tag, ',' ORDER BY id) FROM big GROUP BY grp",
+        "FROM big |> AGGREGATE STRING_AGG(tag, ',' ORDER BY id) GROUP BY grp",
         512 * 1024,
         "hash aggregate",
         false,
@@ -639,7 +657,7 @@ fn the_sort_spills_runs() {
     let db = db();
     spills(
         &db,
-        "SELECT id, tag FROM big ORDER BY tag, id",
+        "FROM big |> ORDER BY tag, id |> SELECT id, tag",
         512 * 1024,
         "sort",
         true,
@@ -707,7 +725,7 @@ fn cancellation_frees_grants_and_spill_files() {
             };
             let e = db
                 .run_on(
-                    "SELECT id, tag FROM big ORDER BY tag",
+                    "FROM big |> ORDER BY tag |> SELECT id, tag",
                     &ThreadWorkers(2),
                     o,
                     &wrapped,
@@ -721,7 +739,7 @@ fn cancellation_frees_grants_and_spill_files() {
             let (mut o, _, _, _) = opts(PLENTY);
             o.cancel = CancelToken::new(Some(std::time::Instant::now()));
             let e = db
-                .run_with("SELECT COUNT(*) FROM big", &ThreadWorkers(2), o)
+                .run_with("FROM big |> AGGREGATE COUNT(*)", &ThreadWorkers(2), o)
                 .unwrap_err();
             assert_eq!(e.code, "CQ-EXEC-0001");
         })
@@ -749,7 +767,7 @@ fn runs_on_the_runtime_cores_with_progress() {
                 let mut cat = db2.cat.clone();
                 let mut session = Session::default();
                 let st = bind_script(
-                    "SELECT grp, COUNT(*) FROM big WHERE val > 30 GROUP BY grp",
+                    "FROM big |> WHERE val > 30 |> AGGREGATE COUNT(*) GROUP BY grp",
                     &mut cat,
                     &mut session,
                     &[],
@@ -788,14 +806,14 @@ fn refused_scans_and_unsupported_operators() {
             let (mut o, _, _, _) = opts(PLENTY);
             o.forbid_scans = true;
             let e = db
-                .run_with("SELECT id FROM orders WHERE qty = 3", &ThreadWorkers(1), o)
+                .run_with("FROM orders |> WHERE qty = 3 |> SELECT id", &ThreadWorkers(1), o)
                 .unwrap_err();
             assert_eq!(e.code, "CQ-PLAN-0001");
             let (mut o, _, _, _) = opts(PLENTY);
             o.forbid_scans = true;
             let (rows, names) = db
                 .run_with(
-                    "SELECT id, qty FROM orders WHERE id = 13",
+                    "FROM orders |> WHERE id = 13 |> SELECT id, qty",
                     &ThreadWorkers(1),
                     o,
                 )
@@ -834,10 +852,11 @@ fn window_functions_and_frames() {
     // qty by id: 10:5, 11:3, 12:7, 13:1, 14:2, 15:4.
     let r = q(
         &db,
-        "SELECT id, ROW_NUMBER() OVER (ORDER BY id), SUM(qty) OVER (ORDER BY id), LAG(qty) OVER (ORDER BY id), \
-         LEAD(qty, 2, 0) OVER (ORDER BY id), NTILE(4) OVER (ORDER BY id), LAST_VALUE(qty) OVER (ORDER BY id), \
+        "FROM orders |> ORDER BY id |> SELECT id, ROW_NUMBER() OVER (ORDER BY id), SUM(qty) OVER (ORDER BY id), \
+         LAG(qty) OVER (ORDER BY id), LEAD(qty, 2, 0) OVER (ORDER BY id), NTILE(4) OVER (ORDER BY id), \
+         LAST_VALUE(qty) OVER (ORDER BY id), \
          NTH_VALUE(qty, 2) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) \
-         FROM orders ORDER BY id",
+         |> ORDER BY id",
     );
     assert_eq!(col(&r, 1), n(&[1, 2, 3, 4, 5, 6]));
     assert_eq!(col(&r, 2), h(&[5, 8, 15, 16, 18, 22]), "{r:?}");
@@ -848,10 +867,10 @@ fn window_functions_and_frames() {
     assert_eq!(col(&r, 7), vec![i(3); 6]);
     let r = q(
         &db,
-        "SELECT id, COUNT(*) OVER (PARTITION BY part), FIRST_VALUE(qty) OVER (PARTITION BY part ORDER BY id), \
+        "FROM (FROM orders |> SELECT id, part, qty, CASE WHEN qty > 3 THEN 1 ELSE 2 END AS kind_rank) AS o \
+         |> SELECT id, COUNT(*) OVER (PARTITION BY part), FIRST_VALUE(qty) OVER (PARTITION BY part ORDER BY id), \
          RANK() OVER (ORDER BY kind_rank), DENSE_RANK() OVER (ORDER BY kind_rank), \
-         PERCENT_RANK() OVER (ORDER BY id), CUME_DIST() OVER (ORDER BY id) \
-         FROM (SELECT id, part, qty, CASE WHEN qty > 3 THEN 1 ELSE 2 END AS kind_rank FROM orders) AS o ORDER BY id",
+         PERCENT_RANK() OVER (ORDER BY id), CUME_DIST() OVER (ORDER BY id) |> ORDER BY id",
     );
     assert_eq!(col(&r, 1), n(&[2, 2, 1, 1, 1, 1]));
     assert_eq!(col(&r, 2), vec![i(5), i(5), i(7), i(1), i(2), i(4)]);
@@ -868,13 +887,12 @@ fn window_functions_and_frames() {
     // Frames: ROWS with EXCLUDE, RANGE with offsets in both directions, GROUPS.
     let r = q(
         &db,
-        "SELECT id, SUM(qty) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING), \
+        "FROM orders |> SELECT id, SUM(qty) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING), \
          SUM(qty) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE CURRENT ROW), \
          COUNT(*) OVER (ORDER BY qty RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING), \
          SUM(qty) OVER (ORDER BY qty GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW), \
          SUM(qty) OVER (ORDER BY qty DESC RANGE BETWEEN 2 PRECEDING AND CURRENT ROW), \
-         COUNT(*) OVER (ORDER BY id ROWS BETWEEN 3 FOLLOWING AND 5 FOLLOWING) \
-         FROM orders ORDER BY id",
+         COUNT(*) OVER (ORDER BY id ROWS BETWEEN 3 FOLLOWING AND 5 FOLLOWING) |> ORDER BY id",
     );
     assert_eq!(col(&r, 1), h(&[8, 15, 11, 10, 7, 6]), "{r:?}");
     assert_eq!(col(&r, 2), h(&[3, 12, 4, 9, 5, 2]));
@@ -885,10 +903,10 @@ fn window_functions_and_frames() {
     // EXCLUDE GROUP and TIES over peers: kind_rank 1 for ids 10, 12, 15 and 2 for 11, 13, 14.
     let r = q(
         &db,
-        "SELECT id, COUNT(*) OVER (ORDER BY k ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE GROUP), \
+        "FROM (FROM orders |> SELECT id, qty, CASE WHEN qty > 3 THEN 1 ELSE 2 END AS k) AS o \
+         |> SELECT id, COUNT(*) OVER (ORDER BY k ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE GROUP), \
          COUNT(*) OVER (ORDER BY k ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES), \
-         SUM(qty) OVER (ORDER BY k) \
-         FROM (SELECT id, qty, CASE WHEN qty > 3 THEN 1 ELSE 2 END AS k FROM orders) AS o ORDER BY id",
+         SUM(qty) OVER (ORDER BY k) |> ORDER BY id",
     );
     assert_eq!(col(&r, 1), n(&[3; 6]));
     assert_eq!(col(&r, 2), n(&[4; 6]));
@@ -896,26 +914,28 @@ fn window_functions_and_frames() {
     // RANGE over a date key with an interval offset.
     let r = q(
         &db,
-        "SELECT d, COUNT(*) OVER (ORDER BY d RANGE BETWEEN INTERVAL '1' DAY PRECEDING AND CURRENT ROW) \
-         FROM (VALUES (DATE '2026-01-01'), (DATE '2026-01-02'), (DATE '2026-01-04')) AS v(d) ORDER BY d",
+        "VALUES (DATE '2026-01-01' AS d), (DATE '2026-01-02' AS d), (DATE '2026-01-04' AS d) \
+         |> SELECT d, COUNT(*) OVER (ORDER BY d RANGE BETWEEN INTERVAL '1' DAY PRECEDING AND CURRENT ROW) |> ORDER BY d",
     );
     assert_eq!(col(&r, 1), n(&[1, 2, 1]), "{r:?}");
     // Run-time errors.
     let code = |sql: &str| try_q(&db, sql).unwrap_err().code;
     assert_eq!(
-        code("SELECT NTILE(0) OVER (ORDER BY id) FROM orders"),
+        code("FROM orders |> SELECT NTILE(0) OVER (ORDER BY id)"),
         "CQ-RUN-0012"
     );
     assert_eq!(
-        code("SELECT NTH_VALUE(qty, 0) OVER (ORDER BY id) FROM orders"),
+        code("FROM orders |> SELECT NTH_VALUE(qty, 0) OVER (ORDER BY id)"),
         "CQ-RUN-0013"
     );
     assert_eq!(
-        code("SELECT SUM(qty) OVER (ORDER BY id ROWS CAST(NULL AS BIGINT) PRECEDING) FROM orders"),
+        code(
+            "FROM orders |> SELECT SUM(qty) OVER (ORDER BY id ROWS CAST(NULL AS BIGINT) PRECEDING)"
+        ),
         "CQ-RUN-0019"
     );
     assert_eq!(
-        code("SELECT SUM(qty) OVER (ORDER BY id ROWS 0 - 1 PRECEDING) FROM orders"),
+        code("FROM orders |> SELECT SUM(qty) OVER (ORDER BY id ROWS 0 - 1 PRECEDING)"),
         "CQ-RUN-0018"
     );
 }
@@ -925,7 +945,7 @@ fn the_window_sort_spills() {
     let db = db();
     spills(
         &db,
-        "SELECT id, SUM(val) OVER (PARTITION BY grp ORDER BY id), ROW_NUMBER() OVER (PARTITION BY grp ORDER BY id) FROM big",
+        "FROM big |> SELECT id, SUM(val) OVER (PARTITION BY grp ORDER BY id), ROW_NUMBER() OVER (PARTITION BY grp ORDER BY id)",
         1 << 20,
         "sort",
         false,
@@ -1119,19 +1139,19 @@ fn operator_metrics_count_rows_out_hash_tables_runs_trees_and_writes() {
                 db.run_metered(sql, &ThreadWorkers(4), o, db.tables.as_ref(), Some(&m))
             };
             // A hash join (orders.note has no index), a merge join, a sort, a framed window and a hash aggregate.
-            run("SELECT o.id, p.name FROM orders o JOIN parts p ON p.name = o.note").unwrap();
-            run("SELECT s.id, t.id FROM (SELECT id FROM parts ORDER BY id) s \
-                 JOIN (SELECT id, part FROM orders ORDER BY part) t ON s.id = t.part")
+            run("FROM orders o |> JOIN parts p ON p.name = o.note |> SELECT o.id, p.name").unwrap();
+            run("FROM (FROM parts |> ORDER BY id |> SELECT id) s \
+                 |> JOIN (FROM orders |> ORDER BY part |> SELECT id, part) t ON s.id = t.part |> SELECT s.id, t.id")
             .unwrap();
-            run("SELECT id, SUM(qty) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM orders")
+            run("FROM orders |> SELECT id, SUM(qty) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)")
                 .unwrap();
-            run("SELECT kind, COUNT(*) FROM parts GROUP BY kind").unwrap();
+            run("FROM parts |> AGGREGATE COUNT(*) GROUP BY kind").unwrap();
             // Writes, and a statement that fails on the primary key.
-            run("INSERT INTO empty VALUES (1, 10), (2, 20), (3, 30)").unwrap();
-            run("UPDATE empty SET v = v + 1 WHERE id >= 2").unwrap();
-            run("DELETE FROM empty WHERE id = 1").unwrap();
+            run("VALUES (1, 10), (2, 20), (3, 30) |> INSERT INTO empty").unwrap();
+            run("FROM empty |> WHERE id >= 2 |> UPDATE SET v = v + 1").unwrap();
+            run("FROM empty |> WHERE id = 1 |> DELETE").unwrap();
             assert_eq!(
-                run("INSERT INTO empty VALUES (2, 0)").unwrap_err().sqlstate,
+                run("VALUES (2, 0) |> INSERT INTO empty").unwrap_err().sqlstate,
                 "23505"
             );
             let snap = registry.snapshot(1).points;
@@ -1213,14 +1233,14 @@ fn execution_metrics_count_operators_spills_errors_and_cancels() {
                 }
                 db.run_metered(sql, &ThreadWorkers(4), o, db.tables.as_ref(), Some(&m))
             };
-            run("SELECT id, tag FROM big ORDER BY tag", 1 << 20, false).unwrap();
+            run("FROM big |> ORDER BY tag |> SELECT id, tag", 1 << 20, false).unwrap();
             assert_eq!(
-                run("SELECT qty / (qty - qty) FROM orders", PLENTY, false)
+                run("FROM orders |> SELECT qty / (qty - qty)", PLENTY, false)
                     .unwrap_err()
                     .code,
                 "CQ-RUN-0001"
             );
-            run("SELECT id FROM big", PLENTY, true).unwrap_err();
+            run("FROM big |> SELECT id", PLENTY, true).unwrap_err();
             let snap = registry.snapshot(1).points;
             let find = |name: &str, attrs: &[Field]| {
                 snap.iter()

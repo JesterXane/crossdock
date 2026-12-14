@@ -409,6 +409,9 @@ impl Lowerer<'_> {
     fn values(&mut self, rel: &bound::Rel, rows: usize) -> Result<(NodeId, Vec<ColId>)> {
         let span = rel.span;
         let width = rel.columns.len();
+        if rel.exprs.iter().any(|e| self.has_subquery(*e)) {
+            return self.values_with_subqueries(rel, rows);
+        }
         let mut cols = Vec::new();
         for c in &rel.columns {
             cols.push(self.new_col(c, span)?);
@@ -430,6 +433,41 @@ impl Lowerer<'_> {
             span,
         )?;
         Ok((n, cols))
+    }
+
+    /// `VALUES` whose rows hold a subquery: each row is a `Project` over a one-row, no-column `Values`, so its
+    /// subqueries become `Apply`s over that row, and the rows are a `UNION ALL`.
+    fn values_with_subqueries(
+        &mut self,
+        rel: &bound::Rel,
+        rows: usize,
+    ) -> Result<(NodeId, Vec<ColId>)> {
+        let span = rel.span;
+        let width = rel.columns.len();
+        let mut branches = Vec::new();
+        for r in 0..rows {
+            let mut input = self.node(
+                Op::Values {
+                    cols: vec![],
+                    rows: vec![vec![]],
+                },
+                vec![],
+                span,
+            )?;
+            let mut out = Vec::new();
+            for (e, c) in rel.exprs[r * width..(r + 1) * width]
+                .iter()
+                .zip(&rel.columns)
+            {
+                let x = self.expr(*e, &mut input)?;
+                let col = self.new_col(c, span)?;
+                out.push(OutItem { col, expr: Some(x) });
+            }
+            let p = self.node(Op::Project { out: out.clone() }, vec![input], span)?;
+            branches.push((p, out));
+        }
+        let in_cols: Vec<ColId> = branches[0].1.iter().map(|o| o.col).collect();
+        self.union_branches(branches, &in_cols, rel, span)
     }
 
     /// `WHERE`: a top-level `EXISTS`, `NOT EXISTS` or `IN` conjunct is a `semi` or `anti` `Apply`; the other

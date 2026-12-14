@@ -121,7 +121,13 @@ pub fn cast(v: &Value, from: &Type, to: &Type, env: &CastEnv) -> Result<Value> {
             Value::Json(s.clone())
         }
         (Value::Text(s), Type::Document) | (Value::Json(s), Type::Document) => {
-            Value::Document(Document::parse(s).map_err(|e| ExecError::json_invalid(e.to_string()))?)
+            Value::Document(document(s)?)
+        }
+        // A record or array becomes a document (decision 25ar); a repeated key fails (decision 25at).
+        (Value::Record(_) | Value::Array(_) | Value::Multiset(_), Type::Document) => {
+            let mut s = String::new();
+            super::doc::write_value(Some(v), &mut s);
+            Value::Document(document(&s)?)
         }
         (Value::Document(d), Type::Json) => Value::Json(d.to_text()),
         (Value::Text(s), _) if !matches!(to, Type::Array(_) | Type::Multiset(_) | Type::Row(_)) => {
@@ -161,6 +167,18 @@ pub fn cast(v: &Value, from: &Type, to: &Type, env: &CastEnv) -> Result<Value> {
         _ if v.check(to).is_ok() => v.clone(),
         _ => return Err(mismatch(v, to)),
     })
+}
+
+/// JSON text as a DOCUMENT: invalid JSON is `CQ-JSON-0002`, and a member name repeated in one object is
+/// `CQ-JSON-0001` (decision 25at), where no member is silently dropped.
+fn document(s: &str) -> Result<Document> {
+    match Document::parse_unique(s) {
+        Ok((d, None)) => Ok(d),
+        Ok((_, Some(name))) => Err(ExecError::json_duplicate_key(format!(
+            "the key '{name}' is repeated"
+        ))),
+        Err(e) => Err(ExecError::json_invalid(e.to_string())),
+    }
 }
 
 fn mismatch(v: &Value, to: &Type) -> ExecError {

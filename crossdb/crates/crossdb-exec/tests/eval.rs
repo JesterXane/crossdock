@@ -1,4 +1,4 @@
-//! The evaluator on real CrossQL: each case binds `SELECT <expr> FROM t`, lowers it to DB 37's IR, compiles the
+//! The evaluator on real CrossQL: each case binds `FROM t |> SELECT <expr>`, lowers it to DB 37's IR, compiles the
 //! projection and evaluates it on one row of `t`.
 #![forbid(unsafe_code)]
 
@@ -47,7 +47,7 @@ fn eval_with(expr: &str, env: Env) -> Result<Option<Value>, String> {
         .spawn(move || {
             let mut cat = MemoryCatalog::new();
             let mut session = Session::default();
-            let src = format!("{SCHEMA};\nSELECT {expr} FROM t");
+            let src = format!("{SCHEMA};\nFROM t |> SELECT {expr}");
             let st = bind_script(&src, &mut cat, &mut session, &[], &AllowAll)
                 .map_err(|e| format!("{e:?}"))?
                 .pop()
@@ -71,6 +71,54 @@ fn eval_with(expr: &str, env: Env) -> Result<Option<Value>, String> {
         .unwrap()
         .join()
         .unwrap()
+}
+
+/// The scan of [`row`] in IR text (crossdb-ir-text 2), as lowering writes it for `FROM t`.
+const IR_SCAN: &str = r#"crossdb-ir-text 2
+col #1 "id" INT32 not-null base t.id
+col #2 "n" INT32 null base t.n
+col #3 "x" INT64 null base t.x
+col #4 "d" DECIMAL(10, 2) null base t.d
+col #5 "f" FLOAT64 null base t.f
+col #6 "s" TEXT null base t.s
+col #7 "ci" TEXT null collate "Latin1_General_CI_AS" base t.ci
+col #8 "ts" TIMESTAMP null base t.ts
+col #9 "dt" DATE null base t.dt
+col #10 "doc" DOCUMENT null base t.doc
+col #11 "arr" INT32 ARRAY null base t.arr
+"#;
+
+/// Evaluates one IR expression on [`row`]: `col` is the result column's declaration after `col #12`, and `expr` the
+/// expression in IR text. The SQL/JSON functions are IR functions that CrossQL no longer writes (decision 25b), so
+/// their executor kernels are tested from IR text; each case is the IR main's lowering gave for the SQL/JSON call.
+fn ir_eval(col: &str, expr: &str) -> Result<Option<Value>, String> {
+    let text = format!(
+        "{IR_SCAN}col #12 {col}\n%1 = Scan table(t) cols(#1, #2, #3, #4, #5, #6, #7, #8, #9, #10, #11) keys((#1))\n\
+         %2 = Project %1 out(#12 := {expr})\nreturn %2\n"
+    );
+    let ir = crossdb_ir::text::read(&text).map_err(|e| format!("{e:?}"))?;
+    let mut scan = None;
+    let mut out = None;
+    for (_, n) in ir.nodes() {
+        match &n.op {
+            Op::Scan { cols, .. } => scan = Some(cols.clone()),
+            Op::Project { out: items } => out = items.first().and_then(|i| i.expr),
+            _ => {}
+        }
+    }
+    let (cols, e) = (scan.ok_or("no scan")?, out.ok_or("no projection")?);
+    let p = compile(&ir, e, &|c| cols.iter().position(|x| *x == c)).map_err(|e| e.to_string())?;
+    p.eval(&row(), &Env::default())
+        .map_err(|e: ExecError| e.code.to_owned() + ": " + &e.message)
+}
+
+fn ir_ok(col: &str, expr: &str) -> Option<Value> {
+    ir_eval(col, expr).unwrap_or_else(|e| panic!("{expr}: {e}"))
+}
+
+fn ir_code(col: &str, expr: &str) -> String {
+    let e = ir_eval(col, expr).expect_err(expr);
+    e.split(':').next().unwrap().to_owned()
 }
 
 fn eval(expr: &str) -> Result<Option<Value>, String> {
@@ -137,15 +185,15 @@ fn conditionals_and_casts() {
 #[test]
 fn text_functions_and_collation() {
     assert_eq!(ok("UPPER(s)"), text("HELLO WORLD"));
-    assert_eq!(ok("SUBSTRING(s FROM 7 FOR 5)"), text("World"));
+    assert_eq!(ok("substring(s, 7, 5)"), text("World"));
     assert_eq!(ok("s || '!'"), text("Hello World!"));
     assert_eq!(ok("s LIKE 'Hello%'"), Some(Value::Boolean(true)));
     assert_eq!(ok("s NOT LIKE 'hello%'"), Some(Value::Boolean(true)));
     assert_eq!(ok("ci = 'mixed'"), Some(Value::Boolean(true)));
     assert_eq!(ok("ci LIKE 'mix%'"), Some(Value::Boolean(true)));
-    assert_eq!(ok("TRIM(BOTH 'xy' FROM 'xxhiyy')"), text("hi"));
+    assert_eq!(ok("trim('xxhiyy', 'xy')"), text("hi"));
     assert_eq!(ok("CHAR_LENGTH(s)"), Some(Value::Int64(11)));
-    assert_eq!(ok("POSITION('World' IN s)"), Some(Value::Int64(7)));
+    assert_eq!(ok("position('World', s)"), Some(Value::Int64(7)));
     assert_eq!(ok("LPAD('7', 3, '0')"), text("007"));
     assert_eq!(ok("REPLACE(s, 'l', 'L')"), text("HeLLo WorLd"));
     assert_eq!(ok("CONCAT(s, NULL, '?')"), text("Hello World?"));
@@ -190,7 +238,7 @@ fn math_functions() {
 
 #[test]
 fn dates_and_times() {
-    assert_eq!(ok("EXTRACT(YEAR FROM ts)"), Some(Value::Int32(2024)));
+    assert_eq!(ok("date_part('year', ts)"), Some(Value::Int32(2024)));
     assert_eq!(
         ok("dt + INTERVAL '1' YEAR"),
         Some(Value::Date(Date::from_ymd(2025, 2, 28).unwrap()))
@@ -205,7 +253,7 @@ fn dates_and_times() {
         zone: TimeZone::parse("+02:00").unwrap(),
         ..Env::default()
     };
-    let v = eval_with("EXTRACT(HOUR FROM (ts AT TIME ZONE 'UTC'))", env).unwrap();
+    let v = eval_with("date_part('hour', ts AT TIME ZONE 'UTC')", env).unwrap();
     assert_eq!(v, Some(Value::Int32(8)));
     assert_eq!(code("ts AT TIME ZONE 'Nowhere/Land'"), "CQ-RUN-0011");
 }
@@ -231,12 +279,34 @@ fn documents_and_arrays() {
     assert_eq!(ok("arr[2]"), None);
     assert_eq!(ok("arr[9]"), None);
     assert_eq!(
-        ok("JSON_OBJECT('k': n, 'v': s)"),
+        ir_ok(
+            "\"\" DOCUMENT null",
+            "json_object<DOCUMENT>(lit(TEXT, 'k'), #2, lit(TEXT, 'v'), #6, null_on_null)"
+        ),
         Some(Value::Document(
             Document::parse(r#"{"k":7,"v":"Hello World"}"#).unwrap()
         ))
     );
-    assert_eq!(ok("s IS JSON"), Some(Value::Boolean(false)));
+    assert_eq!(
+        ir_ok("\"\" BOOLEAN not-null", "is_json(#6, value)"),
+        Some(Value::Boolean(false))
+    );
+    // CrossQL builds documents from record and array literals (decision 25ar); a repeated key is an error
+    // (decision 25at).
+    assert_eq!(ok("CAST([n, n + 1] AS DOCUMENT)"), doc("[7,8]"));
+    assert_eq!(code("CAST({k: n, k: s} AS DOCUMENT)"), "CQ-JSON-0001");
+    assert_eq!(
+        code("CAST('{\"a\": 1, \"a\": 2}' AS DOCUMENT)"),
+        "CQ-JSON-0001"
+    );
+    assert_eq!(code("document('{\"a\": 1, \"a\": 2}')"), "CQ-JSON-0001");
+    assert_eq!(code("document('{\"a\": ')"), "CQ-JSON-0002");
+    assert_eq!(
+        ok("CAST({k: n, v: s} AS DOCUMENT)"),
+        Some(Value::Document(
+            Document::parse(r#"{"k":7,"v":"Hello World"}"#).unwrap()
+        ))
+    );
 }
 
 fn doc(s: &str) -> Option<Value> {
@@ -246,163 +316,312 @@ fn doc(s: &str) -> Option<Value> {
 #[test]
 fn sql_json_query_functions() {
     // JSON_VALUE: one scalar, as the RETURNING type (TEXT by default); JSON null is NULL.
-    assert_eq!(ok("JSON_VALUE(doc, '$.name')"), text("bolt"));
     assert_eq!(
-        ok("JSON_VALUE(doc, '$.price' RETURNING DECIMAL(5, 2))"),
+        ir_ok(
+            "\"\" TEXT null",
+            "json_value<TEXT>(#10, lit(TEXT, '$.name'))"
+        ),
+        text("bolt")
+    );
+    assert_eq!(
+        ir_ok(
+            "\"\" DECIMAL(5, 2) null",
+            "json_value<DECIMAL(5, 2)>(#10, lit(TEXT, '$.price'))"
+        ),
         dec("1.25")
     );
     assert_eq!(
-        ok("JSON_VALUE(doc, '$.lines[last].qty' RETURNING INT32)"),
+        ir_ok(
+            "\"\" INT32 null",
+            "json_value<INT32>(#10, lit(TEXT, '$.lines[last].qty'))"
+        ),
         Some(Value::Int32(3))
     );
-    assert_eq!(ok("JSON_VALUE(doc, '$.none')"), None);
-    assert_eq!(ok("JSON_VALUE(doc, '$.price * 2')"), text("2.5"));
     assert_eq!(
-        ok("JSON_VALUE(doc, '$.lines[*] ? (@.qty > $q).sku' PASSING n - 5 AS q)"),
+        ir_ok(
+            "\"\" TEXT null",
+            "json_value<TEXT>(#10, lit(TEXT, '$.none'))"
+        ),
+        None
+    );
+    assert_eq!(
+        ir_ok(
+            "\"\" TEXT null",
+            "json_value<TEXT>(#10, lit(TEXT, '$.price * 2'))"
+        ),
+        text("2.5")
+    );
+    assert_eq!(
+        ir_ok(
+            "\"\" TEXT null",
+            "json_value<TEXT>(#10, lit(TEXT, '$.lines[*] ? (@.qty > $q).sku'), passing('q', sub<INT32>(#2, lit(INT32, 5))))"
+        ),
         text("y")
     );
     // Empty results and errors: NULL by default, or as ON EMPTY and ON ERROR say.
-    assert_eq!(ok("JSON_VALUE(doc, '$.missing')"), None);
     assert_eq!(
-        ok("JSON_VALUE(doc, '$.missing' DEFAULT 'none' ON EMPTY)"),
+        ir_ok(
+            "\"\" TEXT null",
+            "json_value<TEXT>(#10, lit(TEXT, '$.missing'))"
+        ),
+        None
+    );
+    assert_eq!(
+        ir_ok(
+            "\"\" TEXT null",
+            "json_value<TEXT>(#10, lit(TEXT, '$.missing'), on_empty(default, lit(TEXT, 'none')))"
+        ),
         text("none")
     );
     assert_eq!(
-        code("JSON_VALUE(doc, '$.missing' ERROR ON EMPTY)"),
+        ir_code(
+            "\"\" TEXT null",
+            "json_value<TEXT>(#10, lit(TEXT, '$.missing'), on_empty(error))"
+        ),
         "CQ-DOC-0008"
     );
-    assert_eq!(ok("JSON_VALUE(doc, '$.tags[*]')"), None);
     assert_eq!(
-        code("JSON_VALUE(doc, '$.tags[*]' ERROR ON ERROR)"),
+        ir_ok(
+            "\"\" TEXT null",
+            "json_value<TEXT>(#10, lit(TEXT, '$.tags[*]'))"
+        ),
+        None
+    );
+    assert_eq!(
+        ir_code(
+            "\"\" TEXT null",
+            "json_value<TEXT>(#10, lit(TEXT, '$.tags[*]'), on_error(error))"
+        ),
         "CQ-DOC-0003"
     );
     assert_eq!(
-        code("JSON_VALUE(doc, '$.lines' ERROR ON ERROR)"),
+        ir_code(
+            "\"\" TEXT null",
+            "json_value<TEXT>(#10, lit(TEXT, '$.lines'), on_error(error))"
+        ),
         "CQ-DOC-0004"
     );
     assert_eq!(
-        code("JSON_VALUE(doc, 'strict $.missing' ERROR ON ERROR)"),
+        ir_code(
+            "\"\" TEXT null",
+            "json_value<TEXT>(#10, lit(TEXT, 'strict $.missing'), on_error(error))"
+        ),
         "CQ-DOC-0001"
     );
     assert_eq!(
-        ok("JSON_VALUE(doc, 'strict $.missing' DEFAULT 'oops' ON ERROR)"),
+        ir_ok(
+            "\"\" TEXT null",
+            "json_value<TEXT>(#10, lit(TEXT, 'strict $.missing'), on_error(default, lit(TEXT, 'oops')))"
+        ),
         text("oops")
     );
     assert_eq!(
-        code("JSON_VALUE(doc, '$.name' RETURNING INT32 ERROR ON ERROR)"),
+        ir_code(
+            "\"\" INT32 null",
+            "json_value<INT32>(#10, lit(TEXT, '$.name'), on_error(error))"
+        ),
         "CQ-DOC-0005"
     );
     // A path that doesn't parse is an error whatever ON ERROR says.
-    assert_eq!(code("JSON_VALUE(doc, '$.')"), "CQ-JSON-0003");
+    assert_eq!(
+        ir_code("\"\" TEXT null", "json_value<TEXT>(#10, lit(TEXT, '$.'))"),
+        "CQ-JSON-0003"
+    );
     // A text context item is read as JSON; NULL gives NULL.
     assert_eq!(
-        ok("JSON_VALUE('{\"a\": [1, 2]}', '$.a.size()' RETURNING INT32)"),
+        ir_ok(
+            "\"\" INT32 not-null",
+            "json_value<INT32>(lit(TEXT, '{\"a\": [1, 2]}'), lit(TEXT, '$.a.size()'))"
+        ),
         Some(Value::Int32(2))
     );
-    assert_eq!(ok("JSON_VALUE(CAST(NULL AS TEXT), '$')"), None);
+    assert_eq!(
+        ir_ok(
+            "\"\" TEXT null",
+            "json_value<TEXT>(cast(null(TEXT), TEXT), lit(TEXT, '$'))"
+        ),
+        None
+    );
     // Datetimes: the item methods, a RETURNING datetime type and ISO 8601 text.
     assert_eq!(
-        ok(
-            "JSON_VALUE('\"2024-01-31 10:30:00\"', '$.timestamp()' RETURNING TIMESTAMP ERROR ON ERROR)"
+        ir_ok(
+            "\"\" TIMESTAMP not-null",
+            "json_value<TIMESTAMP>(lit(TEXT, '\"2024-01-31 10:30:00\"'), lit(TEXT, '$.timestamp()'), on_error(error))"
         ),
         Some(Value::Timestamp(
             Timestamp::parse("2024-01-31 10:30:00").unwrap()
         ))
     );
     assert_eq!(
-        ok("JSON_VALUE('\"2024-01-31 10:30:00\"', '$.timestamp()')"),
+        ir_ok(
+            "\"\" TEXT not-null",
+            "json_value<TEXT>(lit(TEXT, '\"2024-01-31 10:30:00\"'), lit(TEXT, '$.timestamp()'))"
+        ),
         text("2024-01-31T10:30:00")
     );
     assert_eq!(
-        ok(
-            "JSON_VALUE('[1]', '$[0] ? ($d == \"2024-02-29\".date())' PASSING dt AS d RETURNING INT32)"
+        ir_ok(
+            "\"\" INT32 null",
+            "json_value<INT32>(lit(TEXT, '[1]'), lit(TEXT, '$[0] ? ($d == \"2024-02-29\".date())'), passing('d', #9))"
         ),
         Some(Value::Int32(1))
     );
 
     // JSON_QUERY: a DOCUMENT by default, with the wrapper deciding on several items (decision 47).
     assert_eq!(
-        ok("JSON_QUERY(doc, '$.lines[0]')"),
+        ir_ok(
+            "\"\" DOCUMENT null",
+            "json_query<DOCUMENT>(#10, lit(TEXT, '$.lines[0]'))"
+        ),
         doc(r#"{"qty":1,"sku":"x"}"#)
     );
-    assert_eq!(ok("JSON_QUERY(doc, '$.name')"), doc(r#""bolt""#));
-    assert_eq!(ok("JSON_QUERY(doc, '$.tags[*]')"), None);
     assert_eq!(
-        code("JSON_QUERY(doc, '$.tags[*]' ERROR ON ERROR)"),
-        "CQ-DOC-0003"
+        ir_ok(
+            "\"\" DOCUMENT null",
+            "json_query<DOCUMENT>(#10, lit(TEXT, '$.name'))"
+        ),
+        doc(r#""bolt""#)
     );
     assert_eq!(
-        ok("JSON_QUERY(doc, '$.tags[*]' WITH WRAPPER)"),
-        doc(r#"["a","b","c"]"#)
-    );
-    assert_eq!(
-        ok("JSON_QUERY(doc, '$.tags[0]' WITH CONDITIONAL WRAPPER)"),
-        doc(r#""a""#)
-    );
-    assert_eq!(
-        ok("JSON_QUERY(doc, '$.tags[0]' WITH UNCONDITIONAL WRAPPER)"),
-        doc(r#"["a"]"#)
-    );
-    assert_eq!(
-        ok("JSON_QUERY(doc, '$.tags[0 to 1]' WITH CONDITIONAL WRAPPER)"),
-        doc(r#"["a","b"]"#)
-    );
-    assert_eq!(
-        ok("JSON_QUERY(doc, '$.missing' WITH CONDITIONAL WRAPPER)"),
+        ir_ok(
+            "\"\" DOCUMENT null",
+            "json_query<DOCUMENT>(#10, lit(TEXT, '$.tags[*]'))"
+        ),
         None
     );
     assert_eq!(
-        ok("JSON_QUERY(doc, '$.name' RETURNING TEXT OMIT QUOTES)"),
+        ir_code(
+            "\"\" DOCUMENT null",
+            "json_query<DOCUMENT>(#10, lit(TEXT, '$.tags[*]'), on_error(error))"
+        ),
+        "CQ-DOC-0003"
+    );
+    assert_eq!(
+        ir_ok(
+            "\"\" DOCUMENT null",
+            "json_query<DOCUMENT>(#10, lit(TEXT, '$.tags[*]'), wrapper(unconditional))"
+        ),
+        doc(r#"["a","b","c"]"#)
+    );
+    assert_eq!(
+        ir_ok(
+            "\"\" DOCUMENT null",
+            "json_query<DOCUMENT>(#10, lit(TEXT, '$.tags[0]'), wrapper(conditional))"
+        ),
+        doc(r#""a""#)
+    );
+    assert_eq!(
+        ir_ok(
+            "\"\" DOCUMENT null",
+            "json_query<DOCUMENT>(#10, lit(TEXT, '$.tags[0]'), wrapper(unconditional))"
+        ),
+        doc(r#"["a"]"#)
+    );
+    assert_eq!(
+        ir_ok(
+            "\"\" DOCUMENT null",
+            "json_query<DOCUMENT>(#10, lit(TEXT, '$.tags[0 to 1]'), wrapper(conditional))"
+        ),
+        doc(r#"["a","b"]"#)
+    );
+    assert_eq!(
+        ir_ok(
+            "\"\" DOCUMENT null",
+            "json_query<DOCUMENT>(#10, lit(TEXT, '$.missing'), wrapper(conditional))"
+        ),
+        None
+    );
+    assert_eq!(
+        ir_ok(
+            "\"\" TEXT null",
+            "json_query<TEXT>(#10, lit(TEXT, '$.name'), quotes(omit))"
+        ),
         text("bolt")
     );
     assert_eq!(
-        ok("JSON_QUERY(doc, '$.name' RETURNING TEXT)"),
+        ir_ok(
+            "\"\" TEXT null",
+            "json_query<TEXT>(#10, lit(TEXT, '$.name'))"
+        ),
         text("\"bolt\"")
     );
     assert_eq!(
-        ok("JSON_QUERY(doc, '$.missing' EMPTY ARRAY ON EMPTY)"),
+        ir_ok(
+            "\"\" DOCUMENT null",
+            "json_query<DOCUMENT>(#10, lit(TEXT, '$.missing'), on_empty(empty_array))"
+        ),
         doc("[]")
     );
     assert_eq!(
-        ok("JSON_QUERY(doc, 'strict $.missing' EMPTY OBJECT ON ERROR)"),
+        ir_ok(
+            "\"\" DOCUMENT null",
+            "json_query<DOCUMENT>(#10, lit(TEXT, 'strict $.missing'), on_error(empty_object))"
+        ),
         doc("{}")
     );
     assert_eq!(
-        ok("JSON_QUERY(doc, '$.lines.keyvalue() ? (@.key == \"sku\").value' WITH WRAPPER)"),
+        ir_ok(
+            "\"\" DOCUMENT null",
+            "json_query<DOCUMENT>(#10, lit(TEXT, '$.lines.keyvalue() ? (@.key == \"sku\").value'), wrapper(unconditional))"
+        ),
         doc(r#"["x","y"]"#)
     );
 
     // JSON_EXISTS: FALSE on an error by default.
     assert_eq!(
-        ok("JSON_EXISTS(doc, '$.tags[2]')"),
+        ir_ok(
+            "\"\" BOOLEAN null",
+            "json_exists(#10, lit(TEXT, '$.tags[2]'))"
+        ),
         Some(Value::Boolean(true))
     );
     assert_eq!(
-        ok("JSON_EXISTS(doc, '$.tags[3]')"),
+        ir_ok(
+            "\"\" BOOLEAN null",
+            "json_exists(#10, lit(TEXT, '$.tags[3]'))"
+        ),
         Some(Value::Boolean(false))
     );
     assert_eq!(
-        ok("JSON_EXISTS(doc, '$.lines ? (@.qty > 2)')"),
+        ir_ok(
+            "\"\" BOOLEAN null",
+            "json_exists(#10, lit(TEXT, '$.lines ? (@.qty > 2)'))"
+        ),
         Some(Value::Boolean(true))
     );
     assert_eq!(
-        ok("JSON_EXISTS(doc, 'strict $.tags[3]')"),
+        ir_ok(
+            "\"\" BOOLEAN null",
+            "json_exists(#10, lit(TEXT, 'strict $.tags[3]'))"
+        ),
         Some(Value::Boolean(false))
     );
     assert_eq!(
-        ok("JSON_EXISTS(doc, 'strict $.tags[3]' UNKNOWN ON ERROR)"),
+        ir_ok(
+            "\"\" BOOLEAN null",
+            "json_exists(#10, lit(TEXT, 'strict $.tags[3]'), on_error(unknown))"
+        ),
         None
     );
     assert_eq!(
-        ok("JSON_EXISTS(doc, 'strict $.tags[3]' TRUE ON ERROR)"),
+        ir_ok(
+            "\"\" BOOLEAN null",
+            "json_exists(#10, lit(TEXT, 'strict $.tags[3]'), on_error(true))"
+        ),
         Some(Value::Boolean(true))
     );
     assert_eq!(
-        code("JSON_EXISTS(doc, 'strict $.tags[3]' ERROR ON ERROR)"),
+        ir_code(
+            "\"\" BOOLEAN null",
+            "json_exists(#10, lit(TEXT, 'strict $.tags[3]'), on_error(error))"
+        ),
         "CQ-DOC-0002"
     );
     assert_eq!(
-        code("JSON_EXISTS(doc, '$.name + 1' ERROR ON ERROR)"),
+        ir_code(
+            "\"\" BOOLEAN null",
+            "json_exists(#10, lit(TEXT, '$.name + 1'), on_error(error))"
+        ),
         "CQ-JSON-0004"
     );
 }
@@ -422,7 +641,8 @@ fn batches_keep_the_selection_vector() {
         .spawn(|| {
             let mut cat = MemoryCatalog::new();
             let mut session = Session::default();
-            let src = "CREATE TABLE u (v INT32 PRIMARY KEY);\nSELECT v + 1 FROM u WHERE v > 1";
+            let src =
+                "CREATE TABLE u (v INT32 PRIMARY KEY);\nFROM u |> WHERE v > 1 |> SELECT v + 1";
             let st = bind_script(src, &mut cat, &mut session, &[], &AllowAll)
                 .unwrap()
                 .pop()

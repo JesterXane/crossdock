@@ -45,7 +45,7 @@ fn rollup_cube_and_grouping_sets_with_grouping() {
     assert_eq!(
         sorted(q(
             &db,
-            "SELECT kind, GROUPING(kind), count(*) FROM parts GROUP BY ROLLUP(kind)"
+            "FROM parts |> AGGREGATE GROUPING(kind), count(*) GROUP BY ROLLUP(kind)"
         )),
         sorted(vec![
             vec![t("metal"), i(0), l(2)],
@@ -57,8 +57,8 @@ fn rollup_cube_and_grouping_sets_with_grouping() {
     // CUBE over two keys: 2^2 sets; GROUPING(a, b) puts a's bit first.
     let rows = q(
         &db,
-        "SELECT o.part, p.kind, GROUPING(o.part, p.kind), sum(o.qty) FROM orders o JOIN parts p ON o.part = p.id \
-         GROUP BY CUBE(o.part, p.kind)",
+        "FROM orders o |> JOIN parts p ON o.part = p.id \
+         |> AGGREGATE GROUPING(o.part, p.kind), sum(o.qty) GROUP BY CUBE(o.part, p.kind)",
     );
     assert_eq!(rows.len(), 3 + 2 + 3 + 1);
     let total: Vec<&Row> = rows.iter().filter(|r| r[2] == i(3)).collect();
@@ -78,14 +78,14 @@ fn rollup_cube_and_grouping_sets_with_grouping() {
     assert_eq!(
         q(
             &db,
-            "SELECT count(*) FROM empty GROUP BY GROUPING SETS (())"
+            "FROM empty |> AGGREGATE count(*) GROUP BY GROUPING SETS (())"
         ),
         vec![vec![l(0)]]
     );
     assert_eq!(
         sorted(q(
             &db,
-            "SELECT kind, count(*) FROM parts WHERE kind = 'metal' GROUP BY GROUPING SETS ((kind), (kind), ())"
+            "FROM parts |> WHERE kind = 'metal' |> AGGREGATE count(*) GROUP BY GROUPING SETS ((kind), (kind), ())"
         )),
         vec![
             vec![None, l(2)],
@@ -97,14 +97,14 @@ fn rollup_cube_and_grouping_sets_with_grouping() {
     assert_eq!(
         q(
             &db,
-            "SELECT kind, count(*) FROM parts GROUP BY ROLLUP(kind) HAVING GROUPING(kind) = 1"
+            "FROM parts |> AGGREGATE count(*) AS n, GROUPING(kind) AS g GROUP BY ROLLUP(kind) |> WHERE g = 1 |> SELECT kind, n"
         ),
         vec![vec![None, l(4)]]
     );
     assert_eq!(
         sorted(q(
             &db,
-            "SELECT kind, GROUPING(kind) FROM parts GROUP BY kind"
+            "FROM parts |> AGGREGATE GROUPING(kind) GROUP BY kind"
         )),
         sorted(vec![
             vec![t("metal"), i(0)],
@@ -119,13 +119,13 @@ fn grouping_refuses_non_keys_and_misplaced_calls() {
     let db = db();
     let e = try_q(
         &db,
-        "SELECT GROUPING(name) FROM parts GROUP BY ROLLUP(kind)",
+        "FROM parts |> AGGREGATE GROUPING(name) GROUP BY ROLLUP(kind)",
     )
     .unwrap_err();
     assert!(e.message.contains("Qry0009"), "{e}");
     let e = try_q(
         &db,
-        "SELECT kind FROM parts WHERE GROUPING(kind) = 0 GROUP BY kind",
+        "FROM parts |> WHERE GROUPING(kind) = 0 |> AGGREGATE GROUP BY kind",
     )
     .unwrap_err();
     assert!(e.message.contains("Qry0006"), "{e}");
@@ -138,7 +138,7 @@ fn mark_apply_gives_three_valued_in_and_exists() {
     assert_eq!(
         sorted(q(
             &db,
-            "SELECT id, id IN (SELECT part FROM orders) FROM parts"
+            "FROM parts |> SELECT id, id IN (FROM orders |> SELECT part)"
         )),
         // orders.part holds a NULL, so a part with no order is NULL, not FALSE.
         vec![
@@ -151,7 +151,7 @@ fn mark_apply_gives_three_valued_in_and_exists() {
     assert_eq!(
         sorted(q(
             &db,
-            "SELECT id, id NOT IN (SELECT part FROM orders WHERE part IS NOT NULL) FROM parts"
+            "FROM parts |> SELECT id, id NOT IN (FROM orders |> WHERE part IS NOT NULL |> SELECT part)"
         )),
         vec![
             vec![i(1), b(false)],
@@ -162,14 +162,14 @@ fn mark_apply_gives_three_valued_in_and_exists() {
     );
     // An empty subquery is FALSE for IN, even for a NULL operand.
     assert_eq!(
-        q(&db, "SELECT NULL IN (SELECT v FROM empty)"),
+        q(&db, "VALUES (NULL IN (FROM empty |> SELECT v))"),
         vec![vec![b(false)]]
     );
     // Correlated EXISTS in an expression, and x > ALL (…).
     assert_eq!(
         sorted(q(
             &db,
-            "SELECT id, EXISTS (SELECT 1 FROM orders o WHERE o.part = p.id AND o.qty > 4) OR kind IS NULL FROM parts p"
+            "FROM parts p |> SELECT id, EXISTS (FROM orders o |> WHERE o.part = p.id AND o.qty > 4 |> SELECT 1) OR kind IS NULL"
         )),
         vec![
             vec![i(1), b(true)],
@@ -181,7 +181,7 @@ fn mark_apply_gives_three_valued_in_and_exists() {
     assert_eq!(
         sorted(q(
             &db,
-            "SELECT id, qty > ALL (SELECT qty FROM orders WHERE part = 1) FROM orders WHERE part IS NOT NULL"
+            "FROM orders |> WHERE part IS NOT NULL |> SELECT id, qty > ALL (FROM orders |> WHERE part = 1 |> SELECT qty)"
         )),
         vec![
             vec![i(10), b(false)],
@@ -194,20 +194,28 @@ fn mark_apply_gives_three_valued_in_and_exists() {
 
 #[test]
 fn with_ties_without_order_by_returns_every_row() {
+    // CrossQL's pipe syntax has no WITH TIES (JAM-1057 decision 24), so the IR's `Limit` gets `ties` by hand.
     let db = db();
+    let ties = |q: &str| {
+        let text = ir_text(&db, q);
+        let text: Vec<String> = text
+            .lines()
+            .map(|l| {
+                if l.contains("= Limit ") {
+                    format!("{l} ties")
+                } else {
+                    l.to_owned()
+                }
+            })
+            .collect();
+        try_ir(&db, &(text.join("\n") + "\n")).unwrap()
+    };
+    assert_eq!(ties("FROM orders |> LIMIT 2 |> SELECT id").len(), 5);
     assert_eq!(
-        q(&db, "SELECT id FROM orders FETCH FIRST 2 ROWS WITH TIES").len(),
-        5
-    );
-    assert_eq!(
-        q(
-            &db,
-            "SELECT id FROM orders OFFSET 1 ROWS FETCH FIRST 1 ROWS WITH TIES"
-        )
-        .len(),
+        ties("FROM orders |> LIMIT 1 OFFSET 1 |> SELECT id").len(),
         4
     );
-    assert!(q(&db, "SELECT id FROM orders FETCH FIRST 0 ROWS WITH TIES").is_empty());
+    assert!(ties("FROM orders |> LIMIT 0 |> SELECT id").is_empty());
 }
 
 #[test]
@@ -217,7 +225,7 @@ fn distinct_on_keeps_the_first_row_of_each_group() {
     // kind by descending id.
     let text = ir_text(
         &db,
-        "SELECT DISTINCT kind, id FROM (SELECT kind, id FROM parts ORDER BY id DESC)",
+        "FROM (FROM parts |> ORDER BY id DESC |> SELECT kind, id) |> SELECT DISTINCT kind, id",
     );
     let on: String = text
         .lines()
@@ -271,26 +279,26 @@ fn merge_joins_match_hash_joins_for_every_kind() {
     let (x, y) = pair();
     let cases = [
         (
-            "SELECT a.id, b.id FROM a FULL JOIN b ON a.k = b.k",
+            "FROM a |> FULL JOIN b ON a.k = b.k |> SELECT a.id, b.id",
             vec!["Project", "MergeJoin", "Scan index-scan", "Scan index-scan"],
         ),
         (
-            "SELECT a.id, b.id FROM a FULL JOIN b ON a.k = b.k AND a.v < b.w",
+            "FROM a |> FULL JOIN b ON a.k = b.k AND a.v < b.w |> SELECT a.id, b.id",
             vec!["Project", "MergeJoin", "Scan index-scan", "Scan index-scan"],
         ),
         (
-            "SELECT s.id, t.id FROM (SELECT id, k FROM a ORDER BY k) s \
-             JOIN (SELECT id, k FROM b ORDER BY k) t ON s.k = t.k",
+            "FROM (FROM a |> ORDER BY k |> SELECT id, k) s \
+             |> JOIN (FROM b |> ORDER BY k |> SELECT id, k) t ON s.k = t.k |> SELECT s.id, t.id",
             vec![],
         ),
         (
-            "SELECT s.id, t.id FROM (SELECT id, k FROM a ORDER BY k) s \
-             LEFT JOIN (SELECT id, k, w FROM b ORDER BY k) t ON s.k = t.k AND t.w > 4",
+            "FROM (FROM a |> ORDER BY k |> SELECT id, k) s \
+             |> LEFT JOIN (FROM b |> ORDER BY k |> SELECT id, k, w) t ON s.k = t.k AND t.w > 4 |> SELECT s.id, t.id",
             vec![],
         ),
         (
-            "SELECT s.id, t.id FROM (SELECT id, k FROM a ORDER BY k) s \
-             RIGHT JOIN (SELECT id, k FROM b ORDER BY k) t ON s.k = t.k",
+            "FROM (FROM a |> ORDER BY k |> SELECT id, k) s \
+             |> RIGHT JOIN (FROM b |> ORDER BY k |> SELECT id, k) t ON s.k = t.k |> SELECT s.id, t.id",
             vec![],
         ),
     ];
@@ -301,7 +309,7 @@ fn merge_joins_match_hash_joins_for_every_kind() {
             assert_eq!(plan, ops, "{sql}");
         }
         // The same query without the sorts, on the schema with no index on k, is a hash join.
-        let hashed = sql.replace(" ORDER BY k", "");
+        let hashed = sql.replace(" |> ORDER BY k", "");
         assert!(
             !plan_ops(&y, &hashed).iter().any(|o| o == "MergeJoin"),
             "{hashed}"
@@ -311,15 +319,18 @@ fn merge_joins_match_hash_joins_for_every_kind() {
         assert_eq!(got, sorted(q(&y, &hashed)), "{sql}");
     }
     // FULL JOIN keeps every row of both sides: NULL keys match nothing.
-    let full = q(&x, "SELECT a.id, b.id FROM a FULL JOIN b ON a.k = b.k");
+    let full = q(
+        &x,
+        "FROM a |> FULL JOIN b ON a.k = b.k |> SELECT a.id, b.id",
+    );
     assert!(full.iter().any(|r| r[0].is_none()) && full.iter().any(|r| r[1].is_none()));
 }
 
 #[test]
 fn semi_and_anti_merge_joins_through_ir() {
     let (x, y) = pair();
-    let sql = "SELECT s.id, t.id FROM (SELECT id, k FROM a ORDER BY k) s \
-               JOIN (SELECT id, k FROM b ORDER BY k) t ON s.k = t.k";
+    let sql = "FROM (FROM a |> ORDER BY k |> SELECT id, k) s \
+               |> JOIN (FROM b |> ORDER BY k |> SELECT id, k) t ON s.k = t.k |> SELECT s.id, t.id";
     let text = ir_text(&x, sql);
     for kind in ["semi", "anti"] {
         let ir = text.replacen("kind(inner)", &format!("kind({kind})"), 1);
@@ -331,7 +342,7 @@ fn semi_and_anti_merge_joins_through_ir() {
         let not = if kind == "anti" { "NOT " } else { "" };
         let want = q(
             &y,
-            &format!("SELECT id FROM a WHERE {not}EXISTS (SELECT 1 FROM b WHERE b.k = a.k)"),
+            &format!("FROM a |> WHERE {not}EXISTS (FROM b |> WHERE b.k = a.k) |> SELECT id"),
         );
         assert_eq!(got, sorted(want), "{kind}\n{ir}");
     }
@@ -340,7 +351,7 @@ fn semi_and_anti_merge_joins_through_ir() {
 #[test]
 fn sorted_aggregation_matches_hash_aggregation() {
     let (x, y) = pair();
-    let sql = "SELECT k, count(*), sum(v), min(id) FROM a GROUP BY k";
+    let sql = "FROM a |> AGGREGATE count(*), sum(v), min(id) GROUP BY k";
     assert_eq!(
         plan_ops(&x, sql),
         vec!["SortedAggregate", "Scan index-scan"]
@@ -350,9 +361,9 @@ fn sorted_aggregation_matches_hash_aggregation() {
     assert_eq!(got.len(), 41, "40 keys and NULL");
     assert_eq!(sorted(got), sorted(q(&y, sql)));
     // Ordered by a Sort below, grouping on two columns in the other order.
-    let sql = "SELECT v, k, count(*) FROM (SELECT k, v FROM a ORDER BY k, v) s GROUP BY v, k";
+    let sql = "FROM (FROM a |> ORDER BY k, v |> SELECT k, v) s |> AGGREGATE count(*) GROUP BY v, k";
     assert!(plan_ops(&x, sql).contains(&"SortedAggregate".to_owned()));
-    let hashed = "SELECT v, k, count(*) FROM a GROUP BY v, k";
+    let hashed = "FROM a |> AGGREGATE count(*) GROUP BY v, k";
     assert!(plan_ops(&y, hashed).contains(&"Aggregate".to_owned()));
     assert_eq!(sorted(q(&x, sql)), sorted(q(&y, hashed)));
 }
@@ -374,13 +385,16 @@ fn bugs_the_logic_oracles_found() {
     db.insert("g", vec![vec![l(1)], vec![l(2)], vec![None]]);
     // 1. FLOAT64 IN (SELECT INT64 …): the subquery's column is cast to the unified type.
     assert_eq!(
-        sorted(q(&db, "SELECT x FROM f WHERE x IN (SELECT y FROM g)")),
+        sorted(q(
+            &db,
+            "FROM f |> WHERE x IN (FROM g |> SELECT y) |> SELECT x"
+        )),
         vec![vec![Some(Value::Float64(1.0))]]
     );
     assert_eq!(
         q(
             &db,
-            "SELECT count(*) FROM f WHERE (x IN (SELECT y FROM g)) IS NULL"
+            "FROM f |> WHERE (x IN (FROM g |> SELECT y)) IS NULL |> AGGREGATE count(*)"
         ),
         vec![vec![l(2)]]
     );
@@ -389,30 +403,36 @@ fn bugs_the_logic_oracles_found() {
         assert_eq!(
             q(
                 &db,
-                "SELECT DISTINCT coalesce(n, 0), 7 FROM f ORDER BY 1 DESC, 2"
+                "FROM f |> SELECT DISTINCT coalesce(n, 0) AS a, 7 AS b |> ORDER BY a DESC, b"
             ),
             vec![vec![l(2), i(7)], vec![l(1), i(7)], vec![l(0), i(7)]]
         );
     }
     // 3. A subquery in a join's ON, for inner, left and right joins.
-    let on = "ON f.n IN (SELECT y FROM g WHERE y = 1)";
+    let on = "ON f.n IN (FROM g |> WHERE y = 1 |> SELECT y)";
     assert_eq!(
-        q(&db, &format!("SELECT count(*) FROM f JOIN g {on}")),
+        q(&db, &format!("FROM f |> JOIN g {on} |> AGGREGATE count(*)")),
         vec![vec![l(3)]]
     );
     assert_eq!(
-        q(&db, &format!("SELECT count(*) FROM f LEFT JOIN g {on}")),
+        q(
+            &db,
+            &format!("FROM f |> LEFT JOIN g {on} |> AGGREGATE count(*)")
+        ),
         vec![vec![l(5)]]
     );
     assert_eq!(
-        q(&db, &format!("SELECT count(*) FROM f RIGHT JOIN g {on}")),
+        q(
+            &db,
+            &format!("FROM f |> RIGHT JOIN g {on} |> AGGREGATE count(*)")
+        ),
         vec![vec![l(3)]]
     );
     // 4. An uncorrelated subquery in ON over an empty table.
     assert_eq!(
         q(
             &db,
-            "SELECT count(*) FROM f AS a JOIN f AS b ON NOT (CAST(0.0 AS FLOAT64) IN (SELECT z FROM h))"
+            "FROM f AS a |> JOIN f AS b ON NOT (CAST(0.0 AS FLOAT64) IN (FROM h |> SELECT z)) |> AGGREGATE count(*)"
         ),
         vec![vec![l(9)]]
     );
@@ -423,8 +443,8 @@ fn bugs_the_logic_oracles_found() {
 #[test]
 fn join_chains_follow_their_equalities() {
     let db = db();
-    let sql = "SELECT o.id, p.name, p2.name FROM parts p2, orders o, parts p \
-               WHERE p2.kind = p.kind AND p.id = o.part AND o.qty IN (3, 5, 7)";
+    let sql = "FROM parts p2 |> CROSS JOIN orders o |> CROSS JOIN parts p \
+               |> WHERE p2.kind = p.kind AND p.id = o.part AND o.qty IN (3, 5, 7) |> SELECT o.id, p.name, p2.name";
     // Written order is p2, o, p. The planner starts at o (the only table a conjunct restricts), looks p up through
     // its key, then joins p2 on kind: no step is a cross product.
     assert_eq!(
@@ -452,7 +472,7 @@ fn join_chains_follow_their_equalities() {
         ])
     );
     // A table no equality links is joined last, as a cross product; here it is empty, so is the result.
-    let cross = "SELECT o.id FROM orders o, empty e, parts p WHERE p.id = o.part";
+    let cross = "FROM orders o |> CROSS JOIN empty e |> CROSS JOIN parts p |> WHERE p.id = o.part |> SELECT o.id";
     let ops = plan_ops(&db, cross);
     assert_eq!(ops[2..4], ["Join", "IndexNestedLoopJoin"], "{ops:?}");
     assert!(q(&db, cross).is_empty());
@@ -461,7 +481,7 @@ fn join_chains_follow_their_equalities() {
     assert_eq!(
         sorted(q(
             &db,
-            "SELECT o.id FROM orders o, empty e, parts p WHERE p.id = o.part AND e.v = o.qty"
+            "FROM orders o |> CROSS JOIN empty e |> CROSS JOIN parts p |> WHERE p.id = o.part AND e.v = o.qty |> SELECT o.id"
         )),
         vec![vec![i(10)]]
     );

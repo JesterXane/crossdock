@@ -127,10 +127,8 @@ fn data_change_reads_its_target_with_the_row_id() {
     assert!(lower("TRUNCATE item").contains("%1 = Truncate tables(item)"));
     let out = lower("VALUES (1, 'a', 2) |> INSERT INTO item (id, sku, price)");
     assert!(
-        out.contains("#6 := default<TEXT>()")
-            && out.contains(
-                "map(#4 -> id, #5 -> sku, #6 -> name, #7 -> price) returning(#4, #5, #6, #7)"
-            ),
+        out.contains("#6 := null(TEXT)")
+            && out.contains("map(#4 -> id, #5 -> sku, #7 -> price) returning(#4, #5, #6, #7)"),
         "{out}"
     );
 }

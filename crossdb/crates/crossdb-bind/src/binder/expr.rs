@@ -1600,8 +1600,162 @@ impl Binder<'_> {
         }
     }
 
+    /// The ordinary calls that replace SQL's keyword-argument forms (decision 25z): `substring(x, start [, length])`,
+    /// `trim(x [, chars])`, `overlay(x, y, start [, length])` and `date_part('field', d)`. They bind to the same
+    /// operators the keyword forms did. `None` when `c` is another call.
+    fn text_call(
+        &mut self,
+        c: &ast::Call,
+        fname: &str,
+        span: Span,
+        cx: Cx,
+    ) -> Result<Option<ExprId>> {
+        let lower = fname.to_ascii_lowercase();
+        let (min, max) = match lower.as_str() {
+            "substring" => (2, 3),
+            "trim" => (1, 2),
+            "overlay" => (3, 4),
+            "date_part" => (2, 2),
+            _ => return Ok(None),
+        };
+        if c.target.is_some() {
+            return Ok(None);
+        }
+        let args = match &c.args {
+            CallArgs::List {
+                quantifier: None,
+                args,
+                order_by,
+            } if order_by.is_empty()
+                && c.filter.is_none()
+                && c.within_group.is_empty()
+                && c.over.is_none()
+                && c.respect_nulls.is_none() =>
+            {
+                args.clone()
+            }
+            _ => {
+                return Err(self.err(
+                    Code::Name0004,
+                    span,
+                    format!("{lower} is a scalar function: it takes only its arguments"),
+                ));
+            }
+        };
+        if args.len() < min || args.len() > max {
+            let wanted = if min == max {
+                format!("{min}")
+            } else {
+                format!("{min} or {max}")
+            };
+            return Err(self.err(
+                Code::Name0004,
+                span,
+                format!("{lower} takes {wanted} arguments, found {}", args.len()),
+            ));
+        }
+        let e = match lower.as_str() {
+            "substring" | "overlay" => {
+                // substring: the text, then integers. overlay: two texts, then integers.
+                let texts = if lower == "overlay" { 2 } else { 1 };
+                let mut es = Vec::new();
+                for (i, a) in args.iter().enumerate() {
+                    if i < texts {
+                        let x = self.expr(*a, cx)?;
+                        es.push(self.coerce(x, &Type::Text)?);
+                    } else {
+                        es.push(self.integer(*a, cx)?);
+                    }
+                }
+                let coll = self.collate(&es[..texts], span, false)?;
+                let op = if texts == 2 {
+                    Op::Overlay
+                } else {
+                    Op::Substring
+                };
+                let e = self.op(op, es, Ty::Known(Type::Text), span);
+                self.tree.expr_mut(e).collation = coll;
+                e
+            }
+            "trim" => {
+                let mut es = Vec::new();
+                for a in &args {
+                    let x = self.expr(*a, cx)?;
+                    es.push(self.coerce(x, &Type::Text)?);
+                }
+                let coll = self.collate(&es, span, false)?;
+                let e = self.op(Op::Trim(None), es, Ty::Known(Type::Text), span);
+                self.tree.expr_mut(e).collation = coll;
+                e
+            }
+            _ => {
+                // date_part: the field is a string literal, so the result type is known at bind time.
+                let field = match &self.ast[args[0]] {
+                    ast::Expr::Literal(l)
+                        if matches!(l.kind, LiteralKind::String | LiteralKind::Unicode) =>
+                    {
+                        crossdb_crossql::literal::string(self.text(l.span))
+                            .ok()
+                            .map(|s| s.to_ascii_uppercase())
+                    }
+                    _ => None,
+                };
+                const FIELDS: [&str; 8] = [
+                    "YEAR",
+                    "MONTH",
+                    "DAY",
+                    "HOUR",
+                    "MINUTE",
+                    "SECOND",
+                    "TIMEZONE_HOUR",
+                    "TIMEZONE_MINUTE",
+                ];
+                let Some(field) = field.filter(|f| FIELDS.contains(&f.as_str())) else {
+                    return Err(self.type_error(
+                        span,
+                        "date_part's first argument is a string literal naming a field: 'year', 'month', \
+                         'day', 'hour', 'minute', 'second', 'timezone_hour' or 'timezone_minute'"
+                            .into(),
+                    ));
+                };
+                let x = self.expr(args[1], cx)?;
+                let ok = matches!(
+                    self.ty(x).known().map(types::family),
+                    Some(
+                        types::Family::Datetime
+                            | types::Family::Time
+                            | types::Family::IntervalYm
+                            | types::Family::IntervalDs
+                    )
+                );
+                if !ok {
+                    return Err(self.type_error(
+                        span,
+                        format!(
+                            "date_part needs a datetime or an interval, found {}",
+                            self.ty(x).name()
+                        ),
+                    ));
+                }
+                let t = if field == "SECOND" {
+                    Type::Decimal {
+                        precision: 9,
+                        scale: 7,
+                    }
+                } else {
+                    Type::Int32
+                };
+                self.op(Op::Extract(field), vec![x], Ty::Known(t), span)
+            }
+        };
+        Ok(Some(e))
+    }
+
     fn call(&mut self, c: &ast::Call, span: Span, cx: Cx) -> Result<ExprId> {
         let fname = c.name.value.to_string();
+        if let Some(e) = self.text_call(c, &fname, span, cx)? {
+            return Ok(e);
+        }
         if c.target.is_some() || !functions::exists(&fname) {
             // The span covers the (qualified) name only.
             let at = Span::new(span.start, c.name.span.end);
@@ -1686,19 +1840,6 @@ impl Binder<'_> {
         };
         let mut args = Vec::new();
         for a in &arg_ids {
-            // POSITION(a IN b): one argument that is an IN predicate (wiki: "Binder rules").
-            if fname.eq_ignore_ascii_case("position")
-                && arg_ids.len() == 1
-                && let ast::Expr::In {
-                    expr,
-                    not: false,
-                    set,
-                } = &self.ast[*a]
-            {
-                args.push(self.expr(*expr, inner)?);
-                args.push(self.expr(*set, inner)?);
-                continue;
-            }
             args.push(self.expr(*a, inner)?);
         }
         let within = match c.within_group.as_slice() {

@@ -54,10 +54,25 @@ pub fn validate_json(text: &str) -> Result<(), ValueError> {
 impl Document {
     /// Parses a JSON text (RFC 8259): one value, with optional whitespace around it.
     pub fn parse(text: &str) -> Result<Document, ValueError> {
+        Document::read(text, None).map(|(d, _)| d)
+    }
+
+    /// Parses a JSON text as [`Document::parse`] does, and also gives the first member name repeated in one object
+    /// (CrossQL decision 25at: converting JSON text to DOCUMENT refuses a repeated member, where `parse` keeps the
+    /// last value, as PostgreSQL's jsonb does).
+    pub fn parse_unique(text: &str) -> Result<(Document, Option<String>), ValueError> {
+        Document::read(text, Some(None))
+    }
+
+    fn read(
+        text: &str,
+        repeated: Option<Option<String>>,
+    ) -> Result<(Document, Option<String>), ValueError> {
         let mut p = Parser {
             s: text.as_bytes(),
             at: 0,
             text,
+            repeated,
         };
         p.ws();
         let v = p.value(0)?;
@@ -65,7 +80,7 @@ impl Document {
         if p.at != p.s.len() {
             return Err(p.err("unexpected text after the JSON value"));
         }
-        Ok(v)
+        Ok((v, p.repeated.flatten()))
     }
 
     /// The canonical bytes.
@@ -238,6 +253,8 @@ struct Parser<'a> {
     s: &'a [u8],
     at: usize,
     text: &'a str,
+    /// Set by [`Document::parse_unique`]: the first member name found twice in one object.
+    repeated: Option<Option<String>>,
 }
 
 impl Parser<'_> {
@@ -334,6 +351,8 @@ impl Parser<'_> {
                 for (name, v) in members.into_iter().rev() {
                     if !kept.iter().any(|(n, _)| *n == name) {
                         kept.push((name, v));
+                    } else if let Some(first @ None) = &mut self.repeated {
+                        *first = Some(name);
                     }
                 }
                 kept.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
