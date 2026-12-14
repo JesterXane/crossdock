@@ -17,7 +17,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\src\Crossdock.App\Crossdock.App.csproj" />
+    <ProjectReference Include="..\..\src\Hosts\Crossdock.Pim.Host\Crossdock.Pim.Host.csproj" />
     <ProjectReference Include="..\..\src\Modules\Crossdock.Pim\Crossdock.Pim.csproj" />
   </ItemGroup>
 

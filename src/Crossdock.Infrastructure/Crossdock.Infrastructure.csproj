@@ -8,10 +8,17 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Crossdock.Rpc\Crossdock.Rpc.csproj" />
+    <!-- ARCH 9 (JAM-676, decision 27): the module hosts' shared startup, Hosting/ModuleHost.cs. -->
+    <ProjectReference Include="..\Crossdock.Topology\Crossdock.Topology.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.15" />
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.15" />
   </ItemGroup>
 
 </Project>

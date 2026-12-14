@@ -16,9 +16,17 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
   </ItemGroup>
 
-  <!-- The app brings in every module, so the global rule tests can find each module's DbContext. -->
+  <!-- Every module, so the global rule tests can find each module's DbContext, and the PIM host (ARCH 9), whose HTTP
+       API the error-response tests call. -->
   <ItemGroup>
-    <ProjectReference Include="..\..\src\Crossdock.App\Crossdock.App.csproj" />
+    <ProjectReference Include="..\..\src\Hosts\Crossdock.Pim.Host\Crossdock.Pim.Host.csproj" />
+    <ProjectReference Include="..\..\src\Modules\Crossdock.Billing\Crossdock.Billing.csproj" />
+    <ProjectReference Include="..\..\src\Modules\Crossdock.Messaging\Crossdock.Messaging.csproj" />
+    <ProjectReference Include="..\..\src\Modules\Crossdock.Orders\Crossdock.Orders.csproj" />
+    <ProjectReference Include="..\..\src\Modules\Crossdock.Partners\Crossdock.Partners.csproj" />
+    <ProjectReference Include="..\..\src\Modules\Crossdock.Pim\Crossdock.Pim.csproj" />
+    <ProjectReference Include="..\..\src\Modules\Crossdock.Simulation\Crossdock.Simulation.csproj" />
+    <ProjectReference Include="..\..\src\Modules\Crossdock.Warehouse\Crossdock.Warehouse.csproj" />
   </ItemGroup>
 
   <ItemGroup>

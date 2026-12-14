@@ -16,4 +16,6 @@ arch-chassis = { path = "../../crates/arch-chassis" }
 arch-descriptor = { path = "../../crates/arch-descriptor" }
 arch-msbuild = { path = "../../crates/arch-msbuild" }
 arch-problems = { path = "../../crates/arch-problems" }
+# The topology manifests' checks (ARCH 9, JAM-676, decision 22). Catalog layer.
+arch-topology = { path = "../../crates/arch-topology" }
 crossdb-policy = { path = "../../../crossdb/tools/crossdb-policy" }

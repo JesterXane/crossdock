@@ -1,0 +1,21 @@
+[package]
+name = "arch-topology"
+description = "The topology manifest format (topology/*.cxt, format 1; wiki ARCH-Topology-Format): reader, manifest and descriptor checks, and the plan/1 text a host starts from (ARCH 9, JAM-676)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "catalog"
+
+[dependencies]
+# The shared lexer of the declaration formats (ARCH 1). Foundation layer.
+decl-lex = { path = "../decl-lex" }
+# The service descriptor model, for the descriptor checks (ARCH 1). Model layer.
+arch-catalog-model = { path = "../arch-catalog-model" }
+
+[dev-dependencies]
+# Parses the fixture descriptors of tests/descriptors.rs (ARCH 1). Catalog layer.
+arch-descriptor = { path = "../arch-descriptor" }

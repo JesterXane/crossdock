@@ -1,0 +1,34 @@
+abi 1.0
+
+# ARCH's topology FFI, topology-ffi/1 (ARCH 9, JAM-676). Specified on the wiki page ARCH-Topology-FFI-Format; the
+# syntax is DB 27's, in the section "ABI declaration file" of the wiki page CrossDB-C-ABI. crossdb-abigen (profile
+# archtopo) generates include/archtopo.h, the Rust structs and signature checks (src/abi.rs) and the C# declarations
+# (src/Crossdock.Topology/ArchTopoNative.g.cs) from this file.
+
+# Versions.
+const ARCHTOPO_ABI_MAJOR: u16 = 1
+const ARCHTOPO_ABI_MINOR: u16 = 0
+
+# Status codes (archtopo_status).
+const ARCHTOPO_OK: i32 = 0
+const ARCHTOPO_ERROR: i32 = -1
+const ARCHTOPO_INVALID_ARGUMENT: i32 = -3
+const ARCHTOPO_PANIC: i32 = -4
+
+struct archtopo_text size 24 since 1.0
+  size: u32
+  reserved: u32
+  text: str
+
+export archtopo_abi_version since 1.0
+  returns u32
+
+export archtopo_plan since 1.0
+  in manifest: utf8
+  in unit: utf8
+  out out_text: *mut archtopo_text
+  returns archtopo_status
+
+export archtopo_free since 1.0
+  in text: *mut archtopo_text
+  returns archtopo_status

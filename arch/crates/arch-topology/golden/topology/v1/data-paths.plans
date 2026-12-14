@@ -1,0 +1,53 @@
+plan 1
+topology data-paths
+unit abs
+listen 10.0.0.2:80
+data /var/lib/crossdock/abs
+router 10.0.0.1:80
+peer dot 10.0.0.3:80
+peer none 10.0.0.6:80
+peer quoted 10.0.0.4:80
+peer windows 10.0.0.5:80
+
+plan 1
+topology data-paths
+unit dot
+listen 10.0.0.3:80
+data /topology/data/dot
+router 10.0.0.1:80
+peer abs 10.0.0.2:80
+peer none 10.0.0.6:80
+peer quoted 10.0.0.4:80
+peer windows 10.0.0.5:80
+
+plan 1
+topology data-paths
+unit quoted
+listen 10.0.0.4:80
+data /topology/data/with space #1
+router 10.0.0.1:80
+peer abs 10.0.0.2:80
+peer dot 10.0.0.3:80
+peer none 10.0.0.6:80
+peer windows 10.0.0.5:80
+
+plan 1
+topology data-paths
+unit windows
+listen 10.0.0.5:80
+data C:\crossdock\windows
+router 10.0.0.1:80
+peer abs 10.0.0.2:80
+peer dot 10.0.0.3:80
+peer none 10.0.0.6:80
+peer quoted 10.0.0.4:80
+
+plan 1
+topology data-paths
+unit none
+listen 10.0.0.6:80
+router 10.0.0.1:80
+peer abs 10.0.0.2:80
+peer dot 10.0.0.3:80
+peer quoted 10.0.0.4:80
+peer windows 10.0.0.5:80

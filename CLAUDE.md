@@ -22,7 +22,7 @@ It is a public portfolio project. Use no client code, data or names.
 dotnet build                                                   # warnings are errors (Directory.Build.props)
 dotnet test
 dotnet test --filter "FullyQualifiedName~NormalizationTests"   # one test class or method
-dotnet run --project src/Crossdock.App
+cd arch && cargo build -p arch-topology-cli -p arch-router && target/debug/arch-topology up ../topology/full-split.cxt --root ..   # every module host and arch-router (after dotnet build)
 dotnet tool restore                                            # ReportGenerator and dotnet-ef
 dotnet test -c Release --collect "XPlat Code Coverage" --results-directory TestResults
 dotnet reportgenerator -reports:"TestResults/**/coverage.cobertura.xml" -targetdir:CoverageReport -reporttypes:"MarkdownSummaryGithub;Cobertura"
@@ -36,7 +36,7 @@ The CrossDB, ARCH and ORM cargo commands, including `arch-fitness` (rule 1), are
 
 ## Stack
 
-- C# and .NET 10: one deployable app (`Crossdock.App`, ASP.NET Core) with separate modules.
+- C# and .NET 10: one ASP.NET Core executable per module (`src/Hosts`), each its own process behind `arch-router`, placed by the topology manifest (rule 9, ARCH 9).
 - Data access: our own ORM (epic JAM-956), with a Rust core in `orm/` and a C# wrapper, on CrossDB only. It replaces EF Core on SQLite, which runs the app until ORM 12 (JAM-969) ports PIM and Messaging; SQLite then stays only as a test-only oracle.
 - Hosting: provider-neutral Linux machines, rented or owned, with no cloud provider's services. Planned: JAM-40 deploys with a minimal deployer of our own (SSH, a systemd service and our own reverse proxy with TLS); JAM-726 and JAM-727 replace it with our own orchestrator and process runner.
 - CrossDB (in progress): Crossdock's own multi-model database engine, in Rust with the standard library only, in `crossdb/`. It runs embedded in the app or as its own server. Planned: it replaces SQLite and the storage engines of Messaging, OBS and PLN.
@@ -47,7 +47,9 @@ The CrossDB, ARCH and ORM cargo commands, including `arch-fitness` (rule 1), are
 
 Solution: `Crossdock.slnx`. SDK pinned in `global.json`.
 
-- `src/Crossdock.App`: the host. It wires the modules together.
+- `src/Hosts/Crossdock.{Pim,Messaging,Orders,Warehouse,Billing,Partners,Simulation}.Host`: one executable per module (ARCH 9, JAM-676), `kind: host` with one service. Each reads its unit's plan from the topology manifest and listens with HTTP/2 prior knowledge only on its address; the shared startup is `Crossdock.Infrastructure`'s `Hosting/ModuleHost.cs`.
+- `topology/`: the topology manifests (`*.cxt`, wiki ARCH-Topology-Format; ARCH 9): `full-split.cxt`, every module in its own process on localhost, and `invalid/`, the demo's refused manifests. `arch-topology up` writes `topology/data/` and `topology/logs/` (git-ignored).
+- `src/Crossdock.Topology`: a host's plan from the manifest, read through the Rust library `arch-topology-ffi` (`topology-ffi/1`, wiki ARCH-Topology-FFI-Format), which its build makes with cargo and copies next to every project that references it. Tests: `tests/Crossdock.Topology.Tests` (trait `Topology=full-split`: the cross-process call, run under `arch-topology up`).
 - `src/Modules/Crossdock.{Orders,Warehouse,Billing,Partners,Simulation,Pim,Messaging}`: one class library per module. `Crossdock.Pim` is the product information management module. `Crossdock.Messaging` is the message broker: its segmented log storage engine (files on disk) and its topic metadata tables.
 - `src/Crossdock.Kernel`: the Kernel, the few types every context shares: `Result<T, TError>` and the contract attributes (hand-written), plus `Error<C>`, `Page<T>`, `Money`, `Quantity` and `IdempotencyKey`, generated from `contracts/kernel.cxi`.
 - `src/Crossdock.{Context}.Contracts`: one contract package per context, generated from `contracts/<context>.cxi` by `arch-idlgen`, for example `src/Crossdock.Pim.Contracts` (`IItemCatalog` and its records). A context gets its package with its first published type.
@@ -119,7 +121,7 @@ Tags: **[CI]** a test or CI gate fails when the rule is broken. **[process]** th
    - The broker's file-based logs, including internal topics such as consumer offsets, are immutable records of their own history and are not change-logged; broker metadata tables are.
    - Row changes to a CrossDB temporary table (`CREATE TEMPORARY TABLE`, CrossQL 1) are session scratch data that never become shared state, and are not change-logged; creating and dropping the table are.
 8. Reserved: rule 8 (every module is observable) is approved and added by JAM-583 (OBS 3), which builds it.
-9. **Location transparency.** [process until ARCH 10] Cross-context calls use generated clients only, and every feature works in monolith and distributed mode. CI runs the acceptance suite in both. (Approved 2026-12-07; added in ARCH 5, JAM-672.) ARCH 8 (JAM-675) built the generated clients and their binding table. Until ARCH 10 (two-mode CI) ships, only monolith mode exists and no CI check enforces this. The modes are described on the wiki page Deployment-Modes.
+9. **Every service runs as its own process.** [process until ARCH 10] There is no monolith mode. Each module and each Rust service is its own executable and process, placed by the topology manifest (`topology/*.cxt`, ARCH 9). Cross-context calls use generated clients only, over rpc/1 between processes; the in-process adapters (ARCH 8) are for tests only. Public HTTP traffic enters through arch-router. (Approved 2026-12-07; changed 2026-12-14 in ARCH 9, JAM-676: monolith mode dropped.) The wiki page Deployment-Modes describes the topology.
 10. **Every remote call has a deadline, a resilience policy and a declared fallback, or a written reason for none.** [CI: `arch-fitness`, for declared calls; runtime: ARCH 13 and ARCH 15] Commands prefer async messages; synchronous calls need a reason in the descriptor. A `sync` consume in a `service.cxd` must give its `reason`, `deadline`, `policy` and `fallback` or `no-fallback`, or the descriptor does not parse.
 11. **Contracts are tested from the consumer side.** [process until ARCH 35] Every consumer has contract tests, providers verify them in CI, and a release that fails can-i-deploy is blocked. (Approved 2026-12-07; added in ARCH 5, JAM-672.) The scaffolder's sample consumer contract test (ARCH 5) is the first; ARCH 35 builds the contract broker and the can-i-deploy gate.
 12. **Build from scratch.** [process; CI for CrossDB: `crossdb-policy`] Everything that ships (the app, its modules, demos and the CrossDB engine) uses no third-party open-source library or tool. YARP, gRPC libraries and Polly are not allowed; we build their equivalents. The allowed platform, build/test/CI tools and data are listed in `docs/allowed-dependencies.md`; read it before proposing or adding any dependency. Adding anything to it needs the user's approval.
@@ -171,7 +173,7 @@ Everything written for a ticket is accurate by the standards of the IT field, wi
 - When `crossdb/`, `arch/` or `orm/` changes, the cargo commands in `.claude/rules/crossdb.md` pass. CI runs them on every push anyway.
 - When a project under `src/` is added or its references change, its `service.cxd` is updated, `arch-fitness check` passes, and the regenerated Context Map and Services pages are committed (`arch-fitness pages`).
 - The required CI check **Build and test** is green on the PR. CI runs on Linux, so code and tests must work there and not only on Windows.
-- Both deployment modes are green; for tier-1 services, a chaos experiment passes and the readiness scorecard is green. These checks arrive in ARCH 10, ARCH 45 and ARCH 49; until then this item does not apply. (Approved 2026-12-07; added in ARCH 5, JAM-672.)
+- The acceptance suite is green on the topology; for tier-1 services, a chaos experiment passes and the readiness scorecard is green. These checks arrive in ARCH 10, ARCH 45 and ARCH 49; until then this item does not apply. (Approved 2026-12-07; added in ARCH 5, JAM-672.)
 - The Linear issue's "Done when" is met.
 - The `ticket-wrap-up` skill has run. Its proof of done is complete: documented proof always, plus a visual demo where applicable.
 

@@ -1,0 +1,6 @@
+format: 1
+name: t
+router:
+  listen: 127.0.0.1:8080
+units:
+  - service: a

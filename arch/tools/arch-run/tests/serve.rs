@@ -7,7 +7,7 @@
 //! ```text
 //! cargo build --target <arch>-unknown-linux-musl -p arch-run-probe
 //! (cd ../crossdb && cargo build --release --target <arch>-unknown-linux-musl -p crossdb-server)
-//! dotnet publish src/Crossdock.App -c Release -r linux-<x64|arm64> --self-contained -o <app>
+//! dotnet publish src/Hosts/Crossdock.Pim.Host -c Release -r linux-<x64|arm64> --self-contained -o <app>
 //! arch/tools/arch-run/dotnet-runtime-libs.sh --arch <arch> <app>
 //! sudo ARCH_RUN_PROBE=<probe> ARCH_RUN_SERVER=<crossdb-server> ARCH_RUN_APP=<app> \
 //!   cargo test -p arch-run --test serve -- --ignored --test-threads 1
@@ -593,7 +593,7 @@ fn the_app_and_crossdb_server_start_from_signed_artifacts() {
         &server_files,
     );
     node.publish_descriptor(
-        &repo("src/Crossdock.App/service.cxd"),
+        &repo("src/Hosts/Crossdock.Pim.Host/service.cxd"),
         &env_path("ARCH_RUN_APP"),
     );
     let instances = node.cgroup().join("instances");
@@ -630,7 +630,7 @@ fn the_app_and_crossdb_server_start_from_signed_artifacts() {
         mount: "/data".into(),
         read_only: false,
     };
-    let (pid, address) = match node.start(app, "app", "r1", vec![volume], vec![]) {
+    let (pid, address) = match node.start(app, "pim-host", "r1", vec![volume], vec![]) {
         Reply::Started { pid, address, .. } => (pid, address),
         other => panic!("start app: {other:?}\n{}", node.journal()),
     };
@@ -646,7 +646,7 @@ fn the_app_and_crossdb_server_start_from_signed_artifacts() {
     let until = Instant::now() + Duration::from_secs(120);
     let mut last = Err(String::new());
     while Instant::now() < until {
-        last = get(address, 8080, "/");
+        last = get(address, 8101, "/health/live");
         if last.as_deref().is_ok_and(|l| l.contains(" 200 ")) {
             break;
         }
@@ -654,10 +654,10 @@ fn the_app_and_crossdb_server_start_from_signed_artifacts() {
     }
     assert!(
         last.as_deref().is_ok_and(|l| l.contains(" 200 ")),
-        "GET /: {last:?}\n{:?}",
+        "GET /health/live: {last:?}\n{:?}",
         node.log(app, 1)
     );
-    let items = get(address, 8080, "/api/pim/v1/items").unwrap();
+    let items = get(address, 8101, "/api/pim/v1/items").unwrap();
     assert!(items.contains(" 200 "), "GET /api/pim/v1/items: {items}");
 
     assert_eq!(

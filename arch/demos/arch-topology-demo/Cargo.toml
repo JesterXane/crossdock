@@ -1,0 +1,16 @@
+[package]
+name = "arch-topology-demo"
+description = "The ARCH 9 visual demo: every module in its own process behind arch-router, started by arch-topology up from topology/full-split.cxt; the same bytes through the router and directly; a generated-client call across processes; three invalid manifests refused (JAM-676)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "demo"
+
+[dependencies]
+arch-http = { path = "../../crates/arch-http" }
+arch-topology = { path = "../../crates/arch-topology" }
+crossdb-rt = { path = "../../../crossdb/crates/crossdb-rt" }

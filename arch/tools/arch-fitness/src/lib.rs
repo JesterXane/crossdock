@@ -116,10 +116,42 @@ impl fmt::Display for Finding {
     }
 }
 
+/// The manifest and descriptor checks of every `topology/*.cxt` (ARCH 9, JAM-676, decision 22; wiki
+/// ARCH-Topology-Format, "Checks"). Only that folder's own files: manifests in its subfolders, such as the demo's
+/// invalid ones, are not checked.
+fn topologies(root: &Path, repo: &discover::Repo) -> Vec<Finding> {
+    let Ok(entries) = std::fs::read_dir(root.join("topology")) else {
+        return Vec::new();
+    };
+    let mut files: Vec<String> = entries
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".cxt"))
+        .collect();
+    files.sort();
+    let descriptors: Vec<arch_catalog_model::ServiceDescriptor> =
+        repo.descriptors.iter().map(|d| d.desc.clone()).collect();
+    let mut out = Vec::new();
+    for name in files {
+        let file = format!("topology/{name}");
+        let errors = match arch_topology::read(&root.join(&file)) {
+            Ok(t) => arch_topology::check_descriptors(&t, &descriptors),
+            Err(e) => vec![e],
+        };
+        out.extend(
+            errors
+                .into_iter()
+                .map(|e| Finding::new(&file, Some(e.pos), e.code, e.message)),
+        );
+    }
+    out
+}
+
 /// Reads the repository at `root` and runs every check. Returns the catalog read and the findings, sorted.
 pub fn check(root: &Path) -> (discover::Repo, Vec<Finding>) {
     let (repo, mut findings) = discover::load(root);
     findings.extend(checks::run(&repo));
+    findings.extend(topologies(root, &repo));
     findings.sort();
     findings.dedup();
     (repo, findings)

@@ -1,0 +1,13 @@
+# Problem types of arch-router (problem catalog format 1): wiki ARCH-Problem-Catalog-Format.
+format: 1
+module: router
+
+types:
+  - code: router-no-route
+    status: 404
+    title: No route matches the request path
+    description: The topology manifest gives no unit a route that is the request path or a prefix of it ending at a '/'. Check the path; the routes are listed in the manifest's units.
+  - code: router-unit-unavailable
+    status: 502
+    title: The unit for this route did not answer
+    description: The router could not connect to the unit that owns the route, or the connection closed before the unit responded. The unit may be starting, stopped or overloaded; retry later.
