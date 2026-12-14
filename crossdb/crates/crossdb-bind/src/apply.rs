@@ -1,7 +1,7 @@
 //! Applies a bound schema statement ([`Ddl`]) to a [`MemoryCatalog`], so later statements of a script bind against
 //! its result. DB 25's catalog applies the same [`Ddl`] durably.
 
-use crossdb_catalog::{CatalogError, MemoryCatalog};
+use crossdb_catalog::{Catalog, CatalogError, MemoryCatalog};
 
 use crate::bound::Ddl;
 
@@ -18,6 +18,9 @@ pub fn apply(cat: &mut MemoryCatalog, ddl: &Ddl) -> Result<(), CatalogError> {
             or_replace: true,
             ..
         } => {
+            if cat.table(&table.name).is_some() {
+                cat.depended(&table.name)?;
+            }
             cat.replace_table(table.clone());
             Ok(())
         }
@@ -34,8 +37,15 @@ pub fn apply(cat: &mut MemoryCatalog, ddl: &Ddl) -> Result<(), CatalogError> {
             Ok(())
         }
         Ddl::DropTable {
-            name, if_exists, ..
-        } => quiet(cat.drop_table(name).map(|_| ()), false, *if_exists),
+            name,
+            if_exists,
+            cascade,
+        } => {
+            if !*cascade && cat.table(name).is_some() {
+                cat.depended(name)?;
+            }
+            quiet(cat.drop_table(name).map(|_| ()), false, *if_exists)
+        }
         Ddl::CreateIndex {
             index,
             if_not_exists,

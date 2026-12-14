@@ -8,7 +8,7 @@
 use crossdb_bind::Session;
 use crossdb_bind::bound::Kind;
 use crossdb_bind::metrics::{BindMetrics, bind_observed};
-use crossdb_catalog::MemoryCatalog;
+use crossdb_catalog::{CatalogError, MemoryCatalog};
 use crossdb_crossql::metrics::{ParseMetrics, parse_observed};
 use crossdb_crossql::parse::ParsedStatement;
 use crossdb_diag::metrics::MetricsRegistry;
@@ -289,14 +289,21 @@ pub fn execute(
             // The rows follow a copy of the changed catalog first, so a change the rows refuse (a NOT NULL column
             // added to a table with rows) leaves both as they were.
             let mut next = catalog.clone();
-            crossdb_bind::apply::apply(&mut next, ddl).map_err(|e| {
-                Failure::crossql(
+            crossdb_bind::apply::apply(&mut next, ddl).map_err(|e| match e {
+                CatalogError::Depended { .. } => Failure::crossql(
+                    "CQ-DDL-0003",
+                    "2BP01",
+                    format!("the table can't be replaced or dropped: {e}"),
+                    text,
+                    bound.span,
+                ),
+                _ => Failure::crossql(
                     crossdb_bind::error::Code::Ddl0001.as_str(),
                     crossdb_bind::error::Code::Ddl0001.sqlstate(),
                     format!("the catalog refused the change: {e}"),
                     text,
                     bound.span,
-                )
+                ),
             })?;
             run.rows
                 .follow(&next, ddl)

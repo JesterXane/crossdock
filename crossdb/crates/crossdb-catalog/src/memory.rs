@@ -17,6 +17,8 @@ pub enum CatalogError {
     Exists(Name),
     /// No object of this kind has the name.
     Missing(Name),
+    /// Another object depends on the table: a table's foreign key or a property graph's mapping (`by`).
+    Depended { table: Name, by: Name },
 }
 
 impl fmt::Display for CatalogError {
@@ -24,6 +26,7 @@ impl fmt::Display for CatalogError {
         match self {
             CatalogError::Exists(n) => write!(f, "{n} already exists"),
             CatalogError::Missing(n) => write!(f, "{n} doesn't exist"),
+            CatalogError::Depended { table, by } => write!(f, "{by} depends on {table}"),
         }
     }
 }
@@ -60,6 +63,34 @@ impl MemoryCatalog {
         }
         list.push(Arc::new(table));
         Ok(())
+    }
+
+    /// The first object that depends on the table `name`, if any: another table whose foreign key references
+    /// it, then a property graph that maps it. `DROP TABLE ... RESTRICT` and `CREATE OR REPLACE TABLE` refuse
+    /// a table with one (wiki CrossDB-CrossQL-Reference, "CREATE OR REPLACE").
+    pub fn depended(&self, name: &Name) -> Result<(), CatalogError> {
+        let by = self
+            .referencing(name)
+            .first()
+            .map(|t| t.name.clone())
+            .or_else(|| {
+                self.graphs
+                    .iter()
+                    .find(|g| {
+                        g.vertices
+                            .iter()
+                            .chain(&g.edges)
+                            .any(|e| e.table.matches(name))
+                    })
+                    .map(|g| g.name.clone())
+            });
+        match by {
+            Some(by) => Err(CatalogError::Depended {
+                table: name.clone(),
+                by,
+            }),
+            None => Ok(()),
+        }
     }
 
     /// Replaces the table with the same name and kind (temporary or permanent), keeping its place; adds it when

@@ -60,13 +60,19 @@ pub fn bind_script(
         if let Kind::Ddl(ddl) = &bound.kind
             && bound.explain.is_none()
         {
-            crate::apply::apply(catalog, ddl).map_err(|e| {
-                BindError::new(
-                    Code::Ddl0001,
-                    bound.span,
-                    format!("the catalog refused the change: {e}"),
-                )
-            })?;
+            match crate::apply::apply(catalog, ddl) {
+                Ok(()) => {}
+                // A table others depend on is refused when the statement runs (`CQ-DDL-0003`, a run error), and
+                // nothing changes; the statement itself binds, so later ones bind against the catalog as it was.
+                Err(crossdb_catalog::CatalogError::Depended { .. }) => {}
+                Err(e) => {
+                    return Err(ScriptError::Bind(BindError::new(
+                        Code::Ddl0001,
+                        bound.span,
+                        format!("the catalog refused the change: {e}"),
+                    )));
+                }
+            }
         }
         out.push(bound);
     }

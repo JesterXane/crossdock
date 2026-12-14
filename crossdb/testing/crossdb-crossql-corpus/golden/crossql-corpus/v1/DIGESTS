@@ -23,7 +23,7 @@ match-02.cqc len=2301 xxh64=4fd46bc3d4505e22
 lexical-02.cqc len=920 xxh64=536afb7b32a45e73
 plan-01.cqc len=1735 xxh64=229b1583782112cb
 plan-02.cqc len=507 xxh64=a8b26acd2eb355e9
-ddl-04.cqc len=1377 xxh64=295d325707d65558
+ddl-04.cqc len=1607 xxh64=ad87915f71e41576
 dialect-02.cqc len=1584 xxh64=8be0e1a8b54ecfc2
 dml-02.cqc len=3068 xxh64=ebab4a1fb1f9ca41
 document-02.cqc len=7324 xxh64=47ceedeed3f45d85

@@ -47,3 +47,10 @@ spec CrossDB-CrossQL-Reference#graphs
 expect error 42601 CQ-SYN-0001 1:8-1:13
 CREATE GRAPH "type" ANY
 ====
+
+case ddl-create-or-replace-with-dependents-span
+spec CrossDB-CrossQL-Reference#create-or-replace
+given supply-tables
+expect error 2BP01 CQ-DDL-0003 1:1-1:67
+CREATE OR REPLACE TABLE customers (id TEXT PRIMARY KEY, name TEXT)
+====

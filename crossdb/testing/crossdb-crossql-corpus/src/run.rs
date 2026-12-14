@@ -545,11 +545,45 @@ pub struct Results {
     pub pairs: usize,
 }
 
+/// A frozen case whose expected run-time error is wrong, with the error it runs to and the reason. A later corpus
+/// file adds the corrected case (user decision 31, as [`crate::binder::OVERRIDES`] does for bind errors).
+struct Correction {
+    case: &'static str,
+    code: &'static str,
+    span: &'static str,
+    #[allow(dead_code)]
+    reason: &'static str,
+}
+
+const CORRECTIONS: &[Correction] = &[Correction {
+    case: "ddl-create-or-replace-with-dependents",
+    code: "CQ-DDL-0003",
+    span: "1:1-1:67",
+    reason: "the statement is 66 characters, so its exclusive end is column 67, not 68. The corrected case is \
+             ddl-04.cqc's ddl-create-or-replace-with-dependents-span",
+}];
+
 /// Compares a version 1 case's outcome: decision 25cv (a valid case with no result block must only succeed), the
-/// binder's overrides of frozen cases, and the known list.
+/// binder's overrides and the corrections of frozen cases, and the known list.
 fn compare(c: &Case, t: &TCase) -> Result<(), String> {
     if let Some(k) = crate::known::find(&c.id) {
         return k.check(t);
+    }
+    if let Some(r) = CORRECTIONS.iter().find(|r| r.case == c.id) {
+        return match &t.error {
+            Some(e)
+                if e.crossql_code.as_deref() == Some(r.code)
+                    && e.span.as_deref() == Some(r.span) =>
+            {
+                Ok(())
+            }
+            _ => Err(format!(
+                "the correction expects {} {}, got {}",
+                r.code,
+                r.span,
+                describe(t)
+            )),
+        };
     }
     if let Some(o) = crate::binder::OVERRIDES.iter().find(|o| o.case == c.id) {
         return match (o.code, &t.error) {
