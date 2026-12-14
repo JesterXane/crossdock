@@ -15,7 +15,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <InternalsVisibleTo Include="Crossdock.Rpc.Tests" />
+    <InternalsVisibleTo Include="Crossdock.Rpc.Native.Tests" />
   </ItemGroup>
 
 </Project>

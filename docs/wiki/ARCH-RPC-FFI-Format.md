@@ -53,7 +53,7 @@ These are the conventions of DB 27's C ABI ([CrossDB C ABI](CrossDB-C-ABI#conven
 arch_rpc_ffi::export!(contract_pim_wire::ItemCatalogService(arch_rpc_demo::pim::Catalog));
 ```
 
-The macro defines every export of this page for that one service's dispatch. Such a crate has no `unsafe` of its own and declares `#![forbid(unsafe_code)]`: the exports' `unsafe` code is in `arch-rpc-ffi`. The library's file name is the crate's (`libarch_rpc_demo_native.so` on Linux, `arch_rpc_demo_native.dll` on Windows). Two such crates exist: `arch/demos/arch-rpc-demo-native` (PIM's `ItemCatalog`, above) and `arch/demos/arch-rpc-demo-sample-native` (the golden sample `Catalog` 1.0 server), which the C# tests in `tests/Crossdock.Rpc.Tests` load side by side. The C# binding names the file ([Bindings](ARCH-Contract-IDL-Format#location-transparency-arch-8)) and loads it with .NET's `NativeLibrary`.
+The macro defines every export of this page for that one service's dispatch. Such a crate has no `unsafe` of its own and declares `#![forbid(unsafe_code)]`: the exports' `unsafe` code is in `arch-rpc-ffi`. The library's file name is the crate's (`libarch_rpc_demo_native.so` on Linux, `arch_rpc_demo_native.dll` on Windows). Two such crates exist: `arch/demos/arch-rpc-demo-native` (PIM's `ItemCatalog`, above) and `arch/demos/arch-rpc-demo-sample-native` (the golden sample `Catalog` 1.0 server), which the C# tests in `tests/Crossdock.Rpc.Native.Tests` load side by side. The C# binding names the file ([Bindings](ARCH-Contract-IDL-Format#location-transparency-arch-8)) and loads it with .NET's `NativeLibrary`.
 
 ## Handles and threads
 

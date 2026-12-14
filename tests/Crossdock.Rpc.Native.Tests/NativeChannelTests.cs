@@ -4,7 +4,9 @@ using Crossdock.Sample.Contracts;
 using Crossdock.Sample.Contracts.Wire;
 using Microsoft.Extensions.DependencyInjection;
 
-namespace Crossdock.Rpc.Tests;
+using Crossdock.Rpc.Tests;
+
+namespace Crossdock.Rpc.Native.Tests;
 
 /// <summary>
 /// The native libraries this class loads (ARCH 8, wiki ARCH-RPC-FFI-Format), built in <c>arch/</c> with

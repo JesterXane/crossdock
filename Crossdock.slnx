@@ -42,6 +42,7 @@
     <Project Path="tests/Crossdock.Orm.Tests/Crossdock.Orm.Tests.csproj" />
     <Project Path="tests/Crossdock.Pim.Tests/Crossdock.Pim.Tests.csproj" />
     <Project Path="tests/Crossdock.Rpc.Demo.Tests/Crossdock.Rpc.Demo.Tests.csproj" />
+    <Project Path="tests/Crossdock.Rpc.Native.Tests/Crossdock.Rpc.Native.Tests.csproj" />
     <Project Path="tests/Crossdock.Rpc.Tests/Crossdock.Rpc.Tests.csproj" />
     <Project Path="tests/Crossdock.PostMerge.Tests/Crossdock.PostMerge.Tests.csproj" />
     <Project Path="tests/Crossdock.TermRecord.Tests/Crossdock.TermRecord.Tests.csproj" />

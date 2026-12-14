@@ -1,6 +1,6 @@
 [package]
 name = "arch-rpc-demo-sample-native"
-description = "A demo native library (ARCH 8, JAM-675): the golden sample Catalog 1.0 server of arch-rpc-demo, exported through rpc-ffi/1 for the C# NativeRpcChannel tests in tests/Crossdock.Rpc.Tests."
+description = "A demo native library (ARCH 8, JAM-675): the golden sample Catalog 1.0 server of arch-rpc-demo, exported through rpc-ffi/1 for the C# NativeRpcChannel tests in tests/Crossdock.Rpc.Native.Tests."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
