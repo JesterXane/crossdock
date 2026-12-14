@@ -3,12 +3,18 @@
 
 statement ok
 CREATE TABLE n (id INTEGER PRIMARY KEY, v INTEGER, w TEXT NOT NULL)
+==== sql
+CREATE TABLE n (id INTEGER PRIMARY KEY, v INTEGER, w TEXT NOT NULL)
 
 statement ok
 VALUES (1, 3, 'c'), (2, NULL, 'a'), (3, 1, 'b'), (4, 3, 'a'), (5, 2, 'c') |> INSERT INTO n
+==== sql
+INSERT INTO n VALUES (1, 3, 'c'), (2, NULL, 'a'), (3, 1, 'b'), (4, 3, 'a'), (5, 2, 'c')
 
 query I
 FROM n |> ORDER BY v NULLS FIRST, id |> SELECT id
+==== sql
+SELECT id FROM n ORDER BY v NULLS FIRST, id
 ----
 2
 3
@@ -18,6 +24,8 @@ FROM n |> ORDER BY v NULLS FIRST, id |> SELECT id
 
 query I
 FROM n |> ORDER BY v DESC NULLS LAST, id DESC |> SELECT id
+==== sql
+SELECT id FROM n ORDER BY v DESC NULLS LAST, id DESC
 ----
 4
 1
@@ -27,12 +35,16 @@ FROM n |> ORDER BY v DESC NULLS LAST, id DESC |> SELECT id
 
 query I
 FROM n |> ORDER BY w, id |> LIMIT 2 OFFSET 1 |> SELECT id
+==== sql
+SELECT id FROM n ORDER BY w, id LIMIT 2 OFFSET 1
 ----
 4
 3
 
 query T rowsort
 FROM n |> SELECT w |> UNION (VALUES ('z'))
+==== sql
+SELECT w FROM n UNION SELECT 'z'
 ----
 a
 b
@@ -41,6 +53,8 @@ z
 
 query T rowsort
 FROM n |> SELECT w |> UNION ALL (FROM n |> WHERE id = 1 |> SELECT w)
+==== sql
+SELECT w FROM n UNION ALL SELECT w FROM n WHERE id = 1
 ----
 a
 a
@@ -51,17 +65,24 @@ c
 
 query T rowsort
 FROM n |> SELECT w |> INTERSECT (FROM n |> WHERE v > 1 |> SELECT w)
+==== sql
+SELECT w FROM n INTERSECT SELECT w FROM n WHERE v > 1
 ----
 a
 c
 
 query T rowsort
 FROM n |> SELECT w |> EXCEPT (FROM n |> WHERE v > 1 |> SELECT w)
+==== sql
+SELECT w FROM n EXCEPT SELECT w FROM n WHERE v > 1
 ----
 b
 
+skipif sqlite
 query T rowsort
 FROM n |> SELECT w |> EXCEPT ALL (FROM n |> WHERE v = 3 |> SELECT w)
+==== sql
+SELECT w FROM n EXCEPT ALL SELECT w FROM n WHERE v = 3
 ----
 a
 b

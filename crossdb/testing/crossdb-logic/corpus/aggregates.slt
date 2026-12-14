@@ -3,16 +3,24 @@
 
 statement ok
 CREATE TABLE sale (id INTEGER PRIMARY KEY, region TEXT NOT NULL, item TEXT NOT NULL, qty INTEGER)
+==== sql
+CREATE TABLE sale (id INTEGER PRIMARY KEY, region TEXT NOT NULL, item TEXT NOT NULL, qty INTEGER)
 
 statement ok
+CREATE INDEX sale_region ON sale (region)
+==== sql
 CREATE INDEX sale_region ON sale (region)
 
 statement ok
 VALUES (1, 'north', 'nut', 5), (2, 'north', 'bolt', 3), (3, 'south', 'nut', 2), (4, 'south', 'nut', NULL), (5, 'east', 'gear', 7), (6, 'north', 'nut', 1) |> INSERT INTO sale
+==== sql
+INSERT INTO sale VALUES (1, 'north', 'nut', 5), (2, 'north', 'bolt', 3), (3, 'south', 'nut', 2), (4, 'south', 'nut', NULL), (5, 'east', 'gear', 7), (6, 'north', 'nut', 1)
 
 # Grouped by an indexed column: the planner may aggregate the ordered rows without a hash table.
 query TIII rowsort
 FROM sale |> AGGREGATE count(*), count(qty), sum(qty) GROUP BY region
+==== sql
+SELECT region, count(*), count(qty), sum(qty) FROM sale GROUP BY region
 ----
 east
 1
@@ -29,6 +37,8 @@ south
 
 query TII rowsort
 FROM sale |> AGGREGATE min(qty), max(qty) GROUP BY item
+==== sql
+SELECT item, min(qty), max(qty) FROM sale GROUP BY item
 ----
 bolt
 3
@@ -42,6 +52,8 @@ nut
 
 query TR rowsort
 FROM sale |> AGGREGATE avg(qty) GROUP BY region
+==== sql
+SELECT region, avg(qty) FROM sale GROUP BY region
 ----
 east
 7.000
@@ -52,6 +64,8 @@ south
 
 query TI rowsort
 FROM sale |> AGGREGATE sum(qty) AS total GROUP BY region |> WHERE total > 5 |> SELECT region, total
+==== sql
+SELECT region, sum(qty) FROM sale GROUP BY region HAVING sum(qty) > 5
 ----
 east
 7
@@ -61,6 +75,8 @@ north
 # Aggregates over no rows: count is 0, the others NULL.
 query III
 FROM sale |> WHERE qty > 100 |> AGGREGATE count(*), sum(qty), max(qty)
+==== sql
+SELECT count(*), sum(qty), max(qty) FROM sale WHERE qty > 100
 ----
 0
 NULL
@@ -68,6 +84,8 @@ NULL
 
 query T rowsort
 FROM sale |> SELECT DISTINCT item
+==== sql
+SELECT DISTINCT item FROM sale
 ----
 bolt
 gear
@@ -75,12 +93,16 @@ nut
 
 query I
 FROM sale |> AGGREGATE count(DISTINCT item)
+==== sql
+SELECT count(DISTINCT item) FROM sale
 ----
 3
 
 # DISTINCT with ORDER BY sorts the distinct rows.
 query T
 FROM sale |> SELECT DISTINCT region |> ORDER BY region DESC
+==== sql
+SELECT DISTINCT region FROM sale ORDER BY region DESC
 ----
 south
 north
@@ -89,6 +111,8 @@ east
 # Group by two columns.
 query TTI rowsort
 FROM sale |> AGGREGATE count(*) GROUP BY region, item
+==== sql
+SELECT region, item, count(*) FROM sale GROUP BY region, item
 ----
 east
 gear

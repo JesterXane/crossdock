@@ -3,12 +3,19 @@
 
 statement ok
 CREATE TABLE sale (id INTEGER PRIMARY KEY, region TEXT NOT NULL, item TEXT NOT NULL, qty INTEGER NOT NULL)
+==== sql
+CREATE TABLE sale (id INTEGER PRIMARY KEY, region TEXT NOT NULL, item TEXT NOT NULL, qty INTEGER NOT NULL)
 
 statement ok
 VALUES (1, 'north', 'nut', 5), (2, 'north', 'bolt', 3), (3, 'south', 'nut', 2), (4, 'east', 'gear', 7) |> INSERT INTO sale
+==== sql
+INSERT INTO sale VALUES (1, 'north', 'nut', 5), (2, 'north', 'bolt', 3), (3, 'south', 'nut', 2), (4, 'east', 'gear', 7)
 
+skipif sqlite
 query TTII rowsort
 FROM sale |> AGGREGATE sum(qty), GROUPING(region, item) GROUP BY ROLLUP (region, item)
+==== sql
+SELECT region, item, sum(qty), GROUPING(region, item) FROM sale GROUP BY ROLLUP (region, item)
 ----
 NULL
 NULL
@@ -43,8 +50,11 @@ nut
 2
 0
 
+skipif sqlite
 query TTI rowsort
 FROM sale |> AGGREGATE count(*) GROUP BY CUBE (region, item)
+==== sql
+SELECT region, item, count(*) FROM sale GROUP BY CUBE (region, item)
 ----
 NULL
 NULL
@@ -80,8 +90,11 @@ south
 nut
 1
 
+skipif sqlite
 query TTII rowsort
 FROM sale |> AGGREGATE sum(qty), GROUPING(item) GROUP BY GROUPING SETS ((region), (item), ())
+==== sql
+SELECT region, item, sum(qty), GROUPING(item) FROM sale GROUP BY GROUPING SETS ((region), (item), ())
 ----
 NULL
 NULL

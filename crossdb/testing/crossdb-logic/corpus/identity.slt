@@ -1,16 +1,29 @@
-# DB 42's own corpus: identity and generated columns (decision 19), in pipe CrossQL (decision 25bo).
+# DB 42's own corpus: identity and generated columns (decision 19), in pipe CrossQL (decision 25bo), paired with
+# PostgreSQL's SQL (decision 25f; SQLite has no identity columns).
 
+skipif sqlite
 statement ok
 CREATE TABLE p (id INT64 GENERATED ALWAYS AS IDENTITY PRIMARY KEY, price INT64 NOT NULL DEFAULT 10, doubled INT64 GENERATED ALWAYS AS (price * 2))
+==== sql
+CREATE TABLE p (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, price BIGINT NOT NULL DEFAULT 10, doubled BIGINT GENERATED ALWAYS AS (price * 2) STORED)
 
+skipif sqlite
 statement ok
 VALUES (1), (2) |> INSERT INTO p (price)
+==== sql
+INSERT INTO p (price) VALUES (1), (2)
 
+skipif sqlite
 statement ok
 FROM p |> SELECT price + 10 |> INSERT INTO p (price)
+==== sql
+INSERT INTO p (price) SELECT price + 10 FROM p
 
+skipif sqlite
 query III rowsort
 FROM p |> SELECT id, price, doubled
+==== sql
+SELECT id, price, doubled FROM p
 ----
 1
 1
@@ -26,29 +39,50 @@ FROM p |> SELECT id, price, doubled
 24
 
 # GENERATED ALWAYS refuses a value (428C9); a generated column can't be assigned.
+skipif sqlite
 statement error
 VALUES (9, 1) |> INSERT INTO p (id, price)
+==== sql
+INSERT INTO p (id, price) VALUES (9, 1)
 
+skipif sqlite
 statement error
 FROM p |> UPDATE SET doubled = 0
+==== sql
+UPDATE p SET doubled = 0
 
+skipif sqlite
 statement ok
 FROM p |> WHERE id = 1 |> UPDATE SET price = 100
+==== sql
+UPDATE p SET price = 100 WHERE id = 1
 
+skipif sqlite
 query II
 FROM p |> WHERE id = 1 |> SELECT price, doubled
+==== sql
+SELECT price, doubled FROM p WHERE id = 1
 ----
 100
 200
 
 # A deleted identity value is not reused (the row gets price's default value, 10, given explicitly).
+skipif sqlite
 statement ok
 FROM p |> WHERE id = 4 |> DELETE
+==== sql
+DELETE FROM p WHERE id = 4
 
+skipif sqlite
 statement ok
 VALUES (10) |> INSERT INTO p (price)
+==== sql
+INSERT INTO p DEFAULT VALUES
 
+skipif sqlite
 query I
 FROM p |> AGGREGATE max(id)
+==== sql
+SELECT max(id) FROM p
 ----
 5

@@ -11,6 +11,11 @@
 //! - `hash-threshold N` and `halt`;
 //! - before any record, `skipif <db>` and `onlyif <db>` lines limit it to some engines.
 //!
+//! One extension of our own (JAM-1057 decision 25f, wiki CrossDB-Architecture): in a paired script, a `statement` or
+//! `query` record's CrossQL text may be followed by a line `==== sql` and the SQL text of the same statement.
+//! [`run_paired`] gives CrossDB the CrossQL text and SQLite and PostgreSQL the SQL text, and skips a record without
+//! one on the SQL engines. SQLite's own scripts never contain the line.
+//!
 //! Values are compared as the reference runner prints them: `NULL`; an integer column in decimal; a real column with
 //! three decimals as SQLite's own `printf("%.3f")` writes them ([`crate::sqlite_printf`]); a text column as is, with `(empty)` for the empty string and `@` for every byte outside
 //! printable ASCII. The hash is the MD5 of every value followed by a newline, after sorting.
@@ -50,12 +55,16 @@ pub enum Kind {
     Statement {
         ok: bool,
         sql: String,
+        /// The SQL text after `==== sql`, in a paired script.
+        paired: Option<String>,
     },
     Query {
         types: String,
         sort: Sort,
         label: Option<String>,
         sql: String,
+        /// The SQL text after `==== sql`, in a paired script.
+        paired: Option<String>,
         expected: Expected,
     },
     HashThreshold(usize),
@@ -104,6 +113,9 @@ fn words(line: &str) -> Vec<&str> {
         .collect()
 }
 
+/// The line that starts a record's SQL text in a paired script.
+pub const PAIRED: &str = "==== sql";
+
 /// Reads a script.
 pub fn parse(text: &str) -> Result<Vec<Record>, ParseError> {
     let lines: Vec<&str> = text.lines().map(|l| l.trim_end_matches('\r')).collect();
@@ -133,15 +145,35 @@ pub fn parse(text: &str) -> Result<Vec<Record>, ParseError> {
         let head = words(lines[i]);
         i += 1;
         // The SQL: every line up to a blank line or, for a query, `----`.
+        // A paired script's SQL text follows `==== sql`, up to the same end.
         let mut sql_lines = Vec::new();
-        let body = |i: &mut usize, sql: &mut Vec<String>, query: bool| {
+        let mut paired_lines: Option<Vec<String>> = None;
+        let body = |i: &mut usize,
+                    sql: &mut Vec<String>,
+                    paired: &mut Option<Vec<String>>,
+                    query: bool|
+         -> Result<(), ParseError> {
             while *i < lines.len()
                 && !lines[*i].trim().is_empty()
                 && !(query && lines[*i] == "----")
             {
-                sql.push(lines[*i].to_string());
+                if lines[*i] == PAIRED {
+                    if paired.is_some() {
+                        return Err(err(*i + 1, format!("a second {PAIRED:?}")));
+                    }
+                    *paired = Some(Vec::new());
+                } else {
+                    match paired {
+                        Some(p) => p.push(lines[*i].to_string()),
+                        None => sql.push(lines[*i].to_string()),
+                    }
+                }
                 *i += 1;
             }
+            if paired.as_ref().is_some_and(Vec::is_empty) {
+                return Err(err(*i, format!("{PAIRED:?} without its SQL text")));
+            }
+            Ok(())
         };
         let kind = match head.as_slice() {
             ["statement", what] => {
@@ -150,10 +182,11 @@ pub fn parse(text: &str) -> Result<Vec<Record>, ParseError> {
                     "error" => false,
                     other => return Err(err(line, format!("statement {other}"))),
                 };
-                body(&mut i, &mut sql_lines, false);
+                body(&mut i, &mut sql_lines, &mut paired_lines, false)?;
                 Kind::Statement {
                     ok,
                     sql: sql_lines.join("\n"),
+                    paired: paired_lines.as_ref().map(|p| p.join("\n")),
                 }
             }
             ["query", types, rest @ ..] => {
@@ -167,7 +200,7 @@ pub fn parse(text: &str) -> Result<Vec<Record>, ParseError> {
                     Some(other) => return Err(err(line, format!("sort mode {other:?}"))),
                 };
                 let label = rest.get(1).map(|l| l.to_string());
-                body(&mut i, &mut sql_lines, true);
+                body(&mut i, &mut sql_lines, &mut paired_lines, true)?;
                 let mut values = Vec::new();
                 if i < lines.len() && lines[i] == "----" {
                     i += 1;
@@ -199,6 +232,7 @@ pub fn parse(text: &str) -> Result<Vec<Record>, ParseError> {
                     sort,
                     label,
                     sql: sql_lines.join("\n"),
+                    paired: paired_lines.as_ref().map(|p| p.join("\n")),
                     expected,
                 }
             }
@@ -363,10 +397,25 @@ pub struct Report {
     pub failures: Vec<String>,
 }
 
-/// Runs a parsed script on a fresh database.
+/// Runs a parsed script on a fresh database, giving every engine each record's first text.
 pub fn run(records: &[Record], db: &mut dyn SqlEngine) -> Result<Report, EngineError> {
+    run_with(records, db, false)
+}
+
+/// Runs a parsed paired script on a fresh database: CrossDB runs each record's CrossQL text, and the other engines
+/// its SQL text after `==== sql`, skipping a record that has none.
+pub fn run_paired(records: &[Record], db: &mut dyn SqlEngine) -> Result<Report, EngineError> {
+    run_with(records, db, true)
+}
+
+fn run_with(
+    records: &[Record],
+    db: &mut dyn SqlEngine,
+    paired: bool,
+) -> Result<Report, EngineError> {
     db.fresh()?;
     let name = db.slt_name();
+    let sql_engine = paired && name != "crossdb";
     let mut report = Report::default();
     let mut labels: BTreeMap<String, (String, usize)> = BTreeMap::new();
     for (n, r) in records.iter().enumerate() {
@@ -374,13 +423,28 @@ pub fn run(records: &[Record], db: &mut dyn SqlEngine) -> Result<Report, EngineE
             report.skipped += 1;
             continue;
         }
+        // The text this engine runs.
+        let text = match &r.kind {
+            Kind::Statement { sql, paired, .. } | Kind::Query { sql, paired, .. } => {
+                match (sql_engine, paired) {
+                    (false, _) => Some(sql),
+                    (true, Some(p)) => Some(p),
+                    (true, None) => {
+                        report.skipped += 1;
+                        continue;
+                    }
+                }
+            }
+            _ => None,
+        };
+        let sql = text.map(String::as_str).unwrap_or("");
         match &r.kind {
             Kind::Halt => {
                 report.skipped += records.len() - n - 1;
                 break;
             }
             Kind::HashThreshold(_) => {}
-            Kind::Statement { ok, sql } => {
+            Kind::Statement { ok, .. } => {
                 report.statements += 1;
                 match (db.run_sql(sql), ok) {
                     (Ok(_), true) | (Err(_), false) => {}
@@ -397,8 +461,8 @@ pub fn run(records: &[Record], db: &mut dyn SqlEngine) -> Result<Report, EngineE
                 types,
                 sort,
                 label,
-                sql,
                 expected,
+                ..
             } => {
                 report.queries += 1;
                 let values = match db
@@ -471,6 +535,7 @@ mod tests {
                 sort: Sort::None,
                 label: Some("label-1".into()),
                 sql: "SELECT a\nFROM t1".into(),
+                paired: None,
                 expected: Expected::Values(vec!["1".into(), "2".into()]),
             }
         );
@@ -483,13 +548,39 @@ mod tests {
             r[5].kind,
             Kind::Statement {
                 ok: false,
-                sql: "SELEC".into()
+                sql: "SELEC".into(),
+                paired: None,
             }
         );
         assert!(parse("query X nosort\nSELECT 1\n").is_err());
         assert!(parse("statement maybe\nSELECT 1\n").is_err());
         assert!(parse("onlyif sqlite\n").is_err());
         assert!(parse("query I nosort\n----\n1\n").is_err(), "no SQL");
+    }
+
+    #[test]
+    fn a_paired_record_holds_its_sql_text_after_the_marker() {
+        let r = parse(
+            "statement ok\nVALUES (1) |> INSERT INTO t\n==== sql\nINSERT INTO t VALUES (1)\n\nquery I rowsort\nFROM t\n|> SELECT a\n==== sql\nSELECT a\nFROM t\n----\n1\n\nquery I\nFROM t |> SELECT a\n----\n1\n",
+        )
+        .unwrap();
+        assert!(
+            matches!(&r[0].kind, Kind::Statement { sql, paired: Some(p), .. }
+            if sql == "VALUES (1) |> INSERT INTO t" && p == "INSERT INTO t VALUES (1)")
+        );
+        assert!(
+            matches!(&r[1].kind, Kind::Query { sql, paired: Some(p), expected: Expected::Values(v), .. }
+            if sql == "FROM t\n|> SELECT a" && p == "SELECT a\nFROM t" && v == &["1"])
+        );
+        assert!(matches!(&r[2].kind, Kind::Query { paired: None, .. }));
+        // The marker twice, or with no text after it, is refused.
+        assert_eq!(
+            parse("statement ok\nX\n==== sql\nY\n==== sql\nZ\n")
+                .unwrap_err()
+                .line,
+            5
+        );
+        assert!(parse("query I\nX\n==== sql\n----\n1\n").is_err());
     }
 
     #[test]

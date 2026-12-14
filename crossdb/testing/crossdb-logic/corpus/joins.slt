@@ -4,22 +4,34 @@
 
 statement ok
 CREATE TABLE emp (id INTEGER PRIMARY KEY, name TEXT NOT NULL, dept INTEGER, boss INTEGER)
+==== sql
+CREATE TABLE emp (id INTEGER PRIMARY KEY, name TEXT NOT NULL, dept INTEGER, boss INTEGER)
 
 statement ok
+CREATE TABLE dept (id INTEGER PRIMARY KEY, title TEXT NOT NULL)
+==== sql
 CREATE TABLE dept (id INTEGER PRIMARY KEY, title TEXT NOT NULL)
 
 statement ok
 CREATE INDEX emp_dept ON emp (dept)
+==== sql
+CREATE INDEX emp_dept ON emp (dept)
 
 statement ok
 VALUES (1, 'ops'), (2, 'sales'), (3, 'empty') |> INSERT INTO dept
+==== sql
+INSERT INTO dept VALUES (1, 'ops'), (2, 'sales'), (3, 'empty')
 
 statement ok
 VALUES (1, 'ann', 1, NULL), (2, 'bob', 1, 1), (3, 'cy', 2, 1), (4, 'di', NULL, 2), (5, 'ed', 9, 3) |> INSERT INTO emp
+==== sql
+INSERT INTO emp VALUES (1, 'ann', 1, NULL), (2, 'bob', 1, 1), (3, 'cy', 2, 1), (4, 'di', NULL, 2), (5, 'ed', 9, 3)
 
 # Inner join (hash, or merge over the two indexes).
 query TT rowsort
 FROM emp e |> JOIN dept d ON e.dept = d.id |> SELECT e.name, d.title
+==== sql
+SELECT e.name, d.title FROM emp e JOIN dept d ON e.dept = d.id
 ----
 ann
 ops
@@ -31,6 +43,8 @@ sales
 # Left, right and full outer joins keep the unmatched side with NULLs.
 query TT rowsort
 FROM emp e |> LEFT JOIN dept d ON e.dept = d.id |> SELECT e.name, d.title
+==== sql
+SELECT e.name, d.title FROM emp e LEFT JOIN dept d ON e.dept = d.id
 ----
 ann
 ops
@@ -43,8 +57,11 @@ NULL
 ed
 NULL
 
+skipif sqlite
 query TT rowsort
 FROM emp e |> RIGHT JOIN dept d ON e.dept = d.id |> SELECT e.name, d.title
+==== sql
+SELECT e.name, d.title FROM emp e RIGHT JOIN dept d ON e.dept = d.id
 ----
 NULL
 empty
@@ -55,8 +72,11 @@ ops
 cy
 sales
 
+skipif sqlite
 query TT rowsort
 FROM emp e |> FULL JOIN dept d ON e.dept = d.id |> SELECT e.name, d.title
+==== sql
+SELECT e.name, d.title FROM emp e FULL JOIN dept d ON e.dept = d.id
 ----
 NULL
 empty
@@ -74,6 +94,8 @@ NULL
 # A self join on the boss column.
 query TT rowsort
 FROM emp e |> JOIN emp b ON e.boss = b.id |> SELECT e.name, b.name
+==== sql
+SELECT e.name, b.name FROM emp e JOIN emp b ON e.boss = b.id
 ----
 bob
 ann
@@ -87,6 +109,8 @@ cy
 # A merge join: both sides ordered on the key by their primary key index.
 query II rowsort
 FROM emp a |> JOIN emp b ON a.id = b.id |> SELECT a.id, b.id
+==== sql
+SELECT a.id, b.id FROM emp a JOIN emp b ON a.id = b.id
 ----
 1
 1
@@ -102,41 +126,55 @@ FROM emp a |> JOIN emp b ON a.id = b.id |> SELECT a.id, b.id
 # Cross join.
 query I
 FROM emp |> CROSS JOIN dept |> AGGREGATE count(*)
+==== sql
+SELECT count(*) FROM emp, dept
 ----
 15
 
 # Semi and anti joins: EXISTS and NOT EXISTS.
 query T rowsort
 FROM dept d |> WHERE EXISTS (FROM emp e |> WHERE e.dept = d.id) |> SELECT title
+==== sql
+SELECT title FROM dept d WHERE EXISTS (SELECT 1 FROM emp e WHERE e.dept = d.id)
 ----
 ops
 sales
 
 query T rowsort
 FROM dept d |> WHERE NOT EXISTS (FROM emp e |> WHERE e.dept = d.id) |> SELECT title
+==== sql
+SELECT title FROM dept d WHERE NOT EXISTS (SELECT 1 FROM emp e WHERE e.dept = d.id)
 ----
 empty
 
 # IN and NOT IN with a NULL in the subquery: NOT IN is never true when the subquery has a NULL.
 query T rowsort
 FROM dept |> WHERE id IN (FROM emp |> SELECT dept) |> SELECT title
+==== sql
+SELECT title FROM dept WHERE id IN (SELECT dept FROM emp)
 ----
 ops
 sales
 
 query I
 FROM dept |> WHERE id NOT IN (FROM emp |> SELECT dept) |> AGGREGATE count(*)
+==== sql
+SELECT count(*) FROM dept WHERE id NOT IN (SELECT dept FROM emp)
 ----
 0
 
 query T rowsort
 FROM dept |> WHERE id NOT IN (FROM emp |> WHERE dept IS NOT NULL |> SELECT dept) |> SELECT title
+==== sql
+SELECT title FROM dept WHERE id NOT IN (SELECT dept FROM emp WHERE dept IS NOT NULL)
 ----
 empty
 
 # The mark Apply: IN in a select list is true, false or NULL.
 query TI rowsort
 FROM dept |> SELECT title, CASE WHEN id IN (FROM emp |> SELECT dept) THEN 1 WHEN NOT (id IN (FROM emp |> SELECT dept)) THEN 0 ELSE NULL END
+==== sql
+SELECT title, CASE WHEN id IN (SELECT dept FROM emp) THEN 1 WHEN NOT (id IN (SELECT dept FROM emp)) THEN 0 ELSE NULL END FROM dept
 ----
 empty
 NULL
@@ -147,6 +185,8 @@ sales
 
 query II rowsort
 FROM emp |> SELECT id, CASE WHEN EXISTS (FROM emp e |> WHERE e.boss = emp.id) THEN 1 ELSE 0 END
+==== sql
+SELECT id, CASE WHEN EXISTS (SELECT 1 FROM emp e WHERE e.boss = emp.id) THEN 1 ELSE 0 END FROM emp
 ----
 1
 1
@@ -162,6 +202,8 @@ FROM emp |> SELECT id, CASE WHEN EXISTS (FROM emp e |> WHERE e.boss = emp.id) TH
 # A correlated scalar subquery.
 query TI rowsort
 FROM dept d |> SELECT title, (FROM emp e |> WHERE e.dept = d.id |> AGGREGATE count(*))
+==== sql
+SELECT title, (SELECT count(*) FROM emp e WHERE e.dept = d.id) FROM dept d
 ----
 empty
 0
@@ -173,6 +215,8 @@ sales
 # A subquery in a join's ON.
 query TT rowsort
 FROM emp e |> LEFT JOIN dept d ON e.dept = d.id AND d.id IN (FROM dept |> WHERE title <> 'ops' |> SELECT id) |> SELECT e.name, d.title
+==== sql
+SELECT e.name, d.title FROM emp e LEFT JOIN dept d ON e.dept = d.id AND d.id IN (SELECT id FROM dept WHERE title <> 'ops')
 ----
 ann
 NULL
