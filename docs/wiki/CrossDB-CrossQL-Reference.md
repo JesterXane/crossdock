@@ -297,7 +297,7 @@ FROM orders AS o
 - The path starts at the value: no `$.`. Steps are `.name`, `.*`, `[n]`, `[n TO m]`, `[a, b]` and `[*]`, with the meaning of the same SQL/JSON path steps (not verified against the ISO text).
 - A filter keeps some elements: `items[* WHERE qty > 1]`. Inside the filter, bare names are fields of the element, and `@` is the element itself, as `@` is the current item in SQL/JSON path filters: `tags[* WHERE @ = 'red']`. `@` anywhere else is `CQ-DOC-0007`.
 - `LAX` is the default, as in SQL/JSON; `STRICT` right after `NAVIGATE` makes a missing member or an index out of range an error (`CQ-DOC-0001`, `CQ-DOC-0002`).
-- Without `AS type`, the result is a `DOCUMENT`. `AS type` converts it to that type (`CQ-DOC-0003` to `CQ-DOC-0005` when it can't).
+- Without `AS type`, the result is a `DOCUMENT`: the one item the path finds, a JSON array of the items in path order when it finds several, or `NULL` when it finds none (decision 25dd). This is what SQL/JSON's `JSON_QUERY` does `WITH CONDITIONAL ARRAY WRAPPER` (not verified against the ISO text). `AS type` converts the one item to that type; several items are `CQ-DOC-0003`, and an item that can't be converted is `CQ-DOC-0004` or `CQ-DOC-0005`.
 - In `CAST(x AS type)`, the `AS` belongs to `CAST`. To give a path a type inside a CAST, use parentheses: `CAST((d NAVIGATE price AS TEXT) AS INT)`.
 
 ### Missing and null

@@ -156,6 +156,8 @@ enum Node {
     Call {
         /// The IR expression, which a run-time error names (JAM-1057 decision 25dc).
         id: ExprId,
+        /// The IR expressions of the value arguments, in order: a pattern error names its operand.
+        operands: Vec<ExprId>,
         func: Func,
         ty: Type,
         args: Vec<A>,
@@ -265,6 +267,7 @@ impl Compiler<'_> {
                 let pre = self.pre(func, &cargs);
                 Node::Call {
                     id: e,
+                    operands: args.iter().filter_map(Arg::expr).collect(),
                     func: func.clone(),
                     ty: ty.clone(),
                     args: cargs,
@@ -581,7 +584,10 @@ impl Program {
     fn fast(&self, batch: &Batch) -> Result<Option<Vector>> {
         let r = fast(&self.root, batch);
         match &self.root {
-            Node::Call { id, .. } => r.map_err(|e| e.at(At::Expr(*id))),
+            Node::Call { id, operands, .. } => r.map_err(|e| {
+                let at = pattern_operand(&e, operands).unwrap_or(*id);
+                e.at(At::Expr(at))
+            }),
             _ => r,
         }
     }
@@ -784,19 +790,27 @@ fn fast(n: &Node, batch: &Batch) -> Result<Option<Vector>> {
     }))
 }
 
+/// The operand a pattern error is about (decision 25dc): the escape for a bad `ESCAPE`, else the pattern.
+fn pattern_operand(e: &ExecError, operands: &[ExprId]) -> Option<ExprId> {
+    match e.code {
+        "CQ-RUN-0007" if e.message.starts_with("the escape") => operands.get(2).copied(),
+        "CQ-RUN-0006" | "CQ-RUN-0007" => operands.get(1).copied(),
+        _ => None,
+    }
+}
+
 /// Evaluates `n`; an error is about the innermost expression that raised it (decision 25dc).
 fn eval(n: &Node, cx: &Cx) -> Result<Option<Value>> {
-    let id = match n {
-        Node::Call { id, .. }
-        | Node::Cast { id, .. }
-        | Node::Navigate { id, .. }
-        | Node::Has { id, .. } => Some(*id),
-        _ => None,
-    };
     let r = eval_node(n, cx);
-    match id {
-        Some(id) => r.map_err(|e| e.at(At::Expr(id))),
-        None => r,
+    match n {
+        Node::Call { id, operands, .. } => r.map_err(|e| {
+            let at = pattern_operand(&e, operands).unwrap_or(*id);
+            e.at(At::Expr(at))
+        }),
+        Node::Cast { id, .. } | Node::Navigate { id, .. } | Node::Has { id, .. } => {
+            r.map_err(|e| e.at(At::Expr(*id)))
+        }
+        _ => r,
     }
 }
 
@@ -840,6 +854,8 @@ fn eval_node(n: &Node, cx: &Cx) -> Result<Option<Value>> {
             match items.len() {
                 0 => Ok(None),
                 1 => doc::from_doc(&items[0], ty),
+                // Decision 25dd: without `AS type`, several items are a JSON array of them, in path order.
+                _ if *ty == Type::Document => Ok(Some(Value::Document(Document::Array(items)))),
                 n => Err(ExecError::doc_many(format!(
                     "the path found {n} items where {} needs one",
                     ty.name()

@@ -164,6 +164,20 @@ impl<'a> Text<'a> {
     }
 }
 
+/// The reasons a date or time text gives when it reads but one of its fields is out of range: ISO SQL's
+/// "datetime field overflow" (SQLSTATE `22008`, CrossQL's `CQ-RUN-0005`), not an invalid format (`22007`).
+pub const FIELD_OUT_OF_RANGE: &[&str] = &[
+    "the year must be 0001 to 9999",
+    "the month must be 01 to 12",
+    "the month has no such day",
+    "the hour must be 00 to 23",
+    "the minutes must be 00 to 59",
+    "the seconds must be 00 to 59",
+    "the offset minutes must be 00 to 59",
+    "the offset must be -14:00 to +14:00",
+    "the months must be 0 to 11",
+];
+
 /// `YYYY-MM-DD` as a day number.
 fn read_date(t: &mut Text) -> Result<i32, &'static str> {
     let y = t.fixed(4).ok_or("expected a 4-digit year")?;

@@ -224,7 +224,11 @@ pub fn parse(ty: &Type, s: &str) -> Result<Value> {
         }
     }
     Value::parse(ty, t).map_err(|e| {
-        if is_datetime(ty) || matches!(ty, Type::IntervalDs | Type::IntervalYm) {
+        let field = matches!(&e, crossdb_types::error::ValueError::Parse { reason, .. }
+            if crossdb_types::time::FIELD_OUT_OF_RANGE.contains(reason));
+        if field && (is_datetime(ty) || matches!(ty, Type::IntervalDs | Type::IntervalYm)) {
+            ExecError::datetime_field(e.to_string())
+        } else if is_datetime(ty) || matches!(ty, Type::IntervalDs | Type::IntervalYm) {
             ExecError::invalid_datetime(e.to_string())
         } else {
             ExecError::invalid_text(e.to_string())
