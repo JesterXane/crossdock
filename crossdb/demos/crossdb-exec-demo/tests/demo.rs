@@ -64,7 +64,7 @@ fn every_operator_runs_on_several_workers() {
             ]
         );
         // The big scan is spread over the workers.
-        let o = demo.run("SELECT COUNT(*) FROM order_lines", workers(2));
+        let o = demo.run("FROM order_lines |> AGGREGATE COUNT(*)", workers(2));
         assert_eq!(o.per_worker.len(), 2);
     });
 }
@@ -159,15 +159,15 @@ fn the_repl_runs_queries_and_commands() {
         assert!(r.command("\\tables").unwrap().contains("order_lines"));
         assert!(r.command("\\memory 262144").unwrap().contains("256.0 KiB"));
         assert!(r.command("\\workers 2").unwrap().contains("workers 2"));
-        let out = r.query("SELECT id, note FROM order_lines ORDER BY note, id");
+        let out = r.query(BIG_SORT);
         assert!(out.contains("(60000 rows)"), "{out}");
         assert!(out.contains("spilled: sort:"), "{out}");
         assert!(
             out.contains("after the query: 0 B granted, 0 spill files"),
             "{out}"
         );
-        let out = r.query("SELECT nope FROM order_lines");
-        assert!(out.contains("CQ-NAME-0002"), "{out}");
+        let out = r.query("FROM order_lines |> SELECT nope");
+        assert!(out.contains("CQ-PIPE-0002"), "{out}");
         assert!(r.command("\\timeout 0").unwrap().contains("timeout 0 ms"));
         assert!(r.query(BIG_SORT).contains("CQ-EXEC-0001"));
         assert!(r.command("\\timeout off").unwrap().contains("timeout off"));

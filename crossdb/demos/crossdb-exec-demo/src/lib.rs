@@ -66,26 +66,27 @@ CREATE TABLE stock_days (d INT32 PRIMARY KEY, qty INT32)";
 pub const OPERATORS: &[(&str, &str)] = &[
     (
         "scan, filter, project and limit",
-        "SELECT id, qty * price AS amount FROM order_lines WHERE qty > 8 LIMIT 5",
+        "FROM order_lines |> WHERE qty > 8 |> SELECT id, qty * price AS amount |> LIMIT 5",
     ),
     (
         "hash join",
-        "SELECT s.carrier, COUNT(*) AS lines FROM order_lines o JOIN shipments s ON s.order_no = o.order_no \
-         GROUP BY s.carrier ORDER BY s.carrier",
+        "FROM order_lines o |> JOIN shipments s ON s.order_no = o.order_no \
+         |> AGGREGATE COUNT(*) AS lines GROUP BY s.carrier |> ORDER BY carrier",
     ),
     (
         "hash aggregation",
-        "SELECT item, SUM(qty) AS units, MAX(price) AS top FROM order_lines GROUP BY item ORDER BY units DESC, item \
-         LIMIT 5",
+        "FROM order_lines |> AGGREGATE SUM(qty) AS units, MAX(price) AS top GROUP BY item \
+         |> ORDER BY units DESC, item |> LIMIT 5",
     ),
     (
         "sort",
-        "SELECT id, note FROM order_lines ORDER BY note DESC, id LIMIT 5",
+        "FROM order_lines |> SELECT id, note |> ORDER BY note DESC, id |> LIMIT 5",
     ),
     (
         "window",
-        "SELECT d, qty, SUM(qty) OVER (ORDER BY d ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) AS three_days, \
-         RANK() OVER (ORDER BY qty DESC) AS rnk FROM stock_days ORDER BY d LIMIT 6",
+        "FROM stock_days |> SELECT d, qty, \
+         SUM(qty) OVER (ORDER BY d ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) AS three_days, \
+         RANK() OVER (ORDER BY qty DESC) AS rnk |> ORDER BY d |> LIMIT 6",
     ),
     (
         "MATCH_RECOGNIZE",
@@ -99,17 +100,17 @@ pub const OPERATORS: &[(&str, &str)] = &[
 pub const SPILLS: &[(&str, &str)] = &[
     (
         "hash join",
-        "SELECT o.id, s.carrier FROM order_lines o JOIN shipments s ON s.order_no = o.order_no",
+        "FROM order_lines o |> JOIN shipments s ON s.order_no = o.order_no |> SELECT o.id, s.carrier",
     ),
     (
         "hash aggregation",
-        "SELECT id % 50000 AS bucket, SUM(qty) AS units, COUNT(*) AS n FROM order_lines GROUP BY id % 50000",
+        "FROM order_lines |> AGGREGATE SUM(qty) AS units, COUNT(*) AS n GROUP BY id % 50000 AS bucket",
     ),
-    ("sort", "SELECT id, note FROM order_lines ORDER BY note, id"),
+    ("sort", BIG_SORT),
 ];
 
 /// Scene 3's and scene 4's query: a sort of the big table, which spills under [`SMALL`].
-pub const BIG_SORT: &str = "SELECT id, note FROM order_lines ORDER BY note, id";
+pub const BIG_SORT: &str = "FROM order_lines |> SELECT id, note |> ORDER BY note, id";
 
 fn i(v: i32) -> Option<Value> {
     Some(Value::Int32(v))
