@@ -4,7 +4,7 @@
 //! - a case whose expected error is a bind error must fail with that code at exactly that span;
 //! - a valid case, and a case whose expected error comes when it runs, must bind; when the case lists result
 //!   columns, the last result of its last statement must have them (name, type, graph and labels);
-//! - lex and parse errors are `check-parser`'s, and T-SQL cases wait for DB 50.
+//! - lex and parse errors are `check-parser`'s.
 //!
 //! Golden files are frozen (rule 14), so a frozen case whose expectation is wrong is listed in [`OVERRIDES`] with the
 //! binder's expectation and the reason, and a later corpus file adds the corrected case (user decision 31).
@@ -14,14 +14,13 @@ use crossdb_bind::bound::{Column as BoundColumn, Kind, Statement};
 use crossdb_bind::script::{ScriptError, bind_script};
 use crossdb_bind::{Session, types};
 use crossdb_catalog::MemoryCatalog;
-use crossdb_crossql::lex::Dialect as ParserDialect;
 use crossdb_crossql::span::LineIndex;
 use crossdb_types::ty::Type;
 
 use crate::catalogue::{Catalogue, Stage};
 use crate::check::{Loaded, Run};
 use crate::corpus::{Case, Column, Expect, Expected, Item, Setup};
-use crate::script::Dialect;
+use crate::script;
 use crate::value::{Ident, Value};
 
 /// A frozen case whose expectation the binder overrides.
@@ -162,7 +161,6 @@ pub(crate) fn catalog(c: &Case, setups: &[&Setup]) -> Result<MemoryCatalog, Stri
         let mut session = Session::default();
         bind_script(
             &s.statements,
-            ParserDialect::CrossQl1,
             &mut cat,
             &mut session,
             &[],
@@ -174,16 +172,13 @@ pub(crate) fn catalog(c: &Case, setups: &[&Setup]) -> Result<MemoryCatalog, Stri
 }
 
 fn case(catalogue: &Catalogue, c: &Case, setups: &[&Setup]) -> Option<Result<(), String>> {
-    let d = match Dialect::from_corpus(c.dialect())? {
-        Dialect::CrossQl1 => ParserDialect::CrossQl1,
-        Dialect::Gql => ParserDialect::Gql,
-        Dialect::Tsql => return None,
-    };
+    if let Err(m) = script::live_dialect(c.dialect()) {
+        return Some(Err(m));
+    }
     if let Some(o) = OVERRIDES.iter().find(|o| o.case == c.id) {
         return Some(bind(
             c,
             setups,
-            d,
             o.code.map(|code| (code, o.span.to_string())),
         ));
     }
@@ -193,18 +188,20 @@ fn case(catalogue: &Catalogue, c: &Case, setups: &[&Setup]) -> Option<Result<(),
             Stage::Lex | Stage::Parse => return None,
             Stage::Bind => Some((code.as_str(), span.to_string())),
             Stage::Lower | Stage::Plan | Stage::Run => None,
+            Stage::Retired => {
+                return Some(Err(format!("{code} is retired: no live case expects it")));
+            }
         },
         // Version 2 only: not a CrossQL error, so nothing to bind.
         Expect::Unspanned { .. } => return None,
     };
-    Some(bind(c, setups, d, bind_error))
+    Some(bind(c, setups, bind_error))
 }
 
 /// Binds the case; `bind_error`: the bind error (code, span) it must fail with.
 fn bind(
     c: &Case,
     setups: &[&Setup],
-    d: ParserDialect,
     bind_error: Option<(&str, String)>,
 ) -> Result<(), String> {
     {
@@ -215,7 +212,7 @@ fn bind(
             .filter_map(|(n, v)| param_type(v).map(|t| (n.clone(), t)))
             .collect();
         let mut session = Session::default();
-        let r = bind_script(&c.query, d, &mut cat, &mut session, &given, &AllowAll);
+        let r = bind_script(&c.query, &mut cat, &mut session, &given, &AllowAll);
         match (bind_error, r) {
             (Some((code, want)), Err(e)) => {
                 let got = LineIndex::new(&c.query).format(e.span());

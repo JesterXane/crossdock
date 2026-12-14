@@ -1,128 +1,35 @@
-//! Lexing a whole script with the dialect of each statement (wiki: CrossDB-CrossQL-Reference, "Dialects").
+//! Lexing a whole script (wiki: CrossDB-CrossQL-Reference, "Lexical structure").
 //!
-//! A statement lexes in the session's dialect unless it starts with a header, `DIALECT GQL` or `DIALECT CROSSQL 1`,
-//! which applies to that statement only. `SET SESSION DIALECT ...` changes the session's dialect from the next
-//! statement on. `;` ends a statement. Only the GQL dialect has lexical rules of its own (the grammar's `gql` mode).
-//! T-SQL comes with DB 50; until then a T-SQL statement lexes with the CrossQL rules, so the grammar can accept
-//! `DIALECT TSQL ...` and the binder can reject it (CQ-DIAL-0002).
+//! Since CrossQL's redesign (JAM-1057, decision 25) there is one dialect, CrossQL 1, and no `DIALECT` header. A
+//! version 1 corpus file may still name the old dialects on its cases; those cases are withdrawn, and a live case
+//! that names one is a corpus error.
 #![forbid(unsafe_code)]
 
-use crate::analysis::{Analysis, Term, TermId};
+use crate::analysis::Analysis;
 use crate::lex::{LexError, Lexer, Token};
 
-/// A dialect a statement can be lexed in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Dialect {
-    CrossQl1,
-    Gql,
-    Tsql,
-}
-
-impl Dialect {
-    /// From a corpus `dialect` name.
-    pub fn from_corpus(name: &str) -> Option<Dialect> {
-        match name {
-            "crossql-1" => Some(Dialect::CrossQl1),
-            "gql" => Some(Dialect::Gql),
-            "tsql" => Some(Dialect::Tsql),
-            _ => None,
-        }
-    }
-
-    fn mode(self) -> Option<&'static str> {
-        match self {
-            Dialect::Gql => Some("gql"),
-            Dialect::CrossQl1 | Dialect::Tsql => None,
-        }
-    }
-}
-
-struct Terms {
-    semicolon: Option<TermId>,
-    dialect: Option<TermId>,
-    gql: Option<TermId>,
-    crossql: Option<TermId>,
-    tsql: Option<TermId>,
-    set: Option<TermId>,
-    session: Option<TermId>,
-}
-
-impl Terms {
-    fn new(a: &Analysis) -> Terms {
-        let kw = |k: &str| a.term_id(&Term::Kw(k.into()));
-        Terms {
-            semicolon: a.term_id(&Term::Punct(";".into())),
-            dialect: kw("DIALECT"),
-            gql: kw("GQL"),
-            crossql: kw("CROSSQL"),
-            tsql: kw("TSQL"),
-            set: kw("SET"),
-            session: kw("SESSION"),
-        }
-    }
-
-    fn named(&self, t: TermId) -> Option<Dialect> {
-        if Some(t) == self.gql {
-            Some(Dialect::Gql)
-        } else if Some(t) == self.crossql {
-            Some(Dialect::CrossQl1)
-        } else if Some(t) == self.tsql {
-            Some(Dialect::Tsql)
-        } else {
-            None
-        }
-    }
-}
-
-/// Lexes `text` as a script whose session dialect is `session`. The tokens end with the end-of-input token.
-pub fn lex(
-    lexer: &Lexer<'_>,
-    a: &Analysis,
-    text: &str,
-    session: Dialect,
-) -> Result<Vec<Token>, LexError> {
-    let terms = Terms::new(a);
+/// Lexes `text` as a script. The tokens end with the end-of-input token.
+pub fn lex(lexer: &Lexer<'_>, a: &Analysis, text: &str) -> Result<Vec<Token>, LexError> {
     let mut cursor = lexer.cursor(text);
-    let mut session = session;
-    let mut pending: Option<Dialect> = None;
-    let mut current = session;
-    // The tokens of the statement so far (only the first four matter).
-    let mut head: Vec<TermId> = Vec::new();
     let mut out = Vec::new();
     loop {
-        let t = cursor.next(current.mode())?;
-        let term = t.term;
-        let end = term == a.eof;
+        let t = cursor.next(None)?;
+        let end = t.term == a.eof;
         out.push(t);
         if end {
             return Ok(out);
         }
-        if Some(term) == terms.semicolon {
-            if let Some(d) = pending.take() {
-                session = d;
-            }
-            current = session;
-            head.clear();
-            continue;
-        }
-        if head.len() < 4 {
-            head.push(term);
-        }
-        match head.as_slice() {
-            [d, name] if Some(*d) == terms.dialect => {
-                if let Some(dialect) = terms.named(*name) {
-                    current = dialect;
-                }
-            }
-            [s, ss, d, name]
-                if Some(*s) == terms.set
-                    && Some(*ss) == terms.session
-                    && Some(*d) == terms.dialect =>
-            {
-                pending = terms.named(*name);
-            }
-            _ => {}
-        }
+    }
+}
+
+/// Whether a live case may name dialect `name`: only CrossQL 1, the default, remains.
+pub fn live_dialect(name: &str) -> Result<(), String> {
+    if name == "crossql-1" {
+        Ok(())
+    } else {
+        Err(format!(
+            "dialect {name} no longer exists (decision 25): withdraw the case"
+        ))
     }
 }
 
@@ -135,49 +42,34 @@ mod tests {
 
     const G: &str = r#"
 /*@ start Script */
-/*@ tokens IDENTIFIER STRING EXACT_NUMBER */
+/*@ tokens IDENTIFIER STRING */
 /*@ keywords IDENTIFIER */
 /*@ skip WS */
-/*@ mode gql STRING=GQL_STRING */
 WS ::= [#x20#xA]+
 IDENTIFIER ::= [a-zA-Z]+
-EXACT_NUMBER ::= [0-9]+
 STRING ::= "'" [^']* "'"
-GQL_STRING ::= "'" ([^'#x5C] | #x5C [^#xA])* "'"
 Script ::= Statement? (';' Statement?)*
-Statement ::= ('DIALECT' ('GQL' | 'CROSSQL' EXACT_NUMBER | 'TSQL'))? ('SELECT' STRING | 'SET' 'SESSION' 'DIALECT' ('GQL' | 'CROSSQL' EXACT_NUMBER))
+Statement ::= 'SELECT' STRING
 "#;
 
-    fn texts(src: &str, d: Dialect) -> Result<Vec<String>, String> {
+    #[test]
+    fn a_script_lexes_to_the_end() {
         let g = parse(G).unwrap();
         let a = analyse(&g);
         assert!(a.problems.is_empty(), "{:?}", a.problems);
         let lx = Lexer::new(&g, &a, Props::pinned()).unwrap();
-        lex(&lx, &a, src, d)
-            .map(|t| t.into_iter().map(|t| t.text).collect())
-            .map_err(|e| e.message)
+        let t: Vec<String> = lex(&lx, &a, "SELECT 'a'; SELECT 'b'")
+            .unwrap()
+            .into_iter()
+            .map(|t| t.text)
+            .collect();
+        assert!(t.contains(&"'a'".to_string()) && t.contains(&"'b'".to_string()), "{t:?}");
     }
 
     #[test]
-    fn a_header_switches_one_statement() {
-        // In SQL, a backslash is text and the string ends at the second quote; in GQL, \' is an escaped quote.
-        let src = r"DIALECT GQL SELECT 'a\'b'; SELECT 'c\'";
-        let t = texts(src, Dialect::CrossQl1).unwrap();
-        assert!(t.contains(&r"'a\'b'".to_string()), "{t:?}");
-        assert!(t.contains(&r"'c\'".to_string()), "{t:?}");
-    }
-
-    #[test]
-    fn set_session_dialect_applies_from_the_next_statement() {
-        let src = r"SET SESSION DIALECT GQL; SELECT 'a\'b'; DIALECT CROSSQL 1 SELECT 'c\'";
-        let t = texts(src, Dialect::CrossQl1).unwrap();
-        assert!(t.contains(&r"'a\'b'".to_string()), "{t:?}");
-        assert!(t.contains(&r"'c\'".to_string()), "{t:?}");
-    }
-
-    #[test]
-    fn tsql_lexes_with_the_crossql_rules_until_db_50() {
-        let t = texts(r"DIALECT TSQL SELECT 'c'", Dialect::CrossQl1).unwrap();
-        assert!(t.contains(&r"'c'".to_string()), "{t:?}");
+    fn only_crossql_1_is_a_live_dialect() {
+        assert!(live_dialect("crossql-1").is_ok());
+        assert!(live_dialect("gql").is_err());
+        assert!(live_dialect("tsql").is_err());
     }
 }

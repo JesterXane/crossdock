@@ -1,9 +1,8 @@
 //! `check-parser`: every corpus setup and case through the CrossQL parser (`crossdb-crossql`, DB 35). A valid
 //! query, a setup, and a query whose expected error comes after parsing (binding or running) must parse with no
 //! diagnostic; a lex or parse error must be the parser's first diagnostic, with the same code and the exact span.
-//! T-SQL cases wait for DB 50.
+//! A live case names CrossQL 1, the one dialect (decision 25).
 
-use crossdb_crossql::lex::Dialect as ParserDialect;
 use crossdb_crossql::parse::parse;
 use crossdb_crossql::print;
 use crossdb_crossql::span::LineIndex;
@@ -11,19 +10,11 @@ use crossdb_crossql::span::LineIndex;
 use crate::catalogue::{Catalogue, Stage};
 use crate::check::{Loaded, Run};
 use crate::corpus::{Case, Expect, Item};
-use crate::script::Dialect;
-
-fn dialect(d: Dialect) -> Option<ParserDialect> {
-    match d {
-        Dialect::CrossQl1 => Some(ParserDialect::CrossQl1),
-        Dialect::Gql => Some(ParserDialect::Gql),
-        Dialect::Tsql => None,
-    }
-}
+use crate::script;
 
 /// The parser's diagnostics for `text`, one per line, or `Ok` when it parses.
-fn accept(text: &str, d: ParserDialect) -> Result<(), String> {
-    let script = parse(text, d);
+fn accept(text: &str) -> Result<(), String> {
+    let script = parse(text);
     if script.is_ok() {
         return round_trip(text, &script);
     }
@@ -58,7 +49,7 @@ fn without_spans(s: &str) -> String {
 fn round_trip(text: &str, script: &crossdb_crossql::parse::Script) -> Result<(), String> {
     for st in &script.statements {
         let printed = print::statement(text, st);
-        let again = parse(&printed, st.dialect);
+        let again = parse(&printed);
         if !again.is_ok() || again.statements.len() != 1 {
             let d = again
                 .diagnostics
@@ -89,7 +80,7 @@ pub fn against_parser(files: &[Loaded], catalogue: &Catalogue, problems: &mut Ve
             match item {
                 Item::Setup(s) => {
                     run.checked += 1;
-                    if let Err(m) = accept(&s.statements, ParserDialect::CrossQl1) {
+                    if let Err(m) = accept(&s.statements) {
                         problems.push(format!("{}:{}: setup {}: {m}", f.name, s.line, s.id));
                     }
                 }
@@ -110,12 +101,11 @@ pub fn against_parser(files: &[Loaded], catalogue: &Catalogue, problems: &mut Ve
 }
 
 fn case(catalogue: &Catalogue, c: &Case) -> Option<Result<(), String>> {
-    let Some(d) = Dialect::from_corpus(c.dialect()) else {
-        return Some(Err(format!("unknown dialect {}", c.dialect())));
-    };
-    let d = dialect(d)?;
+    if let Err(m) = script::live_dialect(c.dialect()) {
+        return Some(Err(m));
+    }
     let (code, span) = match &c.expect {
-        Expect::Valid => return Some(accept(&c.query, d)),
+        Expect::Valid => return Some(accept(&c.query)),
         Expect::Error { code, span, .. } => (code, span),
         // Version 2 only: not a CrossQL error.
         Expect::Unspanned { .. } => return None,
@@ -123,14 +113,14 @@ fn case(catalogue: &Catalogue, c: &Case) -> Option<Result<(), String>> {
     // The catalogue check (check-corpus) reports unknown codes.
     let entry = catalogue.get(code)?;
     if !matches!(entry.stage, Stage::Lex | Stage::Parse) {
-        return Some(accept(&c.query, d).map_err(|m| {
+        return Some(accept(&c.query).map_err(|m| {
             format!(
                 "{code} is a {} error, so the query must parse: {m}",
                 entry.stage.name()
             )
         }));
     }
-    let script = parse(&c.query, d);
+    let script = parse(&c.query);
     let lines = LineIndex::new(&c.query);
     let want = format!(
         "{}:{}-{}:{}",

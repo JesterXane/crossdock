@@ -10,7 +10,7 @@ use crate::catalogue::{Catalogue, Stage};
 use crate::corpus::{self, Case, Expect, File, Item};
 use crate::lex::Lexer;
 use crate::recognize::recognize;
-use crate::script::{self, Dialect};
+use crate::script;
 
 /// The corpus families, in the order of the format page's table.
 pub const FAMILIES: [&str; 17] = [
@@ -292,7 +292,7 @@ pub fn against_grammar(
             match item {
                 Item::Setup(s) => {
                     run.checked += 1;
-                    if let Err(m) = accept(lexer, a, &s.statements, Dialect::CrossQl1) {
+                    if let Err(m) = accept(lexer, a, &s.statements) {
                         problems.push(format!("{}:{}: setup {}: {m}", f.name, s.line, s.id));
                     }
                 }
@@ -316,8 +316,8 @@ enum Outcome {
     Skipped,
 }
 
-fn accept(lexer: &Lexer<'_>, a: &Analysis, text: &str, d: Dialect) -> Result<(), String> {
-    let toks = script::lex(lexer, a, text, d)
+fn accept(lexer: &Lexer<'_>, a: &Analysis, text: &str) -> Result<(), String> {
+    let toks = script::lex(lexer, a, text)
         .map_err(|e| format!("lex error at {}:{}: {}", e.line, e.column, e.message))?;
     recognize(a, &toks, None).map_err(|e| {
         let t = &toks[e.token];
@@ -326,14 +326,11 @@ fn accept(lexer: &Lexer<'_>, a: &Analysis, text: &str, d: Dialect) -> Result<(),
 }
 
 fn case(lexer: &Lexer<'_>, a: &Analysis, catalogue: &Catalogue, c: &Case) -> Outcome {
-    let Some(d) = Dialect::from_corpus(c.dialect()) else {
-        return Outcome::Checked(Err(format!("unknown dialect {}", c.dialect())));
-    };
-    if d == Dialect::Tsql {
-        return Outcome::Skipped;
+    if let Err(m) = script::live_dialect(c.dialect()) {
+        return Outcome::Checked(Err(m));
     }
     let (code, start) = match &c.expect {
-        Expect::Valid => return Outcome::Checked(accept(lexer, a, &c.query, d)),
+        Expect::Valid => return Outcome::Checked(accept(lexer, a, &c.query)),
         Expect::Error { code, span, .. } => (code, span.start),
         // Version 2 only: not a CrossQL error, so the grammar has nothing to say.
         Expect::Unspanned { .. } => return Outcome::Skipped,
@@ -342,7 +339,7 @@ fn case(lexer: &Lexer<'_>, a: &Analysis, catalogue: &Catalogue, c: &Case) -> Out
     let Some(entry) = catalogue.get(code) else {
         return Outcome::Checked(Ok(()));
     };
-    let lexed = script::lex(lexer, a, &c.query, d);
+    let lexed = script::lex(lexer, a, &c.query);
     Outcome::Checked(match entry.stage {
         Stage::Lex => match lexed {
             Ok(_) => Err(format!("{code} is a lex error, but the query lexes")),
@@ -374,8 +371,9 @@ fn case(lexer: &Lexer<'_>, a: &Analysis, catalogue: &Catalogue, c: &Case) -> Out
                 }
             },
         },
+        Stage::Retired => Err(format!("{code} is retired: no live case expects it")),
         // Later stages need a query the grammar accepts.
-        Stage::Bind | Stage::Lower | Stage::Plan | Stage::Run => accept(lexer, a, &c.query, d)
+        Stage::Bind | Stage::Lower | Stage::Plan | Stage::Run => accept(lexer, a, &c.query)
             .map_err(|m| {
                 format!(
                     "{code} is a {} error, so the grammar must accept the query: {m}",
