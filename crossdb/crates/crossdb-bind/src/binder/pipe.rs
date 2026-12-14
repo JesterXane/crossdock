@@ -367,7 +367,7 @@ impl Binder<'_> {
                 Ok(self.sort(rel, keys))
             }
             PipeStep::Limit { limit, offset } => self.in_step(rel, |b| b.limit(rel, Some(*limit), *offset)),
-            PipeStep::TableSample(s) => self.in_step(rel, |b| b.sample(rel, s)),
+            PipeStep::TableSample(s) => self.in_step(rel, |b| b.sample(rel, s, span)),
             PipeStep::With(tables) => {
                 self.with(tables)?;
                 *pushed += 1;

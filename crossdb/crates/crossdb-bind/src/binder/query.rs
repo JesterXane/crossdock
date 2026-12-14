@@ -1142,7 +1142,8 @@ impl Binder<'_> {
         Ok(self.join_rels(l, r, kind, lateral, on, span))
     }
 
-    pub fn sample(&mut self, r: RelId, s: &ast::TableSample) -> Result<RelId> {
+    /// `|> TABLESAMPLE ...` over `r`; `span` is the step's.
+    pub fn sample(&mut self, r: RelId, s: &ast::TableSample, span: Span) -> Result<RelId> {
         let size = self.expr(s.size, Cx::plain())?;
         match self.ty(size).clone() {
             Ty::Unknown => self.set_type(size, &Type::Float64),
@@ -1160,7 +1161,6 @@ impl Binder<'_> {
             exprs.push(self.integer(rep, Cx::plain())?);
         }
         let cols = self.columns(r).to_vec();
-        let span = self.tree.rel(r).span;
         Ok(self.rel(
             RelOp::Sample {
                 method: s.method.value.to_ascii_uppercase(),

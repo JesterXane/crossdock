@@ -38,6 +38,7 @@ codes! {
     Dml0009 "CQ-DML-0009" "42601" "relational" "a statement makes one change: a change step follows another";
     Dml0010 "CQ-DML-0010" "42P10" "relational" "UPSERT's key isn't the table's primary key or a unique key";
     Dml0011 "CQ-DML-0011" "42601" "relational" "UPDATE and DELETE need a pipe that starts FROM a table";
+    Dml0012 "CQ-DML-0012" "0A000" "relational" "TRUNCATE: another table's foreign key references the table";
     Doc0006 "CQ-DOC-0006" "42804" "document" "NAVIGATE needs a DOCUMENT or JSON operand";
     Doc0007 "CQ-DOC-0007" "42601" "document" "`@` is only valid inside a NAVIGATE filter";
     Graph0001 "CQ-GRAPH-0001" "42704" "graph" "no graph has this name";

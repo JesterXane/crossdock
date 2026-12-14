@@ -318,7 +318,7 @@ FROM orders AS o
 |> SELECT o.id, n, line NAVIGATE sku AS TEXT AS sku
 ```
 
-It keeps the input columns and adds the element (and its position, with `WITH ORDINALITY`). A row whose array is empty or missing is dropped; `OUTER UNNEST` keeps it, with nulls. It is the only array source: `FROM UNNEST(...)` is removed (decision 25aj).
+It keeps the input columns and adds the element (and its position, with `WITH ORDINALITY`). A row whose array is empty or missing (SQL NULL) is dropped; `OUTER UNNEST` keeps it, with nulls. Positions start at 1, and a NULL element gives a row with a NULL element. A document that is not an array (an object, a string, a number, a boolean or JSON null) fails with `CQ-DOC-0004` at the operand (decision 25co). It is the only array source: `FROM UNNEST(...)` is removed (decision 25aj).
 
 ### Building documents
 

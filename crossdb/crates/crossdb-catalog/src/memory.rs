@@ -190,6 +190,17 @@ impl Catalog for MemoryCatalog {
             .cloned()
             .collect()
     }
+
+    fn referencing(&self, table: &Name) -> Vec<Arc<Table>> {
+        self.tables
+            .iter()
+            .chain(&self.temporary)
+            .filter(|t| {
+                !t.name.matches(table) && t.foreign_keys.iter().any(|k| k.table.matches(table))
+            })
+            .cloned()
+            .collect()
+    }
 }
 
 #[cfg(test)]

@@ -28,5 +28,6 @@ pub mod metrics;
 pub mod print;
 pub mod script;
 pub mod types;
+pub mod unbuilt;
 
 pub use binder::{ScanPolicy, Session, bind_statement};

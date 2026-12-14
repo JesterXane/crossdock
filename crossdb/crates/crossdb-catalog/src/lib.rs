@@ -36,4 +36,7 @@ pub trait Catalog {
     fn graph(&self, name: &Name) -> Option<Arc<PropertyGraph>>;
     /// The indexes on the table with this name, in the order they were created.
     fn indexes_on(&self, table: &Name) -> Vec<Arc<Index>>;
+    /// The other tables with a foreign key that references the table with this name, in the order they were
+    /// created (a table whose foreign key references itself is not listed).
+    fn referencing(&self, table: &Name) -> Vec<Arc<Table>>;
 }

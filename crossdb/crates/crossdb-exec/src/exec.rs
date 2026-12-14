@@ -89,6 +89,9 @@ struct Exec<'a> {
     affected: Mutex<Option<u64>>,
     /// `EXPLAIN ANALYZE`'s per-node counters.
     counts: Option<Arc<crate::progress::NodeCounts>>,
+    /// The rows each running `RecursiveUnion` gives its `WorkTable` (the work columns, then the rows), innermost
+    /// last.
+    work: Mutex<Vec<(Vec<ColId>, Arc<Rows>)>>,
 }
 
 /// Runs every root of `plan`, in order.
@@ -125,6 +128,7 @@ pub async fn execute(
         tables,
         affected: Mutex::new(None),
         counts: opts.analyze,
+        work: Mutex::new(Vec::new()),
     };
     let cx = Cx {
         outer: Arc::new(Vec::new()),
@@ -701,8 +705,332 @@ impl<'a> Exec<'a> {
                 self.merge(n, table, *rowid, *on, when, returning, target, source, cx)
                     .await
             }
+            Op::Truncate { tables } => self.truncate(tables, cx),
+            Op::Assert { cond, payload } => {
+                let flow = self.node(inputs[0], cx).await?;
+                self.assert(n, *cond, payload, flow, cx).await
+            }
+            Op::Choose { when, map } => self.choose(n, when, map, inputs, cx).await,
+            Op::Unnest {
+                src,
+                elem,
+                ordinality,
+                outer,
+            } => {
+                let flow = self.node(inputs[0], cx).await?;
+                self.unnest(n, *src, *elem, *ordinality, *outer, flow, cx)
+                    .await
+            }
+            Op::RecursiveUnion {
+                all,
+                work,
+                map,
+                search,
+                cycle,
+            } => {
+                if search.is_some() || cycle.is_some() {
+                    return Err(not_supported("SEARCH and CYCLE on a recursive union"));
+                }
+                self.recursive_union(n, *all, work, map, inputs, cx).await
+            }
+            Op::WorkTable { cols } => self.work_table(n, cols, cx),
             other => Err(not_supported(format!("the {} operator", other.name()))),
         }
+    }
+
+    /// `TRUNCATE` (decisions 25cl and 25cm): every row of each table is deleted, and the count is the rows removed.
+    /// The binder has refused a table another table's foreign key references.
+    fn truncate(&self, tables: &[QName], cx: &Cx<'_>) -> Result<Flow> {
+        let mut total = 0;
+        for table in tables {
+            let (sink, _) = self.target(table)?;
+            let src = self.tables.source(table).ok_or_else(|| {
+                ExecError::internal(format!("the table {} has no source", table.0.join(".")))
+            })?;
+            let mut ids = Vec::with_capacity(src.row_count());
+            for m in 0..src.morsels() {
+                cx.shared.cancel.check()?;
+                for b in src.scan(m, &[ROWID])? {
+                    for r in b.live() {
+                        match b.value(0, r)? {
+                            Some(Value::Int64(id)) => ids.push(id),
+                            _ => {
+                                return Err(ExecError::internal("a scan gave a row with no row id"));
+                            }
+                        }
+                    }
+                }
+            }
+            total += ids.len();
+            self.write(
+                sink,
+                table,
+                Changes {
+                    delete: ids,
+                    ..Changes::default()
+                },
+                cx,
+            )?;
+        }
+        self.set_affected(total);
+        Ok(Flow::rows(
+            Arc::new(rows_of(Vec::new(), &[])?),
+            Vec::new(),
+            false,
+        ))
+    }
+
+    /// `ASSERT cond [, payload, ...]`: the input passes through when `cond` is true for every row; a row where it is
+    /// FALSE or NULL is `CQ-PIPE-0004`, with the payload values joined by spaces as the message, or `assertion
+    /// failed` with no payload.
+    async fn assert(
+        &self,
+        n: NodeId,
+        cond: ExprId,
+        payload: &[ExprId],
+        flow: Flow,
+        cx: &Cx<'_>,
+    ) -> Result<Flow> {
+        let (rows, layout, ordered) = self.materialize(flow, cx, "assert").await?;
+        let test = self.compile(cond, &layout)?;
+        let mut parts = Vec::with_capacity(payload.len());
+        for e in payload {
+            parts.push(self.compile(*e, &layout)?);
+        }
+        for row in rows.values()? {
+            cx.shared.cancel.check()?;
+            if test.eval(&row, &cx.shared.env)? != Some(Value::Boolean(true)) {
+                let message = if parts.is_empty() {
+                    "assertion failed".to_string()
+                } else {
+                    let mut words = Vec::with_capacity(parts.len());
+                    for p in &parts {
+                        words.push(match p.eval(&row, &cx.shared.env)? {
+                            Some(v) => crate::eval::cast::text_of(&v),
+                            None => "NULL".to_string(),
+                        });
+                    }
+                    words.join(" ")
+                };
+                return Err(ExecError::assert_failed(message));
+            }
+        }
+        let mut f = Flow::rows(rows, layout, ordered);
+        f.card = self.card(n);
+        Ok(self.with_outer(f, cx))
+    }
+
+    /// `IF` (the IR's `Choose`): the first input whose condition is TRUE runs, its columns mapped to the targets; with
+    /// one input more than conditions, the last is the else. The conditions are constants (TRUE, FALSE, a BOOLEAN
+    /// parameter or NOT of one), so only the chosen input runs.
+    async fn choose(
+        &self,
+        n: NodeId,
+        when: &[ExprId],
+        map: &[crossdb_ir::op::SetMap],
+        inputs: &[PlanId],
+        cx: &Cx<'_>,
+    ) -> Result<Flow> {
+        let mut chosen = None;
+        for (i, e) in when.iter().enumerate() {
+            if self.constant(*e, cx)? == Some(Value::Boolean(true)) {
+                chosen = Some(i);
+                break;
+            }
+        }
+        let chosen = match chosen {
+            Some(i) => i,
+            None if inputs.len() > when.len() => inputs.len() - 1,
+            None => return Err(ExecError::internal("IF has no branch to run")),
+        };
+        let targets: Vec<ColId> = map.iter().map(|m| m.target).collect();
+        let ttypes: Vec<Type> = targets
+            .iter()
+            .map(|c| self.ir.column(*c).ty.clone())
+            .collect();
+        let f = self.node(inputs[chosen], cx).await?;
+        let srcs: Vec<ColId> = map.iter().map(|m| m.sources[chosen]).collect();
+        let mut f = self.select(f, &srcs)?;
+        let casts: Vec<(usize, Type)> = f
+            .types
+            .iter()
+            .zip(&ttypes)
+            .enumerate()
+            .filter(|(_, (a, b))| a != b)
+            .map(|(i, (_, b))| (i, b.clone()))
+            .collect();
+        if !casts.is_empty() {
+            f.steps.push(Step::Cast(casts));
+            f.types = ttypes;
+        }
+        f.layout = targets;
+        f.card = self.card(n);
+        Ok(self.with_outer(f, cx))
+    }
+
+    /// `[OUTER] UNNEST expr AS x [WITH ORDINALITY AS n]` (decisions 25aj, 25cj and 25co): one row per element of the
+    /// array or document array, after the input's columns, with its position from 1. An empty or NULL array drops
+    /// the row, or keeps it with NULLs under `OUTER`; a document that is not an array is `CQ-DOC-0004`.
+    #[allow(clippy::too_many_arguments)]
+    async fn unnest(
+        &self,
+        n: NodeId,
+        src: ExprId,
+        elem: ColId,
+        ordinality: Option<ColId>,
+        outer: bool,
+        flow: Flow,
+        cx: &Cx<'_>,
+    ) -> Result<Flow> {
+        let (rows, mut layout, _) = self.materialize(flow, cx, "unnest").await?;
+        let prog = self.compile(src, &layout)?;
+        let mut types = rows.types.clone();
+        types.push(self.ir.column(elem).ty.clone());
+        layout.push(elem);
+        if let Some(o) = ordinality {
+            types.push(Type::Int64);
+            layout.push(o);
+        }
+        let mut out = RowSpool::new(types.clone(), &cx.shared, "unnest");
+        for row in rows.values()? {
+            cx.shared.cancel.check()?;
+            let elems: Vec<Option<Value>> = match prog.eval(&row, &cx.shared.env)? {
+                None => Vec::new(),
+                Some(Value::Array(xs) | Value::Multiset(xs)) => xs,
+                Some(Value::Document(d)) => document_elements(d)?,
+                Some(Value::Json(text)) => document_elements(
+                    crossdb_types::document::Document::parse(&text)
+                        .map_err(|e| ExecError::json_invalid(e.to_string()))?,
+                )?,
+                Some(v) => {
+                    return Err(ExecError::internal(format!(
+                        "UNNEST over a {} value",
+                        v.kind()
+                    )));
+                }
+            };
+            if elems.is_empty() {
+                if outer {
+                    let mut r = row.clone();
+                    r.push(None);
+                    if ordinality.is_some() {
+                        r.push(None);
+                    }
+                    out.push_values(&r)?;
+                }
+                continue;
+            }
+            for (i, e) in elems.into_iter().enumerate() {
+                let mut r = row.clone();
+                // The binder typed the element as the array's element type, so no cast is needed.
+                r.push(e);
+                if ordinality.is_some() {
+                    r.push(Some(Value::Int64(i as i64 + 1)));
+                }
+                out.push_values(&r)?;
+            }
+        }
+        let mut f = Flow::rows(Arc::new(out.into_rows()?), layout, false);
+        f.card = self.card(n);
+        Ok(self.with_outer(f, cx))
+    }
+
+    /// `RECURSIVE UNION ALL | DISTINCT (...)` (decisions 25m and 25cn): the first input is the seed; the second reads
+    /// the rows the last round added through `WorkTable` and runs again until a round adds none. `DISTINCT` drops a
+    /// row equal to one already given (under its columns' collations). Nothing else bounds the rounds: the
+    /// statement's deadline, cancellation and memory grant stop a recursion that never ends.
+    async fn recursive_union(
+        &self,
+        n: NodeId,
+        all: bool,
+        work: &[ColId],
+        map: &[crossdb_ir::op::SetMap],
+        inputs: &[PlanId],
+        cx: &Cx<'_>,
+    ) -> Result<Flow> {
+        let targets: Vec<ColId> = map.iter().map(|m| m.target).collect();
+        let ttypes: Vec<Type> = targets
+            .iter()
+            .map(|c| self.ir.column(*c).ty.clone())
+            .collect();
+        let mut colls = Vec::with_capacity(targets.len());
+        for c in &targets {
+            colls.push(column_collation(self.ir, *c)?);
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut result = RowSpool::new(ttypes.clone(), &cx.shared, "recursive union");
+        // This recursion's entry in the work tables, which each round replaces.
+        let slot = {
+            let mut w = self.work.lock().unwrap_or_else(|p| p.into_inner());
+            w.push((work.to_vec(), Arc::new(rows_of(ttypes.clone(), &[])?)));
+            w.len() - 1
+        };
+        let mut side = 0;
+        let run = async {
+            loop {
+                cx.shared.cancel.check()?;
+                let f = self.node(inputs[side], cx).await?;
+                let srcs: Vec<ColId> = map.iter().map(|m| m.sources[side]).collect();
+                let mut f = self.select(f, &srcs)?;
+                let casts: Vec<(usize, Type)> = f
+                    .types
+                    .iter()
+                    .zip(&ttypes)
+                    .enumerate()
+                    .filter(|(_, (a, b))| a != b)
+                    .map(|(i, (_, b))| (i, b.clone()))
+                    .collect();
+                if !casts.is_empty() {
+                    f.steps.push(Step::Cast(casts));
+                    f.types = ttypes.clone();
+                }
+                let got = collect(f, &cx.shared, cx.workers, "recursive union", None).await?;
+                let mut added = RowSpool::new(ttypes.clone(), &cx.shared, "recursive union");
+                let mut count = 0usize;
+                for row in got.values()? {
+                    if !all {
+                        let k = crate::keys::eq_key(&row, &colls, true)?.unwrap_or_default();
+                        if !seen.insert(k) {
+                            continue;
+                        }
+                    }
+                    added.push_values(&row)?;
+                    result.push_values(&row)?;
+                    count += 1;
+                }
+                if count == 0 {
+                    return Ok(());
+                }
+                let round = Arc::new(added.into_rows()?);
+                self.work.lock().unwrap_or_else(|p| p.into_inner())[slot].1 = round;
+                side = 1;
+            }
+        };
+        let done: Result<()> = run.await;
+        self.work
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .truncate(slot);
+        done?;
+        let mut f = Flow::rows(Arc::new(result.into_rows()?), targets, false);
+        f.card = self.card(n);
+        Ok(self.with_outer(f, cx))
+    }
+
+    /// The rows the running `RecursiveUnion` with these work columns added in its last round.
+    fn work_table(&self, n: NodeId, cols: &[ColId], cx: &Cx<'_>) -> Result<Flow> {
+        let rows = self
+            .work
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .rev()
+            .find(|(c, _)| c == cols)
+            .map(|(_, r)| Arc::clone(r))
+            .ok_or_else(|| ExecError::internal("a work table outside its recursive union"))?;
+        let mut f = Flow::rows(rows, cols.to_vec(), false);
+        f.card = self.card(n);
+        Ok(self.with_outer(f, cx))
     }
 
     /// The write side and the compiled rules of a data change's table.
@@ -2526,5 +2854,17 @@ impl<'a> Exec<'a> {
         let mut f = Flow::rows(Arc::new(out.into_rows()?), targets, false);
         f.card = self.card(n);
         Ok(self.with_outer(f, cx))
+    }
+}
+
+/// The elements of a document array, each a `DOCUMENT` (decision 25co: any other document is `CQ-DOC-0004`).
+fn document_elements(d: crossdb_types::document::Document) -> Result<Vec<Option<Value>>> {
+    match d {
+        crossdb_types::document::Document::Array(xs) => {
+            Ok(xs.into_iter().map(|x| Some(Value::Document(x))).collect())
+        }
+        _ => Err(ExecError::doc_not_scalar(
+            "UNNEST needs a document array, and this document isn't one",
+        )),
     }
 }

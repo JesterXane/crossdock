@@ -448,6 +448,17 @@ impl Binder<'_> {
 
     pub fn truncate(&mut self, n: &ast::Name) -> Result<RelId> {
         let t = self.table_named(n)?;
+        // Decision 25cl: restrict only. Any other table's foreign key to t refuses it, whatever rows it holds.
+        if let Some(r) = self.catalog.referencing(&t.name).first() {
+            return Err(self.err(
+                Code::Dml0012,
+                n.span,
+                format!(
+                    "TRUNCATE {} is refused: a foreign key of {} references it",
+                    t.name, r.name
+                ),
+            ));
+        }
         self.need(
             ObjectRef::Table(t.name.to_string()),
             Action::Truncate,

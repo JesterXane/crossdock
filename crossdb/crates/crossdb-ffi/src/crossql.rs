@@ -228,6 +228,16 @@ pub fn execute(
              queries and data changes run now, each in its own transaction",
         )),
         _ => {
+            // Decision 9: a construct whose ticket isn't built yet is refused before anything runs.
+            if let Some(u) = crossdb_bind::unbuilt::first_unbuilt(&bound) {
+                return Err(Failure::crossql(
+                    "CQ-EXEC-0006",
+                    "0A000",
+                    u.message(),
+                    text,
+                    u.span,
+                ));
+            }
             let plan = match planned(text, &bound, catalog, session)? {
                 Planned::Run(plan) => plan,
                 Planned::Explain(_) => unreachable!("only a plain EXPLAIN plans to its rows"),
