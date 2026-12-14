@@ -382,7 +382,7 @@ mod tests {
         let mut cat = MemoryCatalog::new();
         let mut session = Session::default();
         let p = prepare(DDL, &cat, &session).expect("prepares");
-        let q = "SELECT name FROM t WHERE id = $1";
+        let q = "FROM t |> WHERE id = $1 |> SELECT name";
         assert_eq!(
             prepare(q, &cat, &session).unwrap_err().code,
             Code::CrossQlError,
@@ -405,17 +405,23 @@ mod tests {
             &mut session,
         )
         .expect("runs");
-        let explain =
-            prepare("EXPLAIN SELECT name FROM t WHERE id = $1", &cat, &session).expect("prepares");
+        let explain = prepare(
+            "EXPLAIN FROM t |> WHERE id = $1 |> SELECT name",
+            &cat,
+            &session,
+        )
+        .expect("prepares");
         match execute(&explain, &mut cat, &mut session).expect("runs") {
             Outcome::Plan(rows) => assert!(!rows.is_empty()),
             other => panic!("{other:?}"),
         }
-        let scan = prepare("SELECT name FROM t WHERE name = $1", &cat, &session).expect("prepares");
+        let scan =
+            prepare("FROM t |> WHERE name = $1 |> SELECT name", &cat, &session).expect("prepares");
         let f = execute(&scan, &mut cat, &mut session).unwrap_err();
         assert_eq!(f.crossql.expect("crossql").code, "CQ-PLAN-0001");
         assert_eq!(f.sqlstate, "42Z01");
-        let point = prepare("SELECT name FROM t WHERE id = $1", &cat, &session).expect("prepares");
+        let point =
+            prepare("FROM t |> WHERE id = $1 |> SELECT name", &cat, &session).expect("prepares");
         assert_eq!(
             execute(&point, &mut cat, &mut session).unwrap_err().code,
             Code::InvalidArgument,
