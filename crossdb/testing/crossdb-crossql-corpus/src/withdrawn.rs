@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::check::{Loaded, family};
+use crate::check::{FAMILIES, FAMILIES_V2, Loaded, family_in};
 use crate::corpus::Item;
 
 /// Cases and setups of one file, withdrawn for one reason.
@@ -398,6 +398,17 @@ fn holds(file: &Loaded, id: &str) -> bool {
 /// file, a same-id original with no replacement in a later file of its family, a successor that isn't live, an id
 /// listed twice, and a live case with a `dialect` line (decision 25: there are no dialects).
 pub fn apply_list(list: &[Withdrawn], files: &mut [Loaded], problems: &mut Vec<String>) {
+    apply_in(list, &FAMILIES, files, problems);
+}
+
+/// [`apply_list`] over a directory whose file families are `families`.
+pub fn apply_in(
+    list: &[Withdrawn],
+    families: &[&'static str],
+    files: &mut [Loaded],
+    problems: &mut Vec<String>,
+) {
+    let family = |name: &str| family_in(name, families);
     let mut seen = BTreeSet::new();
     let mut remove: Vec<(usize, &str)> = Vec::new();
     for w in list {
@@ -468,6 +479,19 @@ pub fn apply_list(list: &[Withdrawn], files: &mut [Loaded], problems: &mut Vec<S
 /// [`apply_list`] with [`WITHDRAWN`].
 pub fn apply(files: &mut [Loaded], problems: &mut Vec<String>) {
     apply_list(WITHDRAWN, files, problems);
+}
+
+/// The withdrawn list of version 2's golden corpus: the C ABI cases written in SQL-form CrossQL.
+pub const WITHDRAWN_V2: &[Withdrawn] = &[Withdrawn {
+    file: "abi-01.cqc",
+    reason: "written in SQL-form CrossQL, which the parser no longer accepts (decision 24)",
+    successor: None,
+    ids: &["abi-crossql-not-run-yet", "abi-crossql-full-scan"],
+}];
+
+/// [`apply_list`] with [`WITHDRAWN_V2`].
+pub fn apply_v2(files: &mut [Loaded], problems: &mut Vec<String>) {
+    apply_in(WITHDRAWN_V2, &FAMILIES_V2, files, problems);
 }
 
 #[cfg(test)]

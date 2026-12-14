@@ -62,8 +62,8 @@ pub fn family_in(name: &str, families: &[&'static str]) -> Option<&'static str> 
 }
 
 /// Reads every `.cqc` file of `dir`, in name order. Problems go to `problems`; files that don't read are left out.
-/// In version 1's golden directory, the cases and setups on the withdrawn list are checked and left out
-/// ([`crate::withdrawn`]).
+/// In version 1's and version 2's golden directories, the cases and setups on their withdrawn lists are checked and
+/// left out ([`crate::withdrawn`]).
 pub fn load(dir: &Path, problems: &mut Vec<String>) -> Vec<Loaded> {
     let mut names: Vec<PathBuf> = match std::fs::read_dir(dir) {
         Ok(rd) => rd.filter_map(|e| e.ok().map(|e| e.path())).collect(),
@@ -101,6 +101,9 @@ pub fn load(dir: &Path, problems: &mut Vec<String>) -> Vec<Loaded> {
     }
     if dir.ends_with(GOLDEN) {
         crate::withdrawn::apply(&mut out, problems);
+    }
+    if dir.ends_with(GOLDEN_V2) {
+        crate::withdrawn::apply_v2(&mut out, problems);
     }
     out
 }

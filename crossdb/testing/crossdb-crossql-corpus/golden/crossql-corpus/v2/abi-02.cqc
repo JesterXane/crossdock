@@ -1,0 +1,16 @@
+crossql-corpus 2
+# The C ABI's CrossQL cases in pipe CrossQL (JAM-1057): they replace abi-01's SQL-form cases of the same ids, which
+# the withdrawn list of version 2 leaves out (decision 24).
+
+case abi-crossql-not-run-yet
+spec CrossDB-C-ABI#statements
+given abi-items
+expect error 0A000 FeatureNotSupported -
+FROM abi_items |> WHERE id = 1 |> SELECT name
+====
+case abi-crossql-full-scan
+spec CrossDB-C-ABI#explain
+given abi-items
+expect error 42Z01 CQ-PLAN-0001 1:1-1:30
+FROM abi_items |> SELECT name
+====
