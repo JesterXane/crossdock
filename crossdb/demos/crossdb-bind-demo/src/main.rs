@@ -224,7 +224,7 @@ fn scene_auth_metrics() -> bool {
 
 fn repl() -> bool {
     println!(
-        "{BOLD}CrossQL binder REPL{RESET}: the catalog starts with the demo's schema and keeps your CREATE, ALTER and DROP statements. End a statement with ; or an empty line. \\gql or \\crossql sets the dialect, \\metrics shows the bind metrics, \\q quits."
+        "{BOLD}CrossQL binder REPL{RESET}: the catalog starts with the demo's schema and keeps your CREATE, ALTER and DROP statements. End a statement with ; or an empty line. \\metrics shows the bind metrics, \\q quits."
     );
     let mut r = match Repl::new() {
         Ok(r) => r,
@@ -237,16 +237,16 @@ fn repl() -> bool {
     let stdin = std::io::stdin();
     // Input from a file or pipe is echoed after the prompt, so a scripted session reads like a typed one.
     let echo = !stdin.is_terminal();
-    let prompt = |buf: &str, d: Dialect| {
+    let prompt = |buf: &str| {
         let p = if buf.is_empty() {
-            format!("{} > ", d.name())
+            "crossql > ".to_string()
         } else {
             "  ... ".to_string()
         };
         print!("{p}");
         let _ = std::io::stdout().flush();
     };
-    prompt(&buf, r.dialect);
+    prompt(&buf);
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
         if echo {
@@ -256,19 +256,9 @@ fn repl() -> bool {
         if buf.is_empty() {
             match t {
                 "\\q" => return true,
-                "\\gql" => {
-                    r.dialect = Dialect::Gql;
-                    prompt(&buf, r.dialect);
-                    continue;
-                }
-                "\\crossql" => {
-                    r.dialect = Dialect::CrossQl1;
-                    prompt(&buf, r.dialect);
-                    continue;
-                }
                 "\\metrics" => {
                     print!("{}", r.observer.export());
-                    prompt(&buf, r.dialect);
+                    prompt(&buf);
                     continue;
                 }
                 _ => {}
@@ -284,7 +274,7 @@ fn repl() -> bool {
             print!("{}", r.run(&buf));
             buf.clear();
         }
-        prompt(&buf, r.dialect);
+        prompt(&buf);
     }
     if !buf.trim().is_empty() {
         print!("{}", r.run(&buf));

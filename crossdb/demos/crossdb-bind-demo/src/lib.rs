@@ -68,7 +68,8 @@ CREATE PROPERTY GRAPH supply
 /// Scene 1: late orders per warehouse city, through the graph.
 pub const QUERY: &str = "FROM customer_orders AS o
 |> WHERE o.status = 'late' AND o.total > $min
-|> MATCH ON supply (c:Customer {id: o.customer_id})-[:SHIPS_TO]->(w:Warehouse)
+|> MATCH ON supply NODE c IS Customer WHERE c.id = o.customer_id
+|> FOLLOW OUT SHIPS_TO TO w IS Warehouse
 |> AGGREGATE SUM(o.total) AS late_total, COUNT(*) AS orders GROUP BY w.city
 |> ORDER BY late_total DESC";
 
@@ -90,18 +91,18 @@ pub const TYPES: [(&str, &str, &str); 12] = [
 
 /// Scene 3: one semantic mistake per statement, and the code the binder gives it.
 pub const MISTAKES: [(&str, &str); 9] = [
-    ("SELECT id FROM customer_order", "CQ-NAME-0001"),
-    ("SELECT id, totl FROM customer_orders", "CQ-NAME-0002"),
+    ("FROM customer_order |> SELECT id", "CQ-NAME-0001"),
     (
-        "SELECT id FROM customer_orders WHERE total = status",
+        "FROM customer_orders AS o |> JOIN customers AS c ON o.customer_id = c.id |> SELECT id",
+        "CQ-NAME-0003",
+    ),
+    (
+        "FROM customer_orders |> WHERE total = status |> SELECT id",
         "CQ-TYPE-0001",
     ),
+    ("FROM customer_orders |> SELECT totl(id)", "CQ-NAME-0004"),
     (
-        "SELECT customer_id, SUM(total) AS total FROM customer_orders",
-        "CQ-QRY-0001",
-    ),
-    (
-        "SELECT id FROM customer_orders WHERE SUM(total) > 100",
+        "FROM customer_orders |> WHERE SUM(total) > 100 |> SELECT id",
         "CQ-QRY-0006",
     ),
     (
@@ -109,19 +110,20 @@ pub const MISTAKES: [(&str, &str); 9] = [
         "CQ-PIPE-0002",
     ),
     (
-        "SELECT id FROM customers WHERE name COLLATE \"und-u-ks-level1\" = id COLLATE \"sv\"",
+        "FROM customers |> WHERE name COLLATE \"und-u-ks-level1\" = id COLLATE \"sv\" |> SELECT id",
         "CQ-COLL-0001",
     ),
     (
-        "SELECT * FROM GRAPH_TABLE (routes MATCH (c) COLUMNS (c.id AS id))",
+        "FROM GRAPH_TABLE (routes MATCH NODE c IS ANY LABEL COLUMNS (c.id AS id)) |> SELECT *",
         "CQ-GRAPH-0001",
     ),
-    ("INSERT INTO customers VALUES ('C-91')", "CQ-DML-0001"),
+    ("VALUES ('C-91') |> INSERT INTO customers", "CQ-DML-0001"),
 ];
 
 /// Scene 5: the statement the authorizer allows, and the one it refuses.
-pub const ALLOWED_UPDATE: &str = "UPDATE customer_orders SET status = 'held' WHERE id = 500";
-pub const REFUSED_UPDATE: &str = "UPDATE customer_orders SET total = 0 WHERE id = 500";
+pub const ALLOWED_UPDATE: &str =
+    "FROM customer_orders |> WHERE id = 500 |> UPDATE SET status = 'held'";
+pub const REFUSED_UPDATE: &str = "FROM customer_orders |> WHERE id = 500 |> UPDATE SET total = 0";
 
 /// The catalog with [`SCHEMA`] applied.
 pub fn catalog() -> Result<MemoryCatalog, String> {
@@ -180,12 +182,22 @@ impl TypeRow {
     }
 }
 
-/// Scene 2: each of [`TYPES`] bound as `SELECT <expr> AS x FROM <table>`.
+/// Scene 2's query for one of [`TYPES`]: `FROM <table> |> SELECT <expr> AS x`, or `|> AGGREGATE <expr> AS x` for
+/// an aggregate, since pipe CrossQL aggregates only in AGGREGATE (decision 25e).
+pub fn type_query(expr: &str, table: &str) -> String {
+    let aggregate = ["SUM(", "AVG(", "COUNT("]
+        .iter()
+        .any(|f| expr.starts_with(f));
+    let step = if aggregate { "AGGREGATE" } else { "SELECT" };
+    format!("FROM {table} |> {step} {expr} AS x")
+}
+
+/// Scene 2: each of [`TYPES`] bound by [`type_query`].
 pub fn types_scene() -> Result<Vec<TypeRow>, String> {
     let mut cat = catalog()?;
     let mut rows = Vec::new();
     for (expr, table, expected) in TYPES {
-        let q = format!("SELECT {expr} AS x FROM {table}");
+        let q = type_query(expr, table);
         let row = match bind_one(&q, &mut cat, &[], &AllowAll) {
             Ok(st) => TypeRow {
                 expr,
@@ -212,7 +224,7 @@ pub fn types_scene() -> Result<Vec<TypeRow>, String> {
 /// The collation scene 2 shows: `name`'s collation, from its column, carried to the result.
 pub fn collation_of_name() -> Result<String, String> {
     let mut cat = catalog()?;
-    let q = "SELECT name FROM customers";
+    let q = "FROM customers |> SELECT name";
     let st = bind_one(q, &mut cat, &[], &AllowAll).map_err(|e| render(&e, q))?;
     Ok(print::column(&st.result_columns()[0][0]))
 }
@@ -402,10 +414,7 @@ impl MetricsScene {
 pub fn metrics_scene() -> Result<MetricsScene, String> {
     let obs = Observer::new(4);
     let cat = catalog()?;
-    let mut work: Vec<String> = TYPES
-        .iter()
-        .map(|(e, t, _)| format!("SELECT {e} AS x FROM {t}"))
-        .collect();
+    let mut work: Vec<String> = TYPES.iter().map(|(e, t, _)| type_query(e, t)).collect();
     work.extend(MISTAKES.iter().map(|(t, _)| t.to_string()));
     let mut errors: BTreeMap<String, u64> = BTreeMap::new();
     let mut statements = 0;
@@ -457,7 +466,6 @@ pub fn metrics_scene() -> Result<MetricsScene, String> {
 pub struct Repl {
     pub catalog: MemoryCatalog,
     pub session: Session,
-    pub dialect: Dialect,
     pub observer: Observer,
     shard: usize,
 }
@@ -467,7 +475,6 @@ impl Repl {
         Ok(Repl {
             catalog: catalog()?,
             session: Session::default(),
-            dialect: Dialect::CrossQl1,
             observer: Observer::new(1),
             shard: 0,
         })
@@ -475,7 +482,7 @@ impl Repl {
 
     /// Binds `text`'s statements in order: each one's bound form, or the first error. Schema changes are applied.
     pub fn run(&mut self, text: &str) -> String {
-        let script = parse(text, self.dialect);
+        let script = parse(text);
         if let Some(d) = script.primary() {
             return d.render(text);
         }

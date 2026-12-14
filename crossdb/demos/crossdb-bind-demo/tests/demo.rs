@@ -73,10 +73,10 @@ fn the_repl_keeps_schema_changes() {
     let mut r = Repl::new().unwrap();
     let out = r.run("CREATE TABLE notes (id BIGINT PRIMARY KEY, body TEXT NOT NULL)");
     assert!(out.starts_with("DDL"), "{out}");
-    let out = r.run("SELECT body FROM notes WHERE id = $1");
+    let out = r.run("FROM notes |> WHERE id = $1 |> SELECT body");
     assert!(out.contains("parameter $1: INT64"), "{out}");
-    let out = r.run("SELECT nope FROM notes");
-    assert!(out.contains("CQ-NAME-0002"), "{out}");
+    let out = r.run("FROM notes |> SELECT nope");
+    assert!(out.contains("CQ-PIPE-0002"), "{out}");
 }
 
 #[test]
@@ -91,11 +91,14 @@ fn the_binary_runs_the_repl_from_a_pipe() {
         .stdin
         .take()
         .unwrap()
-        .write_all(b"SELECT id FROM customers;\n\\metrics\n\\q\n")
+        .write_all(b"FROM customers |> SELECT id;\n\\metrics\n\\q\n")
         .unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("result 1: id TEXT NOT NULL"), "{text}");
+    assert!(
+        text.contains("result 1: customers.id TEXT NOT NULL"),
+        "{text}"
+    );
     assert!(text.contains("crossql.bind.duration count=1"), "{text}");
 }
