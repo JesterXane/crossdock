@@ -29,7 +29,7 @@ use orm_runtime::{Kind, QueryError, RowKind};
 
 /// The code generated from the golden `queries-pipe.cxs` (schema `pim`).
 pub mod pim {
-    include!(concat!(env!("OUT_DIR"), "/queries.rs"));
+    include!(concat!(env!("OUT_DIR"), "/queries-pipe.rs"));
 }
 
 /// The code generated from PIM's schema file.

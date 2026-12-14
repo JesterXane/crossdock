@@ -7,11 +7,11 @@ pub mod kinds {
 }
 
 pub mod golden_queries {
-    include!(concat!(env!("OUT_DIR"), "/queries.rs"));
+    include!(concat!(env!("OUT_DIR"), "/queries-pipe.rs"));
 }
 
 pub mod policies {
-    include!(concat!(env!("OUT_DIR"), "/policies.rs"));
+    include!(concat!(env!("OUT_DIR"), "/policies-pipe.rs"));
 }
 
 pub mod returns_join {
