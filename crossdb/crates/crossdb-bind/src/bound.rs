@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use crossdb_catalog::{Ident, PropertyGraph, Table};
-pub use crossdb_crossql::ast::EdgeDirection;
+pub use crossdb_crossql::ast::Direction;
 use crossdb_crossql::span::Span;
 use crossdb_types::ty::Type;
 
@@ -30,6 +30,9 @@ pub struct ExprId(pub u32);
 pub struct Model {
     pub graph: Option<String>,
     pub labels: Vec<String>,
+    /// The element tables (indexes into the graph's vertex or edge tables) a node or edge value can come from;
+    /// they type its properties in later steps. Not part of the result model.
+    pub tables: Vec<usize>,
 }
 
 /// A relation's output column.
@@ -368,6 +371,11 @@ pub enum ExprKind {
     },
     /// `@` in a NAVIGATE filter.
     Current,
+    /// A local column of a [`RelOp::PathSearch`]: one repetition's edge or node (decision 25am).
+    Local {
+        rel: RelId,
+        index: usize,
+    },
     /// A MATCH_RECOGNIZE input column qualified by a pattern variable or subset (`d.qty`): the column at the last
     /// row mapped to `var` (DB 41 decision 51). `var` is folded to lowercase unless it was quoted.
     PatternColumn {
@@ -481,113 +489,76 @@ pub enum SetKind {
     Intersect,
 }
 
-/// A bound graph pattern element: its variable, whether it is a node or an edge, the element tables it can be,
-/// and its labels.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PatternElement {
-    pub variable: Option<Ident>,
-    pub edge: bool,
-    /// The labels the pattern names for it.
-    pub labels: Vec<String>,
-    /// The element tables of the graph it may come from.
-    pub tables: Vec<Ident>,
-    /// Its column in the match relation; an element that repeats a variable shares its column.
-    pub column: usize,
-    /// Its label expression, as written or as the simplified-path rewrite made it.
-    pub label_expr: Option<LabelTree>,
-    /// Its property-map equalities, then its `WHERE`, in order. They are also the relation's expressions.
-    pub filter: Vec<ExprId>,
-}
-
 /// A label expression (DB 37 decision 30).
 #[derive(Debug, Clone, PartialEq)]
 pub enum LabelTree {
     Name(Ident),
-    /// `%`.
+    /// `ANY LABEL`.
     Wildcard,
     Not(Box<LabelTree>),
     And(Vec<LabelTree>),
     Or(Vec<LabelTree>),
 }
 
-/// A graph pattern's structure (DB 37 decision 30). Element and path variables are given by their index in
-/// [`RelOp::Match`]'s `elements` and by column.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct GraphPattern {
-    pub match_mode: Option<MatchMode>,
-    pub paths: Vec<PathPattern>,
-    pub keep: Option<PathPrefix>,
-    /// The pattern's `WHERE`.
+/// A node test: its labels (`IS ...`), the node tables they allow (indexes into the graph's vertex tables) and
+/// its `WHERE`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NodeTest {
+    pub labels: Option<LabelTree>,
+    pub tables: Vec<usize>,
     pub filter: Option<ExprId>,
 }
 
-/// `REPEATABLE ELEMENTS` or `DIFFERENT EDGES`, in any of their spellings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MatchMode {
-    RepeatableElements,
-    DifferentEdges,
-}
-
-/// One path pattern: its path variable's column, its prefix and its term.
+/// An edge test: its label expression, direction and the edge tables they allow.
 #[derive(Debug, Clone, PartialEq)]
-pub struct PathPattern {
-    pub variable: Option<usize>,
-    pub prefix: Option<PathPrefix>,
-    pub term: PatternTerm,
+pub struct EdgeTest {
+    pub labels: LabelTree,
+    pub direction: Direction,
+    pub tables: Vec<usize>,
 }
 
-/// A path search prefix and path mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PathPrefix {
-    pub search: Option<PathSearch>,
-    pub mode: Option<PathMode>,
+/// One hop of a `REACH` repeat unit: its edge, the node reached and their filters. `via` and `to` are local
+/// columns of the [`RelOp::PathSearch`] (decision 25am).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HopStep {
+    pub edge: EdgeTest,
+    pub via: Option<usize>,
+    pub edge_where: Option<ExprId>,
+    pub to: usize,
+    pub to_node: NodeTest,
 }
 
-/// A path search. A count is an `INT64` literal or parameter. A count-less `SHORTEST` is `AllShortest` (DB 37
-/// decision 34).
+/// What `REACH` repeats.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Repeat {
+    Edge(EdgeTest),
+    Hops(Vec<HopStep>),
+}
+
+/// A hop count: a number, or an `INT64` parameter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PathSearch {
+pub enum Count {
+    Lit(u32),
+    Param(ExprId),
+}
+
+/// `REACH`'s path selection. A count is an `INT64` literal or parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathSelect {
     All,
-    Any(Option<ExprId>),
-    AllShortest,
-    AnyShortest,
+    Any,
+    AnyK(ExprId),
     Shortest(ExprId),
-    ShortestGroups(ExprId),
+    AllShortest,
 }
 
+/// `REACH`'s repetition rule: `REPEATS ALLOWED` (walk), `NO REPEATED EDGES` (trail) or `NO REPEATED NODES`
+/// (acyclic).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PathMode {
     Walk,
     Trail,
-    Simple,
     Acyclic,
-}
-
-/// A path pattern term. Simplified path patterns are already rewritten into edges (DB 37 decision 32).
-#[derive(Debug, Clone, PartialEq)]
-pub enum PatternTerm {
-    /// A node, by its index in `elements`.
-    Node(usize),
-    /// An edge, by its index in `elements`, and its direction.
-    Edge(usize, EdgeDirection),
-    Concat(Vec<PatternTerm>),
-    /// `a | b`.
-    Union(Vec<PatternTerm>),
-    /// `a |+| b`.
-    Multiset(Vec<PatternTerm>),
-    /// The term is an `Edge` or a `Paren`; `max` of `None` is unbounded.
-    Quantified {
-        term: Box<PatternTerm>,
-        min: u64,
-        max: Option<u64>,
-    },
-    /// A parenthesized path: its subpath variable's column, mode, term and `WHERE`.
-    Paren {
-        variable: Option<usize>,
-        mode: Option<PathMode>,
-        term: Box<PatternTerm>,
-        filter: Option<ExprId>,
-    },
 }
 
 /// A relation operator and what it carries. Inputs and expressions are on the [`Rel`].
@@ -653,12 +624,41 @@ pub enum RelOp {
     /// `JSON_TABLE`. The expressions are the context, the `PASSING` values, then the paths and `DEFAULT`
     /// expressions the detail names. The output columns are the detail's ordinality and regular columns, in order.
     JsonTable(Box<JsonTableDetail>),
-    /// A graph pattern match: its graph, elements and whether it is optional. The input, if any, is the relation
-    /// it is correlated with.
-    Match {
+    /// `MATCH NODE n ...`: one row per input row and node that passes the test; the output is the input's columns,
+    /// then the node. With no input, the nodes alone. `optional` keeps an input row with no node, the node null.
+    NodeScan {
         graph: Arc<PropertyGraph>,
-        elements: Vec<PatternElement>,
-        pattern: Box<GraphPattern>,
+        node: NodeTest,
+        optional: bool,
+    },
+    /// `FOLLOW dir labels [AS e] TO m ...`: from the input's node column `from`, one row per edge and node reached.
+    /// The output is the input's columns, then the edge if `via`, then the node unless `to` names an input column
+    /// (a hop back to a node already bound, which then only filters).
+    Expand {
+        graph: Arc<PropertyGraph>,
+        from: usize,
+        edge: EdgeTest,
+        via: bool,
+        edge_where: Option<ExprId>,
+        to: Option<usize>,
+        to_node: NodeTest,
+        optional: bool,
+    },
+    /// `REACH ...` from the input's node column `from`: the output is the input's columns, the node reached and
+    /// the path. `locals` are the columns that live only inside one repetition (decision 25am); expressions
+    /// reach them with [`ExprKind::Local`].
+    PathSearch {
+        graph: Arc<PropertyGraph>,
+        from: usize,
+        unit: Repeat,
+        min: Count,
+        max: Option<Count>,
+        mode: PathMode,
+        select: PathSelect,
+        to_node: NodeTest,
+        each_edge: Vec<(usize, ExprId)>,
+        each_node: Vec<(usize, ExprId)>,
+        locals: Vec<Column>,
         optional: bool,
     },
     /// `ANCESTORS OF` / `DESCENDANTS OF`.
