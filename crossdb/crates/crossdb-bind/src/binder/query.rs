@@ -9,7 +9,7 @@ use crossdb_crossql::span::Span;
 use crossdb_types::ty::Type;
 
 use super::{Binder, Cte, Cx, Entry, Result, Scope, ident, name};
-use crate::bound::{Action, Column, ExprId, ExprKind, JoinKind, ObjectRef, RelId, RelOp, SetKind};
+use crate::bound::{Column, ExprId, ExprKind, JoinKind, RelId, RelOp, SetKind};
 use crate::collation::Coll;
 use crate::error::Code;
 use crate::types::{self, Ty};
@@ -534,14 +534,7 @@ impl Binder<'_> {
 
     /// A column reference to an entry of the innermost scope.
     pub fn entry_ref(&mut self, e: &Entry, span: Span) -> ExprId {
-        if let (Some(t), Some(n)) = (&e.table, &e.name) {
-            self.need(
-                ObjectRef::Table(t.name.to_string()),
-                Action::Select,
-                vec![n.text.clone()],
-                span,
-            );
-        }
+        // `SELECT` on what the statement reads is recorded after binding (`reads.rs`, decision 25ca).
         self.tree.push_expr(crate::bound::Expr {
             kind: ExprKind::Column {
                 levels: 0,

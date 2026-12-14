@@ -12,6 +12,7 @@ mod expr;
 mod graph;
 mod pipe;
 mod query;
+mod reads;
 mod rules;
 mod stmt;
 
@@ -440,6 +441,7 @@ pub fn bind_statement(
     {
         results.extend(b.tree.rel(r).inputs.clone());
     }
+    b.record_reads(root, &results);
     Ok(Statement {
         kind,
         tree: b.tree,
