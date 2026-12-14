@@ -491,7 +491,7 @@ cd arch && cargo build -p arch-topology-cli -p arch-router
 target/debug/arch-topology up ../topology/full-split.cxt --root ..
 ```
 
-`up` starts the seven hosts from `bin/Debug/net10.0` and arch-router, waits until each is ready, prints a table and runs until Ctrl+C. The PIM API is then at `http://127.0.0.1:8080/api/pim/v1/items` through the router, and its OpenAPI document at `/api/pim/openapi/v1.json`. Each host's output is in `topology/logs/<unit>.log`. `arch-topology check <manifest>` checks a manifest without starting anything; `-- <command>` runs a command once everything is ready and then stops the topology. The visual demo is `target/debug/arch-topology-demo --scene all`.
+`up` starts the seven hosts from `bin/Debug/net10.0` and arch-router, waits until each is ready, prints a table and runs until Ctrl+C. The PIM API is then at `http://127.0.0.1:8080/api/pim/v1/items` through the router, and its OpenAPI document at `/api/pim/openapi/v1.json`. Each host's output is in `topology/logs/<unit>.log`. `arch-topology check <manifest>` checks a manifest without starting anything; `-- <command>` runs a command once everything is ready and then stops the topology. Ctrl+C or SIGTERM to `up` at any point stops every process it started. The visual demo is `target/debug/arch-topology-demo --scene all`.
 
 A host also runs alone, without a topology, with ASP.NET Core's own configuration, for example `dotnet run --project src/Hosts/Crossdock.Pim.Host`.
 

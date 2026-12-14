@@ -6,7 +6,7 @@
 //!   `check`, finds every unit's program from its host descriptor (decision 25), starts every unit and then
 //!   `arch-router` on this machine, and waits until each is ready. Without a command it then waits for Ctrl+C (or for
 //!   a unit to exit); with one, it runs the command once everything is ready and exits with its status. Either way it
-//!   stops every process it started.
+//!   stops every process it started, also on Ctrl+C or SIGTERM while the units start or while the command runs.
 //!
 //! Exit codes: 0 success, 1 a check failed or a unit did not start, 2 usage or I/O. With a command, its own code.
 #![forbid(unsafe_code)]
@@ -15,6 +15,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use arch_catalog_model::{Role, ServiceDescriptor};
@@ -345,6 +346,18 @@ fn up(
             }
         }
     }
+    // Watched once every unit is spawned and before the wait for readiness, so Ctrl+C or SIGTERM while the units
+    // start, while they run, or while a `-- <command>` runs stops every process `up` started. Not before the units
+    // are spawned: `install` blocks SIGINT and SIGTERM, and on Linux the .NET hosts spawned after it were measured to
+    // start with both still blocked, so they ignored the SIGTERM that asks them to stop.
+    let stop = match crossdb_sys::stop::install() {
+        Ok(f) => f,
+        Err(e) => {
+            let _ = writeln!(err, "cannot watch for Ctrl+C: {e}");
+            stop_all(&mut running);
+            return 2;
+        }
+    };
     if code == 0 {
         let _ = writeln!(
             out,
@@ -354,7 +367,7 @@ fn up(
         let deadline = Instant::now() + timeout;
         for r in &mut running {
             let began = Instant::now();
-            match wait_ready(r, deadline) {
+            match wait_ready(r, deadline, &stop) {
                 Ok(()) => {
                     let _ = writeln!(
                         out,
@@ -365,7 +378,12 @@ fn up(
                         began.elapsed().as_millis()
                     );
                 }
-                Err(why) => {
+                Err(Unready::Stopped) => {
+                    let _ = writeln!(err, "stop requested while {} was starting", r.launch.name);
+                    code = 1;
+                    break;
+                }
+                Err(Unready::Failed(why)) => {
                     let _ = writeln!(
                         err,
                         "{}: {why}; its log {}:",
@@ -391,7 +409,7 @@ fn up(
                 running.len()
             );
             let _ = out.flush();
-            code = wait_for_stop(&mut running, err);
+            code = wait_for_stop(&mut running, &stop, err);
         } else {
             let _ = writeln!(
                 out,
@@ -404,9 +422,9 @@ fn up(
                 .args(&command[1..])
                 .env(ENV_ROUTER, &t.router)
                 .env(ENV_TOPOLOGY, &manifest_abs)
-                .status()
+                .spawn()
             {
-                Ok(s) => s.code().unwrap_or(1),
+                Ok(child) => run_command(child, &stop, err),
                 Err(e) => {
                     let _ = writeln!(err, "cannot run {}: {e}", command[0]);
                     2
@@ -422,11 +440,16 @@ fn up(
 
 /// Waits until the unit answers `/health/ready` with 200 over h2c, or the router accepts a connection. Fails when
 /// the process exits or `deadline` passes.
-fn wait_ready(r: &mut Running, deadline: Instant) -> Result<(), String> {
-    let addr = resolve(&r.launch.address)?;
+fn wait_ready(r: &mut Running, deadline: Instant, stop: &AtomicBool) -> Result<(), Unready> {
+    let addr = resolve(&r.launch.address).map_err(Unready::Failed)?;
     loop {
+        if stop.load(Ordering::SeqCst) {
+            return Err(Unready::Stopped);
+        }
         if let Ok(Some(status)) = r.child.try_wait() {
-            return Err(format!("it exited with {status} before it was ready"));
+            return Err(Unready::Failed(format!(
+                "it exited with {status} before it was ready"
+            )));
         }
         let ready = if r.launch.http_ready {
             probe(addr) == Some(200)
@@ -437,7 +460,9 @@ fn wait_ready(r: &mut Running, deadline: Instant) -> Result<(), String> {
             return Ok(());
         }
         if Instant::now() >= deadline {
-            return Err("it was not ready before the timeout".into());
+            return Err(Unready::Failed(
+                "it was not ready before the timeout".into(),
+            ));
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -485,17 +510,42 @@ pub fn probe(addr: std::net::SocketAddr) -> Option<u16> {
     .flatten()
 }
 
-/// Waits for Ctrl+C or SIGTERM, or for a process to exit. 0 on a stop request, 1 if a process exited.
-fn wait_for_stop(running: &mut [Running], err: &mut dyn Write) -> i32 {
-    let stop = match crossdb_sys::stop::install() {
-        Ok(f) => f,
-        Err(e) => {
-            let _ = writeln!(err, "cannot watch for Ctrl+C: {e}");
-            return 2;
-        }
-    };
+/// Why a unit did not become ready.
+enum Unready {
+    /// Ctrl+C or SIGTERM arrived first.
+    Stopped,
+    /// The process exited, its address did not resolve, or the timeout passed.
+    Failed(String),
+}
+
+/// Runs `-- <command>` to its end: its exit code, or 1 if it ended on a signal. On Ctrl+C or SIGTERM, the command
+/// is asked to stop as the units are, and `up` then stops the units.
+fn run_command(mut child: Child, stop: &AtomicBool, err: &mut dyn Write) -> i32 {
+    let mut asked = false;
     loop {
-        if stop.load(std::sync::atomic::Ordering::SeqCst) {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.code().unwrap_or(1),
+            Ok(None) => {}
+            Err(e) => {
+                let _ = writeln!(err, "cannot wait for the command: {e}");
+                let _ = child.kill();
+                let _ = child.wait();
+                return 2;
+            }
+        }
+        if !asked && stop.load(Ordering::SeqCst) {
+            let _ = writeln!(err, "stop requested; stopping the command");
+            ask_to_stop(&mut child);
+            asked = true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Waits for Ctrl+C or SIGTERM, or for a process to exit. 0 on a stop request, 1 if a process exited.
+fn wait_for_stop(running: &mut [Running], stop: &AtomicBool, err: &mut dyn Write) -> i32 {
+    loop {
+        if stop.load(Ordering::SeqCst) {
             return 0;
         }
         for r in running.iter_mut() {
@@ -519,20 +569,28 @@ fn stop_all(running: &mut [Running]) {
         if matches!(r.child.try_wait(), Ok(Some(_))) {
             continue;
         }
-        #[cfg(target_os = "linux")]
-        {
-            let pid = i32::try_from(r.child.id()).unwrap_or(0);
-            if pid <= 0
-                || crossdb_sys::isolation::kill(pid, crossdb_sys::isolation::SIGTERM).is_err()
-            {
-                let _ = r.child.kill();
-            }
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = r.child.kill();
+        ask_to_stop(&mut r.child);
+    }
+    wait_stopped(running);
+}
+
+/// SIGTERM on Linux (the hosts and the router stop gracefully on it), a kill elsewhere.
+fn ask_to_stop(child: &mut Child) {
+    #[cfg(target_os = "linux")]
+    {
+        let pid = i32::try_from(child.id()).unwrap_or(0);
+        if pid <= 0 || crossdb_sys::isolation::kill(pid, crossdb_sys::isolation::SIGTERM).is_err() {
+            let _ = child.kill();
         }
     }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = child.kill();
+    }
+}
+
+/// Waits up to 10 s for every process to exit, then kills what is left.
+fn wait_stopped(running: &mut [Running]) {
     let deadline = Instant::now() + Duration::from_secs(10);
     for r in running.iter_mut().rev() {
         loop {

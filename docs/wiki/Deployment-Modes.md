@@ -35,7 +35,7 @@ dotnet build ..
 target/debug/arch-topology up ../topology/full-split.cxt --root ..
 ```
 
-`up` checks the manifest and the descriptors, starts each host from `bin/Debug/net10.0` (`--configuration Release` for Release builds) and then the router, waits until each answers, prints a table and runs until Ctrl+C. It builds nothing (decision 25). With `-- <command>`, it runs the command once everything is ready, with `CROSSDOCK_ROUTER` and `CROSSDOCK_TOPOLOGY` set, and stops the topology when the command exits. Each process's output goes to `topology/logs/<unit>.log`. `arch-topology check <manifest>` runs the checks alone, and `arch-fitness check` runs them on every `topology/*.cxt`.
+`up` checks the manifest and the descriptors, starts each host from `bin/Debug/net10.0` (`--configuration Release` for Release builds) and then the router, waits until each answers, prints a table and runs until Ctrl+C. It builds nothing (decision 25). With `-- <command>`, it runs the command once everything is ready, with `CROSSDOCK_ROUTER` and `CROSSDOCK_TOPOLOGY` set, and stops the topology when the command exits, passing on the command's exit code. Ctrl+C or SIGTERM at any point (while the units start, while they run, or while the command runs) stops every process `up` started: each is sent SIGTERM (on Windows, killed), and whatever is still running after 10 s is killed. Each process's output goes to `topology/logs/<unit>.log`. `arch-topology check <manifest>` runs the checks alone, and `arch-fitness check` runs them on every `topology/*.cxt`.
 
 ## What rule 9 asks of new code now
 

@@ -197,6 +197,22 @@ jobs:
           for h in ../src/Hosts/*/; do dotnet build "$h" -v quiet; done
           dotnet build ../tests/Crossdock.Topology.Tests -v quiet
           target/debug/arch-topology-demo --scene all
+          # SIGTERM to `up` while a command runs stops the command and every host gracefully: the command's exit code
+          # is passed on, every host logs its shutdown, and no host or router is left running.
+          printf '#!/bin/sh\ntrap "exit 7" TERM\nsleep 120 &\nwait\n' > "$RUNNER_TEMP/wait.sh"
+          chmod +x "$RUNNER_TEMP/wait.sh"
+          target/debug/arch-topology up ../topology/full-split.cxt --root .. -- "$RUNNER_TEMP/wait.sh" > "$RUNNER_TEMP/up.log" 2>&1 &
+          up=$!
+          for _ in $(seq 120); do grep -q "running:" "$RUNNER_TEMP/up.log" && break; sleep 1; done
+          sleep 1
+          kill -TERM "$up"
+          code=0; wait "$up" || code=$?
+          cat "$RUNNER_TEMP/up.log"
+          test "$code" = 7
+          for f in ../topology/logs/{pim,messaging,orders,warehouse,billing,partners,simulation}.log; do
+            grep -q "Application is shutting down" "$f" || { echo "no graceful shutdown in $f"; exit 1; }
+          done
+          ! pgrep -f "^(\.\./src/Hosts/|/.*/target/debug/arch-router)"
 
       # ARCH 5 (JAM-672, decision 9): the golden path works end to end. `arch-scaffold new foo` runs on a clean worktree of
       # this checkout, so the steps after this one still build the repo as committed. The worktree runs the same gates
