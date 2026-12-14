@@ -155,20 +155,24 @@ fn a_join_and_pipe_steps_give_one_result() {
 fn a_data_change_applies_and_passes_on_its_rows() {
     with_conn("change", |c| {
         setup(c);
-        // A change step passes on the rows it changed, as written (decision 25s).
-        assert_eq!(
+        // With nothing after a change, no rows are returned (decision 25s).
+        assert!(
             run(
                 c,
                 "FROM orders |> WHERE customer = 1 |> UPDATE SET total = total + 1"
-            ),
-            ["10|1|51", "11|1|71"]
+            )
+            .is_empty()
         );
         assert_eq!(
             run(c, "FROM orders |> ORDER BY id |> SELECT total"),
             ["51", "71", "20"]
         );
         assert_eq!(
-            run(c, "FROM orders |> WHERE id = 12 |> DELETE"),
+            // A read step after a change reads the rows it changed; DELETE passes on the old ones.
+            run(
+                c,
+                "FROM orders |> WHERE id = 12 |> DELETE |> SELECT id, customer, total"
+            ),
             ["12|2|20"]
         );
         assert_eq!(run(c, "FROM orders |> AGGREGATE count(*)"), ["2"]);

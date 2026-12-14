@@ -255,7 +255,7 @@ enum Slot {
     Nav {
         back: bool,
         inner: MExpr,
-        count: Option<MExpr>,
+        count: Option<Box<MExpr>>,
     },
     /// `first(e)` and `last(e)`: `e` at the first or last row mapped to its variable (any row without one).
     Edge {
@@ -266,7 +266,7 @@ enum Slot {
     MatchNumber,
     /// `pattern_agg(func, var('v'), args)`.
     Agg {
-        def: AggDef,
+        def: Box<AggDef>,
         vars: Option<VarSet>,
         args: Vec<MExpr>,
     },
@@ -580,7 +580,7 @@ impl Builder<'_> {
                         back: func == Func::Prev,
                         inner: self.build(exprs[0])?,
                         count: match exprs.get(1) {
-                            Some(c) => Some(self.build(*c)?),
+                            Some(c) => Some(Box::new(self.build(*c)?)),
                             None => None,
                         },
                     },
@@ -620,7 +620,7 @@ impl Builder<'_> {
                             None => None,
                         };
                         Slot::Agg {
-                            def: AggDef {
+                            def: Box::new(AggDef {
                                 func: fname.to_ascii_lowercase(),
                                 ty: ty.clone(),
                                 arg_tys: exprs.iter().map(|a| self.ir.expr_type(*a)).collect(),
@@ -629,7 +629,7 @@ impl Builder<'_> {
                                 ordered: false,
                                 coll,
                                 col: None,
-                            },
+                            }),
                             vars,
                             args: built,
                         }

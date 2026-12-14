@@ -105,7 +105,7 @@ row 10231, DOCUMENT '{"city":"Leeds"}', PATH(NODE(supply, Customer, 'C-88'), EDG
 
 **Affected count.** Used for an `INSERT`, `UPDATE`, `DELETE` or `MERGE`: one line, `affected <n>`, the number of rows the statement changed.
 
-Version 1 does not run results. CrossQL can't run until DB 167a (JAM-970). Until then the checker only checks that each result is well formed: every row has one value per column, and every value parses.
+`check-corpus` checks that each result is well formed: every row has one value per column, and every value parses. `check-results` runs the cases and compares what they return ([Running results](#running-results)).
 
 ## Value notation
 
@@ -182,6 +182,26 @@ Every corpus file belongs to one family, named by its file name. `check-corpus` 
 - a result row whose value count differs from its column count.
 
 `crossdb-crossql-corpus check-grammar` then runs every query and setup through the [grammar](CrossDB-CrossQL-Reference#grammar): an `expect valid` query must be accepted. A case whose error code is of the `lex` or `parse` stage (the catalogue's stage column) must be rejected, and the recognizer must stop at the span's start. The recognizer only knows the grammar, so it doesn't choose between codes of one stage: DB 35's parser must also give the exact code. A case whose code is of a later stage (`bind`, `run`) must be accepted by the grammar, since those errors come after parsing; its code and span are checked by DB 36 and DB 167a.
+
+### Running results
+
+`crossdb-crossql-corpus check-results` (JAM-1057) runs every live version 1 case. It calls crossdb-ffi's C ABI exports in process, the same way the C conformance driver does: prepare, bind, execute, fetch. Each case gets a fresh database:
+
+1. It runs `SET SESSION SCAN POLICY ALLOW`, so a case may scan a table without an index (decision 25cu).
+2. It runs the case's setups.
+3. It runs the case's statements and compares the last statement's outcome with the case's expectation. This is the comparison the C ABI conformance suite uses: the SQLSTATE, the CrossQL code and the span of an error, and the columns, rows and affected count of a result.
+
+The rules:
+
+- **A valid case with no result block** must only succeed (decision 25cv).
+- **Named parameters.** A case that uses them is on the known list. The C ABI binds parameters by number only, so it must be refused with `InvalidArgument`, naming the parameter (decision 25cw).
+- **The known list.** It holds cases whose construct isn't built yet (`known.rs`), each with the ticket that builds it. Until that ticket lands, such a case must be refused with exactly `CQ-EXEC-0006`, "not yet supported: … (planned in DB N)". Transaction control is on it until DB 25 (decision 25cx). Any other outcome fails the check, including the case's own expectation, so the list shrinks as each ticket lands.
+- **Frozen cases with a wrong expectation.** A golden file never changes (rule 14). Under user decision 31, such a case is listed with the outcome it really has and the reason, and a later file adds the corrected case:
+  - `binder.rs`'s overrides hold the bind errors;
+  - `run.rs`'s corrections hold the run errors.
+- **Equivalence pairs** (`equiv`) must return the same result, unless either case is on the known list.
+
+The check reports every case whose outcome differs, with its file, its line, the expected outcome and the outcome it got. It fails if there is any.
 
 ## Robustness (rule 19)
 

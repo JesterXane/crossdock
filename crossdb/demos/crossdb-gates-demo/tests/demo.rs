@@ -45,6 +45,7 @@ fn every_scenario_has_the_expected_outcome() {
 #[test]
 fn the_justified_block_is_listed_for_miri() {
     let real = vec![
+        "crossdb-crossql-corpus".to_string(),
         "crossdb-ffi".to_string(),
         "crossdb-ffi-demo".to_string(),
         "crossdb-ffi-spike".to_string(),
@@ -57,6 +58,7 @@ fn the_justified_block_is_listed_for_miri() {
     assert_eq!(
         run(&root(), &SCENARIOS[4]).unwrap().miri_crates,
         vec![
+            "crossdb-crossql-corpus".to_string(),
             "crossdb-ffi".to_string(),
             "crossdb-ffi-demo".to_string(),
             "crossdb-ffi-spike".to_string(),

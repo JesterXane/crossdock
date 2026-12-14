@@ -18,6 +18,11 @@ pub struct Failure {
     pub crossql_code: String,
     pub span: String,
     pub fields: Vec<(String, String)>,
+    /// C ABI 1.1: the pipe step that holds the span's start (0 for none) and its keyword.
+    pub pipe_step: u32,
+    pub pipe_step_keyword: String,
+    /// C ABI 1.1: the data model the error belongs to, or empty.
+    pub model: String,
 }
 
 impl Failure {
@@ -95,6 +100,9 @@ fn read_error(status: i32, info: &crossdb_error_info) -> Box<Failure> {
         crossql_code: text(info.crossql_code, info.crossql_code_len),
         span,
         fields,
+        pipe_step: info.pipe_step,
+        pipe_step_keyword: text(info.pipe_step_keyword, info.pipe_step_keyword_len),
+        model: text(info.model, info.model_len),
     })
 }
 
@@ -239,6 +247,16 @@ impl Conn {
         text: &str,
         params: &[Param],
     ) -> Result<Vec<Batch>, Box<Failure>> {
+        self.run_counted(language, text, params).map(|(b, _)| b)
+    }
+
+    /// As [`Conn::run`], with the rows the statement changed (`crossdb_changes`, C ABI 1.1).
+    pub fn run_counted(
+        &self,
+        language: u32,
+        text: &str,
+        params: &[Param],
+    ) -> Result<(Vec<Batch>, u64), Box<Failure>> {
         let mut stmt = std::ptr::null_mut();
         // SAFETY: the handle is live, the text is live for the call and `stmt` writable.
         let s = unsafe {
@@ -264,7 +282,7 @@ impl Conn {
         &self,
         stmt: *mut crossdb_stmt,
         params: &[Param],
-    ) -> Result<Vec<Batch>, Box<Failure>> {
+    ) -> Result<(Vec<Batch>, u64), Box<Failure>> {
         for (n, p) in params.iter().enumerate() {
             let descriptor = p.ty.descriptor();
             let index = n as u32 + 1;
@@ -290,6 +308,9 @@ impl Conn {
                         crossql_code: String::new(),
                         span: String::new(),
                         fields: Vec::new(),
+                        pipe_step: 0,
+                        pipe_step_keyword: String::new(),
+                        model: String::new(),
                     })
                 })?;
                 let bytes = crossdb_types::record::encode_value(&p.ty, &value).map_err(|e| {
@@ -301,6 +322,9 @@ impl Conn {
                         crossql_code: String::new(),
                         span: String::new(),
                         fields: Vec::new(),
+                        pipe_step: 0,
+                        pipe_step_keyword: String::new(),
+                        model: String::new(),
                     })
                 })?;
                 let mut v = crossdb_value::zeroed();
@@ -327,7 +351,13 @@ impl Conn {
             // SAFETY: the statement is live and `batch` writable.
             let s = unsafe { crossdb_fetch(stmt, &mut batch) };
             if s == CROSSDB_DONE {
-                return Ok(out);
+                let mut changes = 0u64;
+                // SAFETY: the statement is live and `changes` writable.
+                let s = unsafe { crossdb_changes(stmt, &mut changes) };
+                if s != CROSSDB_OK {
+                    return Err(self.error(s));
+                }
+                return Ok((out, changes));
             }
             if s != CROSSDB_OK {
                 return Err(self.error(s));

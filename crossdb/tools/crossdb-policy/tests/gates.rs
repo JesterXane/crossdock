@@ -60,13 +60,15 @@ fn the_real_workspace_passes_every_gate() {
 /// SIMD kernels, the arena and epoch reclamation in crossdb-prims, and the prims demo, which retires raw pointers as
 /// a lock-free structure does. DB 6 (JAM-733) added crossdb-fuzz's coverage-counter scan and its counting allocator.
 /// Spike JAM-951's test crate crossdb-ffi-spike shares memory across the C ABI, and DB 27 (JAM-754) gave crossdb-ffi
-/// the C ABI's exports, which its demo, crossdb-ffi-demo, calls as a C caller would. Every other crate forbids it.
+/// the C ABI's exports, which its demo, crossdb-ffi-demo, and JAM-1057's corpus runner, crossdb-crossql-corpus, call as
+/// a C caller would. Every other crate forbids it.
 /// Nightly Miri tests exactly this list.
 #[test]
 fn only_the_platform_bindings_use_unsafe() {
     assert_eq!(
         unsafe_crates(&workspace_root()).unwrap(),
         vec![
+            "crossdb-crossql-corpus".to_string(),
             "crossdb-ffi".to_string(),
             "crossdb-ffi-demo".to_string(),
             "crossdb-ffi-spike".to_string(),
@@ -448,6 +450,7 @@ fn a_justified_unsafe_block_passes_and_is_listed_for_miri() {
     assert_eq!(
         unsafe_crates(&s.root).unwrap(),
         vec![
+            "crossdb-crossql-corpus".to_string(),
             "crossdb-ffi".to_string(),
             "crossdb-ffi-demo".to_string(),
             "crossdb-ffi-spike".to_string(),
@@ -658,7 +661,8 @@ fn the_cli_lists_unsafe_crates_and_rejects_bad_usage() {
         run(&["unsafe-crates", "--root", root.to_str().unwrap()]),
         (
             0,
-            "crossdb-ffi
+            "crossdb-crossql-corpus
+crossdb-ffi
 crossdb-ffi-demo
 crossdb-ffi-spike
 crossdb-fuzz

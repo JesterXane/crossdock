@@ -652,6 +652,18 @@ Every CrossQL error carries:
 
 Each code belongs to one **stage**: `lex` (the text isn't a token), `parse` (the tokens don't fit the grammar), `bind` (names, types and the catalog), `lower` (the bound statement doesn't fit the logical IR's limits, [CrossDB-IR-Text-Format](CrossDB-IR-Text-Format#lowering)), `plan` (the access-path planner and the scan policy, [Plans and EXPLAIN](#plans-and-explain)) or `run` (evaluation). The conformance corpus's reject cases name the code and the span. DB 11 builds CrossDB's engine-wide error model on this catalogue.
 
+**Where a run-time error points** (decision 25dc). A `run` error's span is the smallest part of the text it is about. If the engine can't name that part, the span is the whole statement.
+
+- An error in an expression points at the innermost expression that raised it. A function call's error points at the call, and an explicit `CAST` error points at the whole `CAST (... AS type)`.
+- A `LIKE`, `SIMILAR TO` or `LIKE_REGEX` pattern error points at the pattern. An escape error points at the escape.
+- A `NOT NULL` violation points at the `NULL` cell of the `VALUES` row that gave it.
+- A key, foreign-key or `CHECK` violation points at the `VALUES` row that broke it.
+- An `ASSERT` failure points at its step.
+- A scalar subquery that returns more than one row points at the subquery.
+- When `MERGE` matches a target row with two source rows, the error points at the whole source pipeline before `MERGE`.
+- An aggregate's error points at its call, for example a key `object_agg` repeats.
+- A window function's error points at its call.
+
 ### Lex and parse errors
 
 These rules decide which of the `lex` and `parse` codes a script gets. The parser (DB 35, [Parser](#parser)) follows them.
@@ -1709,7 +1721,7 @@ DB 36 (JAM-763) built CrossQL 1's semantic analysis, in `crossdb/crates/crossdb-
 
 - **Tables.** A table name matches a table created with the same name parts; a temporary table hides a permanent one of the same name. There is no default schema or search path yet (planned: DB 25). A `REFERENCES` target is checked only when the catalog has it; a missing one is left to DB 25.
 - **Parameters.** The caller may give a parameter's type, as PostgreSQL's Parse message may ([Message Formats](https://www.postgresql.org/docs/current/protocol-message-formats.html)). The rest take the type of their context, and a parameter with neither is `CQ-TYPE-0002`.
-- **Numeric literals.** An integer is `INT32` if it fits, else `INT64`, `INT128`, `INT256`; a number with a point is `DECIMAL` with its own digits (`12.5` is `DECIMAL(3, 1)`); a number with an exponent is `FLOAT64`. An integer too large for `INT256` is `CQ-RUN-0002`.
+- **Numeric literals.** An integer is `INT32` if it fits, else `INT64`, `INT128`, `INT256`; a number with a point is `DECIMAL` with its own digits (`12.5` is `DECIMAL(3, 1)`; `.5` is `0.5` and `1.` is `1`, and leading zeros are not digits); a number with an exponent is `FLOAT64`. An integer too large for `INT256` is `CQ-RUN-0002`.
 - **Arithmetic.** Mixed numbers follow DuckDB's implicit casts ([Typecasting](https://duckdb.org/docs/stable/sql/data_types/typecasting)), extended to the 128- and 256-bit integers and the extra float widths. `DECIMAL` results follow SQL Server's precision and scale rules with the same 38-digit cap ([Precision, scale, and length](https://learn.microsoft.com/en-us/sql/t-sql/data-types/precision-scale-and-length-transact-sql)). `SUM` and `AVG` are in [Functions](#functions).
 - **Collations.** Each `TEXT` expression has a collation and a derivation, as the SQL standard defines and PostgreSQL implements ([Collation Concepts](https://www.postgresql.org/docs/current/collation.html)): explicit (`COLLATE`), implicit (from a column) or none. Two different explicit collations are `CQ-COLL-0001`; two different implicit ones, where a collation is needed, are `CQ-COLL-0002`. A name that doesn't resolve is `CQ-COLL-0003`. `COLLATE` on a non-`TEXT` expression is `CQ-TYPE-0001`.
 - **Grouping.** `|> AGGREGATE` outputs only its grouping keys and its aggregates, so no other column can leak out of a group. An aggregate where aggregates aren't allowed, such as in `|> WHERE`, is `CQ-QRY-0006`; `PIVOT` without an aggregate function is `CQ-QRY-0001`.

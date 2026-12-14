@@ -279,7 +279,8 @@ mod tests {
             &env,
         )
         .unwrap_err();
-        assert_eq!(e.code, "CQ-RUN-0004");
+        // Month 13 is a field out of range: datetime field overflow (22008).
+        assert_eq!(e.code, "CQ-RUN-0005");
         let d = cast(
             &Value::Text("{\"b\":1,\"a\":2}".into()),
             &Type::Text,

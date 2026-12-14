@@ -1102,7 +1102,7 @@ impl<'a> Exec<'a> {
         let at = self
             .passed(e)
             .and_then(|c| layout.iter().position(|x| *x == c));
-        Ok(SetValue::Expr(self.compile(e, layout)?, at))
+        Ok(SetValue::Expr(Box::new(self.compile(e, layout)?), at))
     }
 
     /// Column `p`'s value from `v` for `row`, cast to the column's type; `None` when the column takes its default:
@@ -3129,5 +3129,5 @@ impl Direct {
 /// A value a change gives a column: `default`, or an expression with the position of the input column it passes.
 enum SetValue {
     Default,
-    Expr(Program, Option<usize>),
+    Expr(Box<Program>, Option<usize>),
 }

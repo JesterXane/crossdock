@@ -172,7 +172,10 @@ jobs:
       # fails when the binder's overload table differs from grammar/functions-1.txt.
       # DB 37 (JAM-764): check-lower lowers every bound case to the logical IR (crossdb-lower) and checks that its
       # text reads back canonically.
-      - name: CrossQL grammar, parser, binder, lowering, corpus and reference page
+      # JAM-1057: check-results runs every live case through the C ABI exports on a fresh database and compares
+      # its outcome (rows, affected count, or error code and exact span); unbuilt constructs must be refused as the
+      # known list says.
+      - name: CrossQL grammar, parser, binder, lowering, results, corpus and reference page
         run: |
           cargo build -q --release -p crossdb-crossql-corpus --locked
           ./target/release/crossdb-crossql-corpus check-grammar
@@ -180,6 +183,7 @@ jobs:
           ./target/release/crossdb-crossql-corpus check-corpus
           ./target/release/crossdb-crossql-corpus check-binder
           ./target/release/crossdb-crossql-corpus check-lower
+          ./target/release/crossdb-crossql-corpus check-results
           ./target/release/crossdb-crossql-corpus gen-functions --check
           ./target/release/crossdb-crossql-corpus render-grammar --check
 
