@@ -304,9 +304,7 @@ pub fn workload() -> Vec<(String, Dialect)> {
             }
             let call = round as usize * WORKLOAD_SHAPES + shape;
             if call % 10 == 9 {
-                out.push((
-                    mistakes[call / 10 % mistakes.len()].to_string(),
-                ));
+                out.push((mistakes[call / 10 % mistakes.len()].to_string(),));
             }
         }
     }

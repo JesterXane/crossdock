@@ -101,8 +101,7 @@ pub fn plan_error(e: &PlanError) -> String {
 /// Binds `src` into `cat`, applying its schema changes; returns its statements.
 pub fn bind(src: &str, cat: &mut MemoryCatalog) -> Result<Vec<Statement>, String> {
     let mut session = Session::default();
-    bind_script(src, cat, &mut session, &[], &AllowAll)
-        .map_err(|e| render(&e, src))
+    bind_script(src, cat, &mut session, &[], &AllowAll).map_err(|e| render(&e, src))
 }
 
 /// Binds and lowers `src`'s last statement against `cat`.

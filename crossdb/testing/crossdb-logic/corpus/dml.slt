@@ -1,4 +1,4 @@
-# DB 42's own corpus: INSERT, UPDATE, DELETE and MERGE, with keys, NOT NULL, CHECK and foreign keys. A failed
+# DB 42's own corpus, in pipe CrossQL (decision 25bo): the change steps INSERT, UPDATE, DELETE and MERGE, with keys, NOT NULL, CHECK and foreign keys. A failed
 # statement changes nothing.
 
 statement ok
@@ -11,13 +11,13 @@ statement ok
 CREATE INDEX line_part ON line (part)
 
 statement ok
-INSERT INTO part (id, sku) VALUES (1, 'a'), (2, 'b')
+VALUES (1, 'a'), (2, 'b') |> INSERT INTO part (id, sku)
 
 statement ok
-INSERT INTO part VALUES (3, 'c', 5)
+VALUES (3, 'c', 5) |> INSERT INTO part
 
 query ITI rowsort
-SELECT * FROM part
+FROM part
 ----
 1
 a
@@ -31,39 +31,38 @@ c
 
 # Keys, NOT NULL and CHECK.
 statement error
-INSERT INTO part VALUES (1, 'x', 1)
+VALUES (1, 'x', 1) |> INSERT INTO part
 
 statement error
-INSERT INTO part VALUES (4, 'a', 1)
+VALUES (4, 'a', 1) |> INSERT INTO part
 
 statement error
-INSERT INTO part VALUES (4, NULL, 1)
+VALUES (4, NULL, 1) |> INSERT INTO part
 
 statement error
-INSERT INTO part VALUES (4, 'd', -1)
+VALUES (4, 'd', -1) |> INSERT INTO part
 
 # Two rows of one statement that clash: neither is inserted.
 statement error
-INSERT INTO part VALUES (5, 'e', 1), (6, 'e', 1)
+VALUES (5, 'e', 1), (6, 'e', 1) |> INSERT INTO part
 
 query I
-SELECT count(*) FROM part
+FROM part |> AGGREGATE count(*)
 ----
 3
 
-# INSERT ... SELECT.
+# A query piped into INSERT.
 statement ok
-INSERT INTO line SELECT id + 10, id, id * 2 FROM part
+FROM part |> SELECT id + 10, id, id * 2 |> INSERT INTO line
 
-skipif sqlite
 statement error
-INSERT INTO line VALUES (20, 99, 1)
+VALUES (20, 99, 1) |> INSERT INTO line
 
 statement ok
-UPDATE part SET price = price + 1 WHERE sku <> 'c'
+FROM part |> WHERE sku <> 'c' |> UPDATE SET price = price + 1
 
 query TI rowsort
-SELECT sku, price FROM part
+FROM part |> SELECT sku, price
 ----
 a
 11
@@ -73,84 +72,75 @@ c
 5
 
 statement error
-UPDATE part SET price = price - 6
+FROM part |> UPDATE SET price = price - 6
 
 query I
-SELECT sum(price) FROM part
+FROM part |> AGGREGATE sum(price)
 ----
 27
 
 # A parent row still referenced can't go.
-skipif sqlite
 statement error
-DELETE FROM part WHERE id = 1
+FROM part |> WHERE id = 1 |> DELETE
 
 statement ok
-DELETE FROM line WHERE part = 1
+FROM line |> WHERE part = 1 |> DELETE
 
 statement ok
-DELETE FROM part WHERE id = 1
+FROM part |> WHERE id = 1 |> DELETE
 
 query I
-SELECT count(*) FROM part
+FROM part |> AGGREGATE count(*)
 ----
 2
 
-# MERGE (PostgreSQL 15 and later; not SQLite).
+# MERGE.
 statement ok
-DELETE FROM line
+FROM line |> DELETE
 
 statement ok
 CREATE TABLE incoming (sku TEXT NOT NULL, price INTEGER NOT NULL)
 
 statement ok
-INSERT INTO incoming VALUES ('b', 0), ('c', 30), ('z', 40)
+VALUES ('b', 0), ('c', 30), ('z', 40) |> INSERT INTO incoming
 
-skipif sqlite
 statement ok
-MERGE INTO part p USING incoming i ON p.sku = i.sku WHEN MATCHED AND i.price = 0 THEN DELETE WHEN MATCHED THEN UPDATE SET price = i.price WHEN NOT MATCHED THEN INSERT (id, sku, price) VALUES (9, i.sku, i.price)
+FROM incoming i |> MERGE INTO part p ON p.sku = i.sku WHEN MATCHED AND i.price = 0 THEN DELETE WHEN MATCHED THEN UPDATE SET price = i.price WHEN NOT MATCHED THEN INSERT (id, sku, price) VALUES (9, i.sku, i.price)
 
-skipif sqlite
 query TI rowsort
-SELECT sku, price FROM part
+FROM part |> SELECT sku, price
 ----
 c
 30
 z
 40
 
-skipif sqlite
 statement ok
-INSERT INTO incoming VALUES ('c', 50)
+VALUES ('c', 50) |> INSERT INTO incoming
 
-skipif sqlite
 statement error
-MERGE INTO part p USING incoming i ON p.sku = i.sku WHEN MATCHED THEN UPDATE SET price = i.price
+FROM incoming i |> MERGE INTO part p ON p.sku = i.sku WHEN MATCHED THEN UPDATE SET price = i.price
 
-skipif sqlite
 query TI rowsort
-SELECT sku, price FROM part
+FROM part |> SELECT sku, price
 ----
 c
 30
 z
 40
 
-# An UPDATE that swaps two unique keys: ISO checks constraints at the end of the statement, as CrossDB does;
-# PostgreSQL (without DEFERRABLE) and SQLite check each row as it changes, so they refuse it.
+# An UPDATE that swaps two unique keys: ISO checks constraints at the end of the statement, as CrossDB does.
 statement ok
 CREATE TABLE code (id INTEGER PRIMARY KEY, c TEXT NOT NULL UNIQUE)
 
 statement ok
-INSERT INTO code VALUES (1, 'x'), (2, 'y')
+VALUES (1, 'x'), (2, 'y') |> INSERT INTO code
 
-onlyif crossdb
 statement ok
-UPDATE code SET c = CASE c WHEN 'x' THEN 'y' ELSE 'x' END
+FROM code |> UPDATE SET c = CASE c WHEN 'x' THEN 'y' ELSE 'x' END
 
-onlyif crossdb
 query IT rowsort
-SELECT id, c FROM code
+FROM code |> SELECT id, c
 ----
 1
 y

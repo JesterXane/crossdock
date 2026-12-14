@@ -13,22 +13,10 @@ use crossdb_opt::{PlanError, Planned, plan_statement, write_rows};
 pub fn prepare(setup: &str, statement: &str) -> (MemoryCatalog, Session, Statement, Ir) {
     let mut cat = MemoryCatalog::new();
     let mut session = Session::default();
-    bind_script(
-        setup,
-        &mut cat,
-        &mut session,
-        &[],
-        &AllowAll,
-    )
-    .unwrap_or_else(|e| panic!("setup: {e:?}"));
-    let mut sts = bind_script(
-        statement,
-        &mut cat,
-        &mut session,
-        &[],
-        &AllowAll,
-    )
-    .unwrap_or_else(|e| panic!("{statement}: {e:?}"));
+    bind_script(setup, &mut cat, &mut session, &[], &AllowAll)
+        .unwrap_or_else(|e| panic!("setup: {e:?}"));
+    let mut sts = bind_script(statement, &mut cat, &mut session, &[], &AllowAll)
+        .unwrap_or_else(|e| panic!("{statement}: {e:?}"));
     let st = sts.pop().expect("one statement");
     let ir = crossdb_lower::lower(&st).unwrap_or_else(|e| panic!("{e}"));
     (cat, session, st, ir)

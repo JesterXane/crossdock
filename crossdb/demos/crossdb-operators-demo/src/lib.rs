@@ -378,18 +378,12 @@ impl Db {
         let (text, returning) = split_returning(sql);
         let mut cat = self.cat.clone();
         let mut session = self.session.clone();
-        let mut sts = bind_script(
-            text,
-            &mut cat,
-            &mut session,
-            &[],
-            &AllowAll,
-        )
-        .map_err(|e| Failure {
-            code: e.code().to_owned(),
-            sqlstate: None,
-            message: render(text, &e),
-        })?;
+        let mut sts =
+            bind_script(text, &mut cat, &mut session, &[], &AllowAll).map_err(|e| Failure {
+                code: e.code().to_owned(),
+                sqlstate: None,
+                message: render(text, &e),
+            })?;
         let st = sts.pop().ok_or_else(|| Failure {
             code: "demo".into(),
             sqlstate: None,
@@ -415,8 +409,7 @@ impl Db {
                 Ok(Outcome::default())
             }
             Kind::Query | Kind::Change => {
-                let mut ir = crossdb_lower::lower(&st)
-                    .map_err(|e| internal(e.to_string()))?;
+                let mut ir = crossdb_lower::lower(&st).map_err(|e| internal(e.to_string()))?;
                 if returning {
                     let t = crossdb_ir::text::write(
                         &ir,

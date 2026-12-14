@@ -116,14 +116,7 @@ pub const GOLDEN: &str = "crates/crossdb-ir/golden/crossdb-ir-text/v2";
 pub fn catalog() -> Result<MemoryCatalog, String> {
     let mut cat = MemoryCatalog::new();
     let mut session = Session::default();
-    bind_script(
-        SCHEMA,
-        &mut cat,
-        &mut session,
-        &[],
-        &AllowAll,
-    )
-    .map_err(|e| render(&e, SCHEMA))?;
+    bind_script(SCHEMA, &mut cat, &mut session, &[], &AllowAll).map_err(|e| render(&e, SCHEMA))?;
     Ok(cat)
 }
 
@@ -149,14 +142,8 @@ pub fn given() -> Vec<(String, Type)> {
 /// Binds `src` against `cat` and lowers its last statement.
 pub fn lower_one(src: &str, cat: &mut MemoryCatalog) -> Result<(Statement, Ir), String> {
     let mut session = Session::default();
-    let mut all = bind_script(
-        src,
-        cat,
-        &mut session,
-        &given(),
-        &AllowAll,
-    )
-    .map_err(|e| render(&e, src))?;
+    let mut all =
+        bind_script(src, cat, &mut session, &given(), &AllowAll).map_err(|e| render(&e, src))?;
     let st = all.pop().ok_or("no statement")?;
     let ir = crossdb_lower::lower(&st).map_err(|e| e.to_string())?;
     Ok((st, ir))
@@ -392,21 +379,14 @@ pub fn metrics_scene() -> Result<MetricsScene, String> {
     let mut bound = Vec::new();
     for text in &work {
         let mut session = Session::default();
-        let mut all = bind_script(
-            text,
-            &mut cat,
-            &mut session,
-            &given(),
-            &AllowAll,
-        )
-        .map_err(|e| render(&e, text))?;
+        let mut all = bind_script(text, &mut cat, &mut session, &given(), &AllowAll)
+            .map_err(|e| render(&e, text))?;
         bound.push(all.pop().ok_or("no statement")?);
     }
     let mut lowered: BTreeMap<(String, String), u64> = BTreeMap::new();
     for round in 0..ROUNDS {
         for (i, st) in bound.iter().enumerate() {
-            let ir = lower_observed(st, &obs.metrics, round + i)
-                .map_err(|e| e.to_string())?;
+            let ir = lower_observed(st, &obs.metrics, round + i).map_err(|e| e.to_string())?;
             let kind = match st.kind {
                 Kind::Query => "query",
                 Kind::Change => "change",

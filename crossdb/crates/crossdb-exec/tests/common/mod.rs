@@ -72,14 +72,7 @@ impl Db {
     pub fn new(schema: &str) -> Arc<Db> {
         let mut cat = MemoryCatalog::new();
         let mut session = Session::default();
-        bind_script(
-            schema,
-            &mut cat,
-            &mut session,
-            &[],
-            &AllowAll,
-        )
-        .unwrap();
+        bind_script(schema, &mut cat, &mut session, &[], &AllowAll).unwrap();
         let tables = Arc::new(MemTables::new());
         for tb in cat.tables() {
             let idx: Vec<crossdb_catalog::Index> = cat
@@ -109,16 +102,10 @@ impl Db {
     fn lower(&self, sql: &str) -> Result<Ir, ExecError> {
         let mut cat = self.cat.clone();
         let mut session = Session::default();
-        let st = bind_script(
-            sql,
-            &mut cat,
-            &mut session,
-            &[],
-            &AllowAll,
-        )
-        .map_err(|e| ExecError::internal(format!("{e:?}")))?
-        .pop()
-        .unwrap();
+        let st = bind_script(sql, &mut cat, &mut session, &[], &AllowAll)
+            .map_err(|e| ExecError::internal(format!("{e:?}")))?
+            .pop()
+            .unwrap();
         crossdb_lower::lower(&st).map_err(|e| ExecError::internal(e.to_string()))
     }
 

@@ -1101,7 +1101,7 @@ mod tests {
     use crossdb_bind::auth::AllowAll;
     use crossdb_bind::script::bind_script;
     use crossdb_catalog::MemoryCatalog;
-    
+
     use super::*;
 
     /// Each level of the WITH chain references the one before twice, so the plan doubles per level.
@@ -1115,14 +1115,7 @@ WITH a AS (SELECT id FROM t WHERE id = 1),
 SELECT x.id FROM d x JOIN d y ON x.id = y.id";
         let mut cat = MemoryCatalog::new();
         let mut session = Session::default();
-        let mut sts = bind_script(
-            src,
-            &mut cat,
-            &mut session,
-            &[],
-            &AllowAll,
-        )
-        .unwrap();
+        let mut sts = bind_script(src, &mut cat, &mut session, &[], &AllowAll).unwrap();
         let st = sts.pop().unwrap();
         let ir = crossdb_lower::lower(&st).unwrap();
         let full = plan(&ir, &cat).unwrap();

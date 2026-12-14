@@ -1,20 +1,16 @@
-# DB 42's own corpus: identity and generated columns (decision 19), CrossQL only.
+# DB 42's own corpus: identity and generated columns (decision 19), in pipe CrossQL (decision 25bo).
 
-onlyif crossdb
 statement ok
 CREATE TABLE p (id INT64 GENERATED ALWAYS AS IDENTITY PRIMARY KEY, price INT64 NOT NULL DEFAULT 10, doubled INT64 GENERATED ALWAYS AS (price * 2))
 
-onlyif crossdb
 statement ok
-INSERT INTO p (price) VALUES (1), (2)
+VALUES (1), (2) |> INSERT INTO p (price)
 
-onlyif crossdb
 statement ok
-INSERT INTO p (price) SELECT price + 10 FROM p
+FROM p |> SELECT price + 10 |> INSERT INTO p (price)
 
-onlyif crossdb
 query III rowsort
-SELECT id, price, doubled FROM p
+FROM p |> SELECT id, price, doubled
 ----
 1
 1
@@ -30,36 +26,29 @@ SELECT id, price, doubled FROM p
 24
 
 # GENERATED ALWAYS refuses a value (428C9); a generated column can't be assigned.
-onlyif crossdb
 statement error
-INSERT INTO p (id, price) VALUES (9, 1)
+VALUES (9, 1) |> INSERT INTO p (id, price)
 
-onlyif crossdb
 statement error
-UPDATE p SET doubled = 0
+FROM p |> UPDATE SET doubled = 0
 
-onlyif crossdb
 statement ok
-UPDATE p SET price = 100 WHERE id = 1
+FROM p |> WHERE id = 1 |> UPDATE SET price = 100
 
-onlyif crossdb
 query II
-SELECT price, doubled FROM p WHERE id = 1
+FROM p |> WHERE id = 1 |> SELECT price, doubled
 ----
 100
 200
 
-# A deleted identity value is not reused.
-onlyif crossdb
+# A deleted identity value is not reused (the row gets price's default value, 10, given explicitly).
 statement ok
-DELETE FROM p WHERE id = 4
+FROM p |> WHERE id = 4 |> DELETE
 
-onlyif crossdb
 statement ok
-INSERT INTO p DEFAULT VALUES
+VALUES (10) |> INSERT INTO p (price)
 
-onlyif crossdb
 query I
-SELECT max(id) FROM p
+FROM p |> AGGREGATE max(id)
 ----
 5

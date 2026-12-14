@@ -16,8 +16,10 @@ use crossdb_types::ty::Type;
 use crate::{Lowerer, Result, internal, qname};
 
 impl Lowerer<'_> {
-    /// `|> INSERT INTO t (...)`. A `Project` gives every column of `t` its value, or its default, in a column whose
-    /// `base` is that table column, so `returning` reads each row as written (decision 25s).
+    /// `|> INSERT INTO t (...)`. A `Project` gives every column of `t` a column whose `base` is that table column:
+    /// the given value for a named column, a typed null for the others. Only the named columns are in `map`, so the
+    /// table supplies the others' defaults, identities and generated values, and `returning` reads each row as
+    /// written (decision 25s).
     pub(crate) fn insert(
         &mut self,
         rel: &bound::Rel,
@@ -30,17 +32,18 @@ impl Lowerer<'_> {
         let table = qname(&t.name);
         let mut out = Vec::new();
         let mut written = Vec::new();
+        let mut map = Vec::new();
         for (k, c) in t.columns.iter().enumerate() {
-            let x = match columns.iter().position(|x| *x == k) {
+            let given = columns.iter().position(|x| *x == k);
+            let x = match given {
                 Some(i) => {
                     let x = self.ir_expr(Expr::Col(cols[i]), span)?;
                     self.cast_to(x, &c.ty, span)?
                 }
                 None => self.ir_expr(
-                    Expr::Call {
-                        func: Func::Default,
+                    Expr::Lit {
                         ty: c.ty.clone(),
-                        args: vec![],
+                        value: None,
                     },
                     span,
                 )?,
@@ -62,13 +65,11 @@ impl Lowerer<'_> {
             )?;
             out.push(OutItem { col, expr: Some(x) });
             written.push(col);
+            if given.is_some() {
+                map.push((col, c.name.text.clone()));
+            }
         }
         let p = self.node(Op::Project { out }, vec![input], span)?;
-        let map = written
-            .iter()
-            .zip(&t.columns)
-            .map(|(c, tc)| (*c, tc.name.text.clone()))
-            .collect();
         let n = self.node(
             Op::Insert {
                 table,

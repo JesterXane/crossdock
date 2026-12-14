@@ -33,15 +33,13 @@ pub(crate) struct Override {
     reason: &'static str,
 }
 
-pub(crate) const OVERRIDES: &[Override] = &[
-    Override {
-        case: "ddl-create-table-elements",
-        code: Some("CQ-COLL-0003"),
-        span: "3:21-3:37",
-        reason: "crossdb-unicode ships no en collation (user decision 32). The corrected case is ddl-03.cqc's \
+pub(crate) const OVERRIDES: &[Override] = &[Override {
+    case: "ddl-create-table-elements",
+    code: Some("CQ-COLL-0003"),
+    span: "3:21-3:37",
+    reason: "crossdb-unicode ships no en collation (user decision 32). The corrected case is ddl-03.cqc's \
                  ddl-create-table-elements-root",
-    },
-];
+}];
 
 /// The text of a corpus identifier as the binder compares it: a regular one folds case, a delimited one doesn't.
 fn same_name(a: &Ident, b: &str) -> bool {
@@ -159,14 +157,8 @@ pub(crate) fn catalog(c: &Case, setups: &[&Setup]) -> Result<MemoryCatalog, Stri
             return Err(format!("no setup {g}"));
         };
         let mut session = Session::default();
-        bind_script(
-            &s.statements,
-            &mut cat,
-            &mut session,
-            &[],
-            &AllowAll,
-        )
-        .map_err(|e| format!("setup {g} doesn't bind: {}", describe(&e, &s.statements)))?;
+        bind_script(&s.statements, &mut cat, &mut session, &[], &AllowAll)
+            .map_err(|e| format!("setup {g} doesn't bind: {}", describe(&e, &s.statements)))?;
     }
     Ok(cat)
 }
@@ -199,11 +191,7 @@ fn case(catalogue: &Catalogue, c: &Case, setups: &[&Setup]) -> Option<Result<(),
 }
 
 /// Binds the case; `bind_error`: the bind error (code, span) it must fail with.
-fn bind(
-    c: &Case,
-    setups: &[&Setup],
-    bind_error: Option<(&str, String)>,
-) -> Result<(), String> {
+fn bind(c: &Case, setups: &[&Setup], bind_error: Option<(&str, String)>) -> Result<(), String> {
     {
         let mut cat = catalog(c, setups)?;
         let given: Vec<(String, Type)> = c

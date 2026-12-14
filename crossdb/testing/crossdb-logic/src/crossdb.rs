@@ -13,7 +13,6 @@ use crossdb_bind::auth::AllowAll;
 use crossdb_bind::bound::Kind;
 use crossdb_bind::script::bind_script;
 use crossdb_catalog::{Catalog, MemoryCatalog};
-use crossdb_crossql::lex::Dialect as CqDialect;
 use crossdb_exec::cancel::CancelToken;
 use crossdb_exec::eval::expr::Env;
 use crossdb_exec::exec::{Options, execute};
@@ -74,15 +73,8 @@ impl CrossDb {
         // Bind against a copy, so a statement that fails leaves the catalog as it was.
         let mut cat = self.cat.clone();
         let mut session = self.session.clone();
-        let mut sts = bind_script(
-            sql,
-            CqDialect::CrossQl1,
-            &mut cat,
-            &mut session,
-            &[],
-            &AllowAll,
-        )
-        .map_err(|e| EngineError::new(format!("{} {e:?}", e.code())))?;
+        let mut sts = bind_script(sql, &mut cat, &mut session, &[], &AllowAll)
+            .map_err(|e| EngineError::new(format!("{} {e:?}", e.code())))?;
         let st = sts.pop().ok_or_else(|| EngineError::new("no statement"))?;
         match &st.kind {
             Kind::Ddl(_) => {
@@ -96,8 +88,7 @@ impl CrossDb {
                 Ok(Vec::new())
             }
             Kind::Query | Kind::Change => {
-                let ir = crossdb_lower::lower(&st, CqDialect::CrossQl1)
-                    .map_err(|e| EngineError::new(e.to_string()))?;
+                let ir = crossdb_lower::lower(&st).map_err(|e| EngineError::new(e.to_string()))?;
                 let plan = crossdb_opt::plan(&ir, &self.cat)
                     .map_err(|e| EngineError::new(e.to_string()))?;
                 let mut res = block_on(execute(

@@ -54,14 +54,7 @@ impl Db {
     fn new() -> Db {
         let mut cat = MemoryCatalog::new();
         let mut session = Session::default();
-        bind_script(
-            SCHEMA,
-            &mut cat,
-            &mut session,
-            &[],
-            &AllowAll,
-        )
-        .unwrap();
+        bind_script(SCHEMA, &mut cat, &mut session, &[], &AllowAll).unwrap();
         let tables = Arc::new(MemTables::new());
         for tb in cat.tables() {
             let idx: Vec<crossdb_catalog::Index> = cat
@@ -149,18 +142,11 @@ impl Db {
     ) -> Result<(Vec<Row>, Vec<String>), ExecError> {
         let mut cat = self.cat.clone();
         let mut session = Session::default();
-        let st = bind_script(
-            sql,
-            &mut cat,
-            &mut session,
-            &[],
-            &AllowAll,
-        )
-        .map_err(|e| ExecError::internal(format!("{e:?}")))?
-        .pop()
-        .unwrap();
-        let ir = crossdb_lower::lower(&st)
-            .map_err(|e| ExecError::internal(e.to_string()))?;
+        let st = bind_script(sql, &mut cat, &mut session, &[], &AllowAll)
+            .map_err(|e| ExecError::internal(format!("{e:?}")))?
+            .pop()
+            .unwrap();
+        let ir = crossdb_lower::lower(&st).map_err(|e| ExecError::internal(e.to_string()))?;
         let plan = crossdb_opt::plan(&ir, &cat).map_err(|e| ExecError::internal(e.to_string()))?;
         let mut res = match metrics {
             None => block_on(execute(&ir, &plan, tables, Env::default(), workers, opts))?,

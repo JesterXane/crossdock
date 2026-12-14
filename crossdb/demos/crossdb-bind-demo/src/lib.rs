@@ -127,14 +127,7 @@ pub const REFUSED_UPDATE: &str = "UPDATE customer_orders SET total = 0 WHERE id 
 pub fn catalog() -> Result<MemoryCatalog, String> {
     let mut cat = MemoryCatalog::new();
     let mut session = Session::default();
-    bind_script(
-        SCHEMA,
-        &mut cat,
-        &mut session,
-        &[],
-        &AllowAll,
-    )
-    .map_err(|e| render(&e, SCHEMA))?;
+    bind_script(SCHEMA, &mut cat, &mut session, &[], &AllowAll).map_err(|e| render(&e, SCHEMA))?;
     Ok(cat)
 }
 

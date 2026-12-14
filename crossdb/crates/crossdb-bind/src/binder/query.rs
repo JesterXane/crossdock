@@ -50,7 +50,10 @@ impl Binder<'_> {
                 let r = b.table_ref(*t)?;
                 Ok(b.expose(r, span))
             })?,
-            ast::QuerySource::Values(rows) => self.values_rows(rows, span)?,
+            ast::QuerySource::Values(rows) => {
+                let hint = self.insert_hint(qq);
+                self.values_rows(rows, hint.as_deref(), span)?
+            }
             ast::QuerySource::Match(m) => self.match_start(m)?,
         };
         if qq.pipes.is_empty() {
@@ -357,7 +360,32 @@ impl Binder<'_> {
 
     /// `VALUES`: every row has the same number of values and the same names; each column is named by its rows'
     /// `AS name`, else `columnN` (decision 25as), and typed by the rows' common type.
-    pub fn values_rows(&mut self, rows: &[ast::ValuesRow], span: Span) -> Result<RelId> {
+    /// The target column types when a `VALUES` source feeds an `INSERT` step directly (decision 25bp): each bare
+    /// `NULL` and `DEFAULT` takes its target column's type, as ISO SQL's `INSERT ... VALUES` does. `None` when the
+    /// first step is not an `INSERT` or names an unknown table or column; the `INSERT` step reports those.
+    fn insert_hint(&self, qq: &ast::Query) -> Option<Vec<Type>> {
+        let first = qq.pipes.first()?;
+        let ast::PipeStep::Change(ast::ChangeStep::Insert { table, columns }) = &self.ast[*first]
+        else {
+            return None;
+        };
+        let t = self.catalog.table(&name(table))?;
+        if columns.is_empty() {
+            return Some(t.columns.iter().map(|c| c.ty.clone()).collect());
+        }
+        columns
+            .iter()
+            .map(|c| t.column(&ident(c)).map(|i| t.columns[i].ty.clone()))
+            .collect()
+    }
+
+    /// `VALUES (row), ...`. `hint`: the types a bare `NULL` or `DEFAULT` takes, column by column (decision 25bp).
+    pub fn values_rows(
+        &mut self,
+        rows: &[ast::ValuesRow],
+        hint: Option<&[Type]>,
+        span: Span,
+    ) -> Result<RelId> {
         let first = rows.first().map_or(&[][..], |r| &r.items[..]);
         let n = first.len();
         let names: Vec<Option<Ident>> = first.iter().map(|(_, a)| a.as_ref().map(ident)).collect();
@@ -394,8 +422,13 @@ impl Binder<'_> {
                 }
             }
             let mut b = Vec::new();
-            for (e, _) in &row.items {
-                b.push(self.expr(*e, Cx::plain())?);
+            for (k, (e, _)) in row.items.iter().enumerate() {
+                let x = self.expr(*e, Cx::plain())?;
+                let x = match hint.and_then(|h| h.get(k)) {
+                    Some(t) if *self.ty(x) == Ty::Unknown => self.coerce(x, t)?,
+                    _ => x,
+                };
+                b.push(x);
             }
             bound.push(b);
         }

@@ -243,9 +243,9 @@ impl TableRules {
     }
 }
 
-/// Binds, lowers and compiles expression texts over a table's row: `SELECT <texts> FROM <table>`.
+/// Binds, lowers and compiles expression texts over a table's row: `FROM <table> |> SELECT <texts>`.
 fn compile_list(def: &Table, texts: &[&str]) -> Result<(Vec<Calc>, Vec<ColId>)> {
-    let sql = format!("SELECT {} FROM {}", texts.join(", "), def.name);
+    let sql = format!("FROM {} |> SELECT {}", def.name, texts.join(", "));
     let mut table = def.clone();
     table.temporary = false;
     table.foreign_keys.clear();
@@ -257,18 +257,11 @@ fn compile_list(def: &Table, texts: &[&str]) -> Result<(Vec<Calc>, Vec<ColId>)> 
                 let mut cat = MemoryCatalog::new();
                 cat.create_table(table)
                     .map_err(|e| ExecError::internal(format!("{e:?}")))?;
-                let st = bind_script(
-                    &sql,
-                    &mut cat,
-                    &mut Session::default(),
-                    &[],
-                    &AllowAll,
-                )
-                .map_err(|e| ExecError::internal(format!("{sql}: {e:?}")))?
-                .pop()
-                .ok_or_else(|| ExecError::internal("no statement"))?;
-                crossdb_lower::lower(&st)
-                    .map_err(|e| ExecError::internal(format!("{sql}: {e}")))
+                let st = bind_script(&sql, &mut cat, &mut Session::default(), &[], &AllowAll)
+                    .map_err(|e| ExecError::internal(format!("{sql}: {e:?}")))?
+                    .pop()
+                    .ok_or_else(|| ExecError::internal("no statement"))?;
+                crossdb_lower::lower(&st).map_err(|e| ExecError::internal(format!("{sql}: {e}")))
             })
             .map_err(|e| ExecError::internal(e.to_string()))?
             .join()

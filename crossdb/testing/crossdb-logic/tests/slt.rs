@@ -1,5 +1,7 @@
 //! SQLite's sqllogictest scripts (decision 9): every committed script reads cleanly, and runs on SQLite with every
-//! applicable record passing, and on PostgreSQL when one is configured.
+//! applicable record passing, and on PostgreSQL when one is configured. They no longer run on CrossDB: the scripts
+//! are SQL and CrossQL is pipe only (JAM-1057 decision 25bq); CrossDB runs the pipe corpus in `corpus/` and the
+//! generated oracles instead.
 //!
 //! The scripts are in Git LFS. Without them (a checkout with LFS pointers only) these tests skip, unless
 //! `CROSSDB_ORACLES_REQUIRED=1`.
@@ -20,16 +22,13 @@ const VIEW_WRITES: &str = "R-16775-34716: SQLite views are read-only; PostgreSQL
 const REINDEX: &str =
     "REINDEX <index-name> is SQLite syntax; PostgreSQL needs REINDEX INDEX <name>";
 const REPLACE: &str = "INSERT OR REPLACE and REPLACE INTO are SQLite statements (PostgreSQL uses INSERT ... ON CONFLICT); the following queries then see the old rows";
-const NO_TRIGGERS: &str =
-    "CrossDB has no triggers: rule 6 bans database code, so CrossQL has no CREATE or DROP TRIGGER";
-const NO_VIEWS: &str = "CrossDB has no views: rule 6 bans them, so CrossQL has no CREATE or DROP VIEW and the queries on the view find no table";
 const UPDATE_TWICE: &str = "R-34751-18293: SQLite takes the rightmost of repeated SET assignments; PostgreSQL rejects them (42601), so the next queries see the old rows";
 
 /// Known mismatches between an engine and the scripts, each reviewed and approved (DB 6, 2026-12-09): engine, script,
 /// line, and why. The test fails if one of these passes (the entry is stale) or if any other record fails. The
 /// PostgreSQL entries are SQLite dialect in the evidence scripts, which document SQLite's own SQL (approved: all
-/// scripts run on PostgreSQL, with these listed). The CrossDB entries are decision 13's skip categories (triggers,
-/// views, REINDEX, REPLACE) plus the IN records PostgreSQL also rejects (DB 42, approved 2026-12-13).
+/// scripts run on PostgreSQL, with these listed). The CrossDB entries (DB 42) were removed when the scripts stopped
+/// running on CrossDB (JAM-1057 decision 25bq).
 const KNOWN: &[(&str, &str, usize, &str)] = &[
     (
         "sqlite",
@@ -86,56 +85,6 @@ const KNOWN: &[(&str, &str, usize, &str)] = &[
     ("postgresql", "slt_lang_update.test", 88, UPDATE_TWICE),
     ("postgresql", "slt_lang_update.test", 98, UPDATE_TWICE),
     ("postgresql", "slt_lang_update.test", 104, UPDATE_TWICE),
-    ("crossdb", "in1.test", 313, IN_TYPES),
-    ("crossdb", "in1.test", 324, IN_TYPES),
-    ("crossdb", "in2.test", 81, EMPTY_IN),
-    ("crossdb", "in2.test", 88, EMPTY_IN),
-    ("crossdb", "in2.test", 95, EMPTY_IN),
-    ("crossdb", "in2.test", 102, EMPTY_IN),
-    ("crossdb", "in2.test", 109, EMPTY_IN),
-    ("crossdb", "in2.test", 119, EMPTY_IN),
-    ("crossdb", "in2.test", 129, EMPTY_IN),
-    ("crossdb", "in2.test", 139, EMPTY_IN),
-    ("crossdb", "slt_lang_createtrigger.test", 24, NO_TRIGGERS),
-    ("crossdb", "slt_lang_createtrigger.test", 39, NO_TRIGGERS),
-    ("crossdb", "slt_lang_createtrigger.test", 42, NO_TRIGGERS),
-    ("crossdb", "slt_lang_createtrigger.test", 45, NO_TRIGGERS),
-    ("crossdb", "slt_lang_createtrigger.test", 80, NO_TRIGGERS),
-    ("crossdb", "slt_lang_createtrigger.test", 83, NO_TRIGGERS),
-    ("crossdb", "slt_lang_createtrigger.test", 86, NO_TRIGGERS),
-    ("crossdb", "slt_lang_createtrigger.test", 89, NO_TRIGGERS),
-    ("crossdb", "slt_lang_createtrigger.test", 92, NO_TRIGGERS),
-    ("crossdb", "slt_lang_createtrigger.test", 95, NO_TRIGGERS),
-    ("crossdb", "slt_lang_createtrigger.test", 191, NO_TRIGGERS),
-    ("crossdb", "slt_lang_createtrigger.test", 194, NO_TRIGGERS),
-    ("crossdb", "slt_lang_createtrigger.test", 197, NO_TRIGGERS),
-    ("crossdb", "slt_lang_createtrigger.test", 200, NO_TRIGGERS),
-    ("crossdb", "slt_lang_createtrigger.test", 203, NO_TRIGGERS),
-    ("crossdb", "slt_lang_createtrigger.test", 206, NO_TRIGGERS),
-    ("crossdb", "slt_lang_createtrigger.test", 209, NO_TRIGGERS),
-    ("crossdb", "slt_lang_createtrigger.test", 212, NO_TRIGGERS),
-    ("crossdb", "slt_lang_createtrigger.test", 215, NO_TRIGGERS),
-    ("crossdb", "slt_lang_createtrigger.test", 218, NO_TRIGGERS),
-    ("crossdb", "slt_lang_createview.test", 22, NO_VIEWS),
-    ("crossdb", "slt_lang_createview.test", 34, NO_VIEWS),
-    ("crossdb", "slt_lang_createview.test", 111, NO_VIEWS),
-    ("crossdb", "slt_lang_droptrigger.test", 24, NO_TRIGGERS),
-    ("crossdb", "slt_lang_droptrigger.test", 27, NO_TRIGGERS),
-    ("crossdb", "slt_lang_droptrigger.test", 44, NO_TRIGGERS),
-    ("crossdb", "slt_lang_dropview.test", 27, NO_VIEWS),
-    ("crossdb", "slt_lang_dropview.test", 30, NO_VIEWS),
-    ("crossdb", "slt_lang_dropview.test", 41, NO_VIEWS),
-    ("crossdb", "slt_lang_dropview.test", 48, NO_VIEWS),
-    ("crossdb", "slt_lang_dropview.test", 53, NO_VIEWS),
-    ("crossdb", "slt_lang_reindex.test", 37, REINDEX),
-    ("crossdb", "slt_lang_replace.test", 38, REPLACE),
-    ("crossdb", "slt_lang_replace.test", 42, REPLACE),
-    ("crossdb", "slt_lang_replace.test", 48, REPLACE),
-    ("crossdb", "slt_lang_replace.test", 51, REPLACE),
-    ("crossdb", "slt_lang_replace.test", 58, REPLACE),
-    ("crossdb", "slt_lang_replace.test", 62, REPLACE),
-    ("crossdb", "slt_lang_replace.test", 68, REPLACE),
-    ("crossdb", "slt_lang_replace.test", 71, REPLACE),
 ];
 
 fn data() -> PathBuf {
@@ -280,10 +229,4 @@ fn every_applicable_record_passes_on_postgres() {
         return;
     };
     run_all(&texts, &mut pg.expect("PostgreSQL connects"));
-}
-
-#[test]
-fn every_applicable_record_passes_on_crossdb() {
-    let Some(texts) = texts() else { return };
-    run_all(&texts, &mut crossdb_logic::crossdb::CrossDb::new());
 }

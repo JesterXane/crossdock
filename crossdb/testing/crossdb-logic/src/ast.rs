@@ -266,6 +266,9 @@ impl Printer {
                 format!("({})", v.join(", "))
             })
             .collect();
+        if self.dialect == Dialect::CrossQl {
+            return format!("VALUES {} |> INSERT INTO {table}", rows.join(", "));
+        }
         format!("INSERT INTO {table} VALUES {}", rows.join(", "))
     }
 
@@ -318,6 +321,7 @@ impl Printer {
     pub fn expr(&self, e: &Expr) -> String {
         match e {
             Expr::Lit(v, ty) => self.value(v, Some(*ty)),
+            Expr::Col { alias, column, .. } if alias.is_empty() => column.clone(),
             Expr::Col { alias, column, .. } => format!("{alias}.{column}"),
             Expr::Cmp(op, a, b) => format!("({} {} {})", self.expr(a), op.sql(), self.expr(b)),
             Expr::And(a, b) => format!("({} AND {})", self.expr(a), self.expr(b)),
@@ -360,6 +364,9 @@ impl Printer {
     }
 
     pub fn select(&self, q: &Select) -> String {
+        if self.dialect == Dialect::CrossQl {
+            return self.pipe_select(q);
+        }
         let items: Vec<String> = q.items.iter().map(|e| self.expr(e)).collect();
         let mut s = format!(
             "SELECT {}{} FROM {} AS {}",
@@ -399,6 +406,152 @@ impl Printer {
             s.push_str(&format!(" ORDER BY {}", o.join(", ")));
         }
         s
+    }
+}
+
+impl Printer {
+    /// A `SELECT` as CrossQL's pipe syntax (decision 24): `FROM`, the joins, `WHERE`, then for a grouped query an
+    /// `AGGREGATE` step that names each aggregate `aN` and each grouping expression `gN`, a `WHERE` for the `HAVING`
+    /// and a `SELECT` over those names; the items are named `cN` so `ORDER BY` can sort by them.
+    fn pipe_select(&self, q: &Select) -> String {
+        let mut s = format!("FROM {} AS {}", q.from.base.table, q.from.base.alias);
+        for j in &q.from.joins {
+            let kind = match j.kind {
+                JoinKind::Inner => "JOIN",
+                JoinKind::Left => "LEFT JOIN",
+            };
+            s.push_str(&format!(
+                " |> {kind} {} AS {} ON {}",
+                j.table.table,
+                j.table.alias,
+                self.expr(&j.on)
+            ));
+        }
+        if let Some(w) = &q.filter {
+            s.push_str(&format!(" |> WHERE {}", self.expr(w)));
+        }
+        let (items, having) = if q.is_aggregate() {
+            let mut aggs = Vec::new();
+            for e in q.items.iter().chain(&q.having) {
+                collect_aggs(e, &mut aggs);
+            }
+            let mut step = Vec::new();
+            for (i, a) in aggs.iter().enumerate() {
+                step.push(format!("{} AS a{i}", self.expr(a)));
+            }
+            s.push_str(" |> AGGREGATE ");
+            s.push_str(&step.join(", "));
+            if !q.group_by.is_empty() {
+                let g: Vec<String> = q
+                    .group_by
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| format!("{} AS g{i}", self.expr(e)))
+                    .collect();
+                if !step.is_empty() {
+                    s.push(' ');
+                }
+                s.push_str(&format!("GROUP BY {}", g.join(", ")));
+            }
+            let named = |e: &Expr| renamed(e, &aggs, &q.group_by);
+            (
+                q.items.iter().map(named).collect::<Vec<_>>(),
+                q.having.as_ref().map(named),
+            )
+        } else {
+            (q.items.clone(), None)
+        };
+        if let Some(h) = &having {
+            s.push_str(&format!(" |> WHERE {}", self.expr(h)));
+        }
+        let items: Vec<String> = items
+            .iter()
+            .enumerate()
+            .map(|(i, e)| format!("{} AS c{i}", self.expr(e)))
+            .collect();
+        s.push_str(&format!(
+            " |> SELECT {}{}",
+            if q.distinct { "DISTINCT " } else { "" },
+            items.join(", ")
+        ));
+        if !q.order_by.is_empty() {
+            let o: Vec<String> = q
+                .order_by
+                .iter()
+                .map(|i| format!("c{i} ASC NULLS FIRST"))
+                .collect();
+            s.push_str(&format!(" |> ORDER BY {}", o.join(", ")));
+        }
+        s
+    }
+}
+
+/// The distinct aggregates in `e`, outside subqueries, in order of first appearance.
+fn collect_aggs(e: &Expr, out: &mut Vec<Expr>) {
+    match e {
+        Expr::Agg(..) => {
+            if !out.contains(e) {
+                out.push(e.clone());
+            }
+        }
+        Expr::Lit(..) | Expr::Col { .. } | Expr::Exists(_) => {}
+        Expr::Cmp(_, a, b) | Expr::And(a, b) | Expr::Or(a, b) => {
+            collect_aggs(a, out);
+            collect_aggs(b, out);
+        }
+        Expr::Not(a) | Expr::IsNull(a, _) | Expr::InSub(a, _) => collect_aggs(a, out),
+        Expr::Case {
+            when,
+            then,
+            otherwise,
+            ..
+        } => {
+            collect_aggs(when, out);
+            collect_aggs(then, out);
+            collect_aggs(otherwise, out);
+        }
+        Expr::Coalesce(args, _) => args.iter().for_each(|a| collect_aggs(a, out)),
+    }
+}
+
+/// `e` with each aggregate replaced by its `aN` and each grouping expression by its `gN`.
+fn renamed(e: &Expr, aggs: &[Expr], groups: &[Expr]) -> Expr {
+    let name = |n: String, ty: Ty| Expr::Col {
+        alias: String::new(),
+        column: n,
+        ty,
+    };
+    if let Some(i) = aggs.iter().position(|a| a == e) {
+        return name(format!("a{i}"), e.ty().unwrap_or(Ty::Int));
+    }
+    if let Some(i) = groups.iter().position(|g| g == e)
+        && let Some(ty) = e.ty()
+    {
+        return name(format!("g{i}"), ty);
+    }
+    let r = |x: &Expr| Box::new(renamed(x, aggs, groups));
+    match e {
+        Expr::Lit(..) | Expr::Col { .. } | Expr::Exists(_) | Expr::Agg(..) => e.clone(),
+        Expr::Cmp(op, a, b) => Expr::Cmp(*op, r(a), r(b)),
+        Expr::And(a, b) => Expr::And(r(a), r(b)),
+        Expr::Or(a, b) => Expr::Or(r(a), r(b)),
+        Expr::Not(a) => Expr::Not(r(a)),
+        Expr::IsNull(a, n) => Expr::IsNull(r(a), *n),
+        Expr::InSub(a, q) => Expr::InSub(r(a), q.clone()),
+        Expr::Case {
+            when,
+            then,
+            otherwise,
+            ty,
+        } => Expr::Case {
+            when: r(when),
+            then: r(then),
+            otherwise: r(otherwise),
+            ty: *ty,
+        },
+        Expr::Coalesce(args, ty) => {
+            Expr::Coalesce(args.iter().map(|a| renamed(a, aggs, groups)).collect(), *ty)
+        }
     }
 }
 

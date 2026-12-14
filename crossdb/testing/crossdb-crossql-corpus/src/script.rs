@@ -63,7 +63,10 @@ Statement ::= 'SELECT' STRING
             .into_iter()
             .map(|t| t.text)
             .collect();
-        assert!(t.contains(&"'a'".to_string()) && t.contains(&"'b'".to_string()), "{t:?}");
+        assert!(
+            t.contains(&"'a'".to_string()) && t.contains(&"'b'".to_string()),
+            "{t:?}"
+        );
     }
 
     #[test]

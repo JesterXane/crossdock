@@ -1,4 +1,5 @@
-//! The bound structure of PIVOT and UNPIVOT that lowering reads (DB 37 decisions 26, 42 and 44).
+//! The bound structure of pipe steps that lowering reads: PIVOT and UNPIVOT (DB 37 decisions 26, 42 and 44),
+//! MATCH_RECOGNIZE, and the types a VALUES source takes from an INSERT step (JAM-1057 decision 25bp).
 
 #![forbid(unsafe_code)]
 
@@ -164,4 +165,36 @@ fn window_frames_follow_postgresql_rules() {
     bind(
         "FROM sales |> SELECT SUM(qty) OVER (ORDER BY qty RANGE BETWEEN 5 PRECEDING AND 5 FOLLOWING)",
     );
+}
+
+/// Decision 25bp: a `VALUES` source that feeds an `INSERT` step types its bare `NULL`s from the target columns.
+#[test]
+fn values_feeding_insert_take_the_target_types() {
+    let st = bind("VALUES (1, 'leeds', 2, NULL, NULL, NULL, NULL) |> INSERT INTO sales");
+    let values = st
+        .tree
+        .rels
+        .iter()
+        .find(|r| matches!(r.op, RelOp::Values { .. }))
+        .expect("the VALUES source");
+    let types: Vec<String> = values.columns.iter().map(|c| c.ty.name()).collect();
+    assert_eq!(types[3..], ["INT64", "INT64", "INT64", "INT64"]);
+    // Named columns: the hint follows the column list.
+    let st = bind("VALUES (NULL, 'york', 3) |> INSERT INTO sales (jan_q, site, qty)");
+    let values = st
+        .tree
+        .rels
+        .iter()
+        .find(|r| matches!(r.op, RelOp::Values { .. }))
+        .expect("the VALUES source");
+    assert_eq!(values.columns[0].ty.name(), "INT64");
+    // Elsewhere a bare NULL column is still TEXT.
+    let st = bind("VALUES (NULL)");
+    let values = st
+        .tree
+        .rels
+        .iter()
+        .find(|r| matches!(r.op, RelOp::Values { .. }))
+        .expect("the VALUES source");
+    assert_eq!(values.columns[0].ty.name(), "TEXT");
 }

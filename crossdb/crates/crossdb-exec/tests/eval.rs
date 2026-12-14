@@ -48,16 +48,10 @@ fn eval_with(expr: &str, env: Env) -> Result<Option<Value>, String> {
             let mut cat = MemoryCatalog::new();
             let mut session = Session::default();
             let src = format!("{SCHEMA};\nSELECT {expr} FROM t");
-            let st = bind_script(
-                &src,
-                &mut cat,
-                &mut session,
-                &[],
-                &AllowAll,
-            )
-            .map_err(|e| format!("{e:?}"))?
-            .pop()
-            .unwrap();
+            let st = bind_script(&src, &mut cat, &mut session, &[], &AllowAll)
+                .map_err(|e| format!("{e:?}"))?
+                .pop()
+                .unwrap();
             let ir = crossdb_lower::lower(&st).map_err(|e| e.to_string())?;
             let mut scan = None;
             let mut out = None;
@@ -429,16 +423,10 @@ fn batches_keep_the_selection_vector() {
             let mut cat = MemoryCatalog::new();
             let mut session = Session::default();
             let src = "CREATE TABLE u (v INT32 PRIMARY KEY);\nSELECT v + 1 FROM u WHERE v > 1";
-            let st = bind_script(
-                src,
-                &mut cat,
-                &mut session,
-                &[],
-                &AllowAll,
-            )
-            .unwrap()
-            .pop()
-            .unwrap();
+            let st = bind_script(src, &mut cat, &mut session, &[], &AllowAll)
+                .unwrap()
+                .pop()
+                .unwrap();
             let ir = crossdb_lower::lower(&st).unwrap();
             let (mut cols, mut proj, mut pred) = (vec![], None, None);
             for (_, n) in ir.nodes() {

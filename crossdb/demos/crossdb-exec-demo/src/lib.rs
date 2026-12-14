@@ -195,14 +195,8 @@ impl Demo {
     pub fn sized(spill_root: impl Into<PathBuf>, lines: i32) -> Result<Demo, String> {
         let mut catalog = MemoryCatalog::new();
         let mut session = Session::default();
-        bind_script(
-            SCHEMA,
-            &mut catalog,
-            &mut session,
-            &[],
-            &AllowAll,
-        )
-        .map_err(|e| render(SCHEMA, &e))?;
+        bind_script(SCHEMA, &mut catalog, &mut session, &[], &AllowAll)
+            .map_err(|e| render(SCHEMA, &e))?;
         let tables = Arc::new(MemTables::new());
         for tb in catalog.tables() {
             let idx: Vec<crossdb_catalog::Index> = catalog
@@ -348,14 +342,8 @@ impl Demo {
     ) -> Result<(Vec<String>, Vec<Row>), ExecError> {
         let mut cat = self.catalog.clone();
         let mut session = Session::default();
-        let mut sts = bind_script(
-            sql,
-            &mut cat,
-            &mut session,
-            &[],
-            &AllowAll,
-        )
-        .map_err(|e| ExecError::internal(render(sql, &e)))?;
+        let mut sts = bind_script(sql, &mut cat, &mut session, &[], &AllowAll)
+            .map_err(|e| ExecError::internal(render(sql, &e)))?;
         if sts.len() != 1 {
             return Err(ExecError::internal(format!(
                 "type one query at a time ({} statements)",
@@ -363,8 +351,7 @@ impl Demo {
             )));
         }
         let st = sts.pop().expect("one statement");
-        let ir = crossdb_lower::lower(&st)
-            .map_err(|e| ExecError::internal(e.to_string()))?;
+        let ir = crossdb_lower::lower(&st).map_err(|e| ExecError::internal(e.to_string()))?;
         let plan = crossdb_opt::plan(&ir, &cat).map_err(|e| ExecError::internal(e.to_string()))?;
         let workers = ThreadWorkers(run.workers.max(1));
         let mut res = block_on(execute(&ir, &plan, tables, Env::default(), &workers, o))?;
