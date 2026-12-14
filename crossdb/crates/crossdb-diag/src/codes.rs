@@ -66,6 +66,8 @@ pub enum Code {
     Deadlock,
     /// A CrossQL statement was refused when it was lexed, parsed, bound, lowered or planned; the CrossQL code and span say why. (42000.)
     CrossQlError,
+    /// A JSON Schema is not valid: it fails its meta-schema, names an unknown $schema or reference, or loops while evaluating. (42P17.)
+    InvalidJsonSchema,
     /// A bounded engine queue was full; the work was not started. (53000, transient.)
     QueueFull,
     /// A write failed because the volume has no free space. (53100.)
@@ -191,6 +193,7 @@ impl Code {
         Code::SerializationFailure,
         Code::Deadlock,
         Code::CrossQlError,
+        Code::InvalidJsonSchema,
         Code::QueueFull,
         Code::DiskFull,
         Code::OutOfMemory,
@@ -271,6 +274,7 @@ impl Code {
             Code::SerializationFailure => "SerializationFailure",
             Code::Deadlock => "Deadlock",
             Code::CrossQlError => "CrossQlError",
+            Code::InvalidJsonSchema => "InvalidJsonSchema",
             Code::QueueFull => "QueueFull",
             Code::DiskFull => "DiskFull",
             Code::OutOfMemory => "OutOfMemory",
@@ -352,6 +356,7 @@ impl Code {
             Code::SerializationFailure => "40001",
             Code::Deadlock => "40P01",
             Code::CrossQlError => "42000",
+            Code::InvalidJsonSchema => "42P17",
             Code::QueueFull => "53000",
             Code::DiskFull => "53100",
             Code::OutOfMemory => "53200",
@@ -433,6 +438,7 @@ impl Code {
             Code::SerializationFailure => true,
             Code::Deadlock => true,
             Code::CrossQlError => false,
+            Code::InvalidJsonSchema => false,
             Code::QueueFull => true,
             Code::DiskFull => false,
             Code::OutOfMemory => false,
@@ -514,6 +520,7 @@ impl Code {
             Code::SerializationFailure => "The transaction could not be serialized with concurrent ones and was rolled back.",
             Code::Deadlock => "The transaction was chosen as the victim of a deadlock and was rolled back.",
             Code::CrossQlError => "A CrossQL statement was refused when it was lexed, parsed, bound, lowered or planned; the CrossQL code and span say why.",
+            Code::InvalidJsonSchema => "A JSON Schema is not valid: it fails its meta-schema, names an unknown $schema or reference, or loops while evaluating.",
             Code::QueueFull => "A bounded engine queue was full; the work was not started.",
             Code::DiskFull => "A write failed because the volume has no free space.",
             Code::OutOfMemory => "Memory could not be allocated for the request.",

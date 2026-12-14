@@ -101,6 +101,9 @@ codes! {
     skip_failed = "CQ-RUN-0020", "22000";
     /// An ECMA-262 regular expression's backtracking matcher used up its step budget (DB 18 decision 222).
     regex_budget = "CQ-RUN-0021", "54001";
+    /// A JSON Schema isn't valid: it fails its meta-schema, names an unknown `$schema` or reference, or loops while
+    /// evaluating (DB 18 decision 225).
+    invalid_json_schema = "CQ-DDL-0006", "42P17";
     /// A NOT NULL column would get a null.
     not_null_violation = "CQ-DML-0002", "23502";
     /// A primary or unique key would be duplicated.

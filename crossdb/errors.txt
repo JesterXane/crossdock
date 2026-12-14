@@ -60,6 +60,7 @@ Deadlock 40P01 yes JAM-738 The transaction was chosen as the victim of a deadloc
 
 class 42 CrossDbSyntaxException Syntax error or access rule violation
 CrossQlError 42000 no JAM-754 A CrossQL statement was refused when it was lexed, parsed, bound, lowered or planned; the CrossQL code and span say why.
+InvalidJsonSchema 42P17 no JAM-745 A JSON Schema is not valid: it fails its meta-schema, names an unknown $schema or reference, or loops while evaluating.
 
 class 53 CrossDbResourceException Insufficient resources
 QueueFull 53000 yes JAM-738 A bounded engine queue was full; the work was not started.

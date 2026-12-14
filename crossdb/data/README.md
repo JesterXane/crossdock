@@ -16,6 +16,7 @@ To upgrade, add a sibling version directory (for example `unicode/19.0.0/`) with
 - `wycheproof/`: Apache License 2.0, `wycheproof/LICENSE`, the `LICENSE` file of the Wycheproof repository at the pinned commit.
 - `libc-test/63e36e9/`: the MIT licence in `libc-test/63e36e9/COPYRIGHT`, the `COPYRIGHT` file of the libc-test repository at the pinned commit. The `ucb/` files are also under Sun Microsystems' notice at the top of each file (free to copy and distribute, not for a fee beyond media costs, the notice kept), which the files carry unchanged. libc-test's `crlibm/` vectors are GPL v2 and are not pinned (JAM-745 decision 109).
 - `json-schema-test-suite/c03f61e/`: MIT licence, `json-schema-test-suite/c03f61e/LICENSE`, the `LICENSE` file of the JSON-Schema-Test-Suite repository at the pinned commit.
+- `json-schema/2020-12/`: BSD 3-clause (chosen from BSD 3-clause or AFL 3.0), `json-schema/2020-12/LICENSE`; reproduced in `crossdb/NOTICE` because these files ship.
 - `test262/e4a5a93/`: Ecma International's BSD licence for Test262, `test262/e4a5a93/LICENSE`, the `LICENSE` file of the test262 repository at the pinned commit.
 
 ## Unicode 18.0.0
@@ -321,6 +322,25 @@ The double-precision test vectors of the 11 functions of `crossdb-prims`' libm (
 | `libc-test/63e36e9/ucb/pow.h` | 163594 | `9fc49fb91af37ce0409b4e00bf9148218c905bc68f75cff8ff0aa62dd0fb130f` |
 | `libc-test/63e36e9/ucb/sin.h` | 14101 | `1e2e547f4f167496b5184fb1ce0bcb6c9ecf8ff1a94c221ca020c7208d4393c2` |
 | `libc-test/63e36e9/ucb/tan.h` | 15266 | `6ad4745c0608e2c1aadde4e75d89c7f3d273c975f1bcfe896ffa22b6d778d643` |
+
+## JSON Schema 2020-12 meta-schemas (shipped)
+
+The 2020-12 dialect's meta-schema and its eight vocabulary meta-schemas, as published at `https://json-schema.org/draft/2020-12/schema` and `https://json-schema.org/draft/2020-12/meta/<name>`, each saved under the path its URL names. They are byte for byte the same as the files on the `2020-12` branch of https://github.com/json-schema-org/json-schema-spec (checked 2026-12-14). Fetched 2026-12-14 by DB 18 (JAM-745, decisions 211 and 224). `crossdb-exec` embeds them (`crates/crossdb-exec/src/jsonschema/`), so a schema can name or `$ref` them without any network access. Unlike the other files here, these ship in CrossDB's binaries.
+
+Licence: that branch's README says its material "is licensed under the AFL or BSD license", and the repository's `LICENSE` (`json-schema/2020-12/LICENSE`, from the `main` branch, fetched 2026-12-14; the `2020-12` branch has no licence file) gives the BSD 3-clause licence or the Academic Free License 3.0. CrossDB uses them under BSD 3-clause (user-approved 2026-12-14, decision 224), which asks binary distributions to reproduce the copyright notice and licence: `crossdb/NOTICE` carries them.
+
+| File | Bytes | SHA-256 |
+| -- | --: | -- |
+| `json-schema/2020-12/LICENSE` | 11739 | `909b25a80d4945b21d3adb2fb17f90bf592e0274bdf117c069c088a8e44dc7b6` |
+| `json-schema/2020-12/meta/applicator.json` | 1560 | `bf273b26f9f735b93ece78f2b61b36676e1d122ce78ab37ad5a2e45dfa1ca2b1` |
+| `json-schema/2020-12/meta/content.json` | 423 | `a10456605b2b5bb12a1b4dcfc0300f02f54d3e8bb3646bed7724583866627682` |
+| `json-schema/2020-12/meta/core.json` | 1471 | `21f79d143fab1f180245c331e5657057045b36794d41fe151e6e4fed65035299` |
+| `json-schema/2020-12/meta/format-annotation.json` | 342 | `5c79404f831dd905c0f40fefac7c6f3e51bf3729b4a876a5c2020178d97f3bcc` |
+| `json-schema/2020-12/meta/format-assertion.json` | 340 | `6a5a8e13c605e3eff51f9bf8da18078880d81ff1634e391760ccc2e16ee2146f` |
+| `json-schema/2020-12/meta/meta-data.json` | 794 | `c664d438a84d58889c8edecd248ce2f945a4bc0e3b087323b11303dc136abfbe` |
+| `json-schema/2020-12/meta/unevaluated.json` | 406 | `fc99f32188da41689a9382af174dd42e8b255e4374965c157b8286556b4ab2bc` |
+| `json-schema/2020-12/meta/validation.json` | 2735 | `e921c5b79264d3689af01c1af1ffdf692e09f1c45df90a0f08eb7288c9acdeab` |
+| `json-schema/2020-12/schema.json` | 2452 | `41da76f5afb7ce062d248f762463a92f7ca47e4e0f905b224ba6afeef91ded0f` |
 
 ## JSON-Schema-Test-Suite: validation tests
 

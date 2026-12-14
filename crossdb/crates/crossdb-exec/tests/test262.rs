@@ -19,6 +19,8 @@
 
 #![forbid(unsafe_code)]
 
+mod pinned;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -112,6 +114,11 @@ fn with_flags(body: &str, flags: &str) -> Option<String> {
     } else {
         format!("(?{mods}:{body})")
     })
+}
+
+#[test]
+fn pinned_files_match_their_sums() {
+    assert_eq!(pinned::check_sums(&data().join("test262/e4a5a93")), 1884);
 }
 
 #[test]

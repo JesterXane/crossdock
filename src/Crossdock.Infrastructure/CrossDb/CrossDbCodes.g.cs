@@ -68,6 +68,8 @@ public static class CrossDbCodes
     public const string Deadlock = "Deadlock";
     /// <summary>A CrossQL statement was refused when it was lexed, parsed, bound, lowered or planned; the CrossQL code and span say why. (42000.)</summary>
     public const string CrossQlError = "CrossQlError";
+    /// <summary>A JSON Schema is not valid: it fails its meta-schema, names an unknown $schema or reference, or loops while evaluating. (42P17.)</summary>
+    public const string InvalidJsonSchema = "InvalidJsonSchema";
     /// <summary>A bounded engine queue was full; the work was not started. (53000, transient.)</summary>
     public const string QueueFull = "QueueFull";
     /// <summary>A write failed because the volume has no free space. (53100.)</summary>
@@ -192,6 +194,7 @@ public static class CrossDbCodes
         [SerializationFailure] = new("SerializationFailure", "40001", true, "The transaction could not be serialized with concurrent ones and was rolled back."),
         [Deadlock] = new("Deadlock", "40P01", true, "The transaction was chosen as the victim of a deadlock and was rolled back."),
         [CrossQlError] = new("CrossQlError", "42000", false, "A CrossQL statement was refused when it was lexed, parsed, bound, lowered or planned; the CrossQL code and span say why."),
+        [InvalidJsonSchema] = new("InvalidJsonSchema", "42P17", false, "A JSON Schema is not valid: it fails its meta-schema, names an unknown $schema or reference, or loops while evaluating."),
         [QueueFull] = new("QueueFull", "53000", true, "A bounded engine queue was full; the work was not started."),
         [DiskFull] = new("DiskFull", "53100", false, "A write failed because the volume has no free space."),
         [OutOfMemory] = new("OutOfMemory", "53200", false, "Memory could not be allocated for the request."),

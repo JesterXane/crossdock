@@ -17,6 +17,7 @@ CQ-DDL-0002 42710 bind - an index or graph with this name already exists
 CQ-DDL-0003 2BP01 run relational other objects depend on the table: DROP ... RESTRICT and CREATE OR REPLACE refuse
 CQ-DDL-0004 42P16 bind relational ON COMMIT is only for a TEMPORARY table
 CQ-DDL-0005 42P16 bind relational a column of the pipe's CREATE TABLE list isn't a column of its input
+CQ-DDL-0006 42P17 run document a JSON Schema isn't valid: it fails its meta-schema, names an unknown $schema or reference, or loops while evaluating
 CQ-DIAL-0001 0A000 bind - this CrossQL version doesn't exist; DIALECT CROSSQL 1 is the only version
 CQ-DIAL-0002 0A000 bind - the T-SQL dialect isn't available yet (DB 50)
 CQ-DML-0001 42601 bind relational INSERT has a different number of values than target columns

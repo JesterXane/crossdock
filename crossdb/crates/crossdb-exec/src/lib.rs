@@ -31,6 +31,7 @@ pub mod grant;
 pub mod hashagg;
 pub mod join;
 pub mod jsonpath;
+pub mod jsonschema;
 pub mod keys;
 pub mod mergejoin;
 pub mod metrics;

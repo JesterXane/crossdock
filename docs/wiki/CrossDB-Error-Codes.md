@@ -79,6 +79,7 @@ The source is `crossdb/errors.txt`; this page is generated from it by `crossdb-e
 | Name | SQLSTATE | Transient | Since | Meaning |
 | -- | -- | -- | -- | -- |
 | `CrossQlError` | `42000` | no | JAM-754 | A CrossQL statement was refused when it was lexed, parsed, bound, lowered or planned; the CrossQL code and span say why. |
+| `InvalidJsonSchema` | `42P17` | no | JAM-745 | A JSON Schema is not valid: it fails its meta-schema, names an unknown $schema or reference, or loops while evaluating. |
 
 ## Class 53: Insufficient resources
 
