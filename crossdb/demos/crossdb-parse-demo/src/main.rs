@@ -76,11 +76,7 @@ fn scene_fingerprint() -> bool {
     };
     for (q, f) in all.iter().zip(&fs) {
         println!("   {DIM}|{RESET} {q}");
-        println!(
-            "     {BOLD}{:016x}{RESET}  {DIM}{}{RESET}",
-            f.hash,
-            f.dialect.name()
-        );
+        println!("     {BOLD}{:016x}{RESET}", f.hash);
     }
     println!(
         "   fingerprint text (literals and parameters masked, constant lists as ?..., names folded):"
@@ -153,7 +149,7 @@ fn scene_metrics() -> bool {
     );
     let s = metrics_scene();
     println!(
-        "   {} scripts in CROSSQL 1 and GQL on 4 shards; every tenth followed by one of scene 3's mistakes",
+        "   {} relational and graph scripts on 4 shards; every tenth followed by one of scene 3's mistakes",
         s.scripts
     );
     for line in s.console.lines() {
@@ -174,28 +170,27 @@ fn scene_metrics() -> bool {
 
 fn repl() -> bool {
     println!(
-        "{BOLD}CrossQL REPL{RESET}: type a statement and end it with ; or an empty line. \\gql or \\crossql sets the session dialect, \\metrics shows the parse metrics, \\q quits."
+        "{BOLD}CrossQL REPL{RESET}: type a statement and end it with ; or an empty line. \\metrics shows the parse metrics, \\q quits."
     );
-    let mut session = Dialect::CrossQl1;
     let obs = Observer::new(1);
-    let show = |text: &str, d: Dialect| {
-        let o = parse_observed(text, d, &obs.metrics, 0);
+    let show = |text: &str| {
+        let o = parse_observed(text, &obs.metrics, 0);
         print!("{}", describe_observed(text, &o));
     };
     let mut buf = String::new();
     let stdin = std::io::stdin();
     // Input from a file or pipe is echoed after the prompt, so a scripted session reads like a typed one.
     let echo = !stdin.is_terminal();
-    let prompt = |buf: &str, d: Dialect| {
+    let prompt = |buf: &str| {
         let p = if buf.is_empty() {
-            format!("{} > ", d.name())
+            "crossql > ".to_string()
         } else {
             "  ... ".to_string()
         };
         print!("{p}");
         let _ = std::io::stdout().flush();
     };
-    prompt(&buf, session);
+    prompt(&buf);
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
         if echo {
@@ -205,19 +200,9 @@ fn repl() -> bool {
         if buf.is_empty() {
             match t {
                 "\\q" => return true,
-                "\\gql" => {
-                    session = Dialect::Gql;
-                    prompt(&buf, session);
-                    continue;
-                }
-                "\\crossql" => {
-                    session = Dialect::CrossQl1;
-                    prompt(&buf, session);
-                    continue;
-                }
                 "\\metrics" => {
                     print!("{}", obs.export());
-                    prompt(&buf, session);
+                    prompt(&buf);
                     continue;
                 }
                 _ => {}
@@ -230,13 +215,13 @@ fn repl() -> bool {
             buf.push_str(&line);
         }
         if (t.is_empty() || t.ends_with(';')) && !buf.trim().is_empty() {
-            show(&buf, session);
+            show(&buf);
             buf.clear();
         }
-        prompt(&buf, session);
+        prompt(&buf);
     }
     if !buf.trim().is_empty() {
-        show(&buf, session);
+        show(&buf);
     }
     println!();
     true

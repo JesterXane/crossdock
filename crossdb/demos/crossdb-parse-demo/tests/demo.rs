@@ -20,14 +20,14 @@ fn the_tree_nests_by_span_and_covers_three_models() {
     let s = parse(TREE_QUERY);
     assert!(s.is_ok(), "{:?}", s.diagnostics);
     let rows = tree(TREE_QUERY, &s.statements[0]);
-    assert_eq!(rows[0].kind, "Statement");
+    assert_eq!(rows[0].kind, "Statement::Query");
     assert_eq!(rows[0].depth, 0);
     assert!(rows[1..].iter().all(|r| r.depth > 0));
     for kind in [
         "TableRef::Named",
-        "GraphPattern",
-        "PathExpr::Edge",
-        "JsonFunction::Value",
+        "TableRef::GraphTable",
+        "PipeStep::Follow",
+        "Expr::Navigate",
         "PipeStep::Join",
     ] {
         assert!(rows.iter().any(|r| r.kind == kind), "{kind}");
@@ -36,9 +36,9 @@ fn the_tree_nests_by_span_and_covers_three_models() {
     for w in rows.windows(2) {
         assert!(w[1].depth <= w[0].depth + 1);
     }
-    let edge = rows.iter().find(|r| r.kind == "PathExpr::Edge").unwrap();
-    assert_eq!(edge.text, "-[:SHIPS_TO]->");
-    assert_eq!(edge.at, "3:25-3:39");
+    let hop = rows.iter().find(|r| r.kind == "PipeStep::Follow").unwrap();
+    assert_eq!(hop.text, "|> FOLLOW OUT SHIPS_TO TO c IS Customer");
+    assert_eq!(hop.at, "4:6-4:45");
 }
 
 #[test]
@@ -60,19 +60,19 @@ fn the_mistakes_are_each_reported_and_the_good_statement_parses() {
         [
             Code::Syn0001,
             Code::Syn0001,
-            Code::Syn0004,
-            Code::Syn0003,
+            Code::Syn0001,
+            Code::Syn0001,
             Code::Syn0001
         ]
     );
     assert_eq!(s.statements.len(), 1);
-    // A hint or a suggestion for each, apart from the missing operand.
+    // A suggestion for FORM, and a hint for the query that starts with SELECT.
     let helped = s
         .diagnostics
         .iter()
         .filter(|d| d.hint.is_some() || d.suggestion.is_some())
         .count();
-    assert_eq!(helped, 4);
+    assert_eq!(helped, 2);
 }
 
 #[test]
@@ -83,20 +83,20 @@ fn the_corpus_passes_the_parser_gate() {
 
 #[test]
 fn describe_shows_the_tree_or_the_errors() {
-    let ok = describe("select A from T where b = 1;");
+    let ok = describe("from T |> where b = 1 |> select A;");
     assert!(
-        ok.contains("canonical    SELECT A FROM T WHERE b = 1"),
+        ok.contains("canonical    FROM T |> WHERE b = 1 |> SELECT A"),
         "{ok}"
     );
-    assert!(ok.contains("SELECT a FROM t WHERE b = ?"), "{ok}");
+    assert!(ok.contains("FROM t |> WHERE b = ? |> SELECT a"), "{ok}");
     assert!(ok.contains("Expr::Binary"), "{ok}");
-    let bad = describe("SELECT FROM");
-    assert!(bad.contains("CQ-SYN-0002"), "{bad}");
+    let bad = describe("FROM |> SELECT");
+    assert!(bad.contains("CQ-SYN-0001"), "{bad}");
     assert!(bad.contains("0 of the script's statements parsed"), "{bad}");
 }
 
 #[test]
-fn the_repl_reads_statements_switches_dialect_and_quits() {
+fn the_repl_reads_statements_and_quits() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_crossdb-parse-demo"))
         .arg("--repl")
         .stdin(Stdio::piped())
@@ -108,18 +108,20 @@ fn the_repl_reads_statements_switches_dialect_and_quits() {
         .take()
         .unwrap()
         .write_all(
-            b"SELECT 1\n  FROM t;\n\\gql\nMATCH (n) RETURN n\n\nSELECT FROM\n\n\\q\nSELECT 2;\n",
+            b"FROM t\n  |> SELECT 1;\nMATCH ON g NODE n IS Part\n\nFROM |> SELECT\n\n\\q\nFROM u |> SELECT 2;\n",
         )
         .unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
-    assert!(text.contains("canonical    SELECT 1 FROM t"), "{text}");
-    assert!(text.contains("GQL"), "{text}");
-    assert!(text.contains("canonical    MATCH (n) RETURN n"), "{text}");
+    assert!(text.contains("canonical    FROM t |> SELECT 1"), "{text}");
+    assert!(
+        text.contains("canonical    MATCH ON g NODE n IS Part"),
+        "{text}"
+    );
     assert!(text.contains("CQ-SYN-"), "{text}");
     // \q quits before the last statement.
-    assert!(!text.contains("SELECT 2"), "{text}");
+    assert!(!text.contains("FROM u"), "{text}");
 }
 
 #[test]
@@ -129,7 +131,11 @@ fn the_metrics_scene_matches_what_the_parser_returned() {
         assert!(ok, "{what}");
     }
     assert_eq!(s.scripts, crossdb_parse_demo::workload().len());
-    assert_eq!(s.distinct.len(), 2, "{:?}", s.distinct);
+    assert!(
+        s.distinct > crossdb_parse_demo::WORKLOAD_SHAPES as u64,
+        "{}",
+        s.distinct
+    );
     assert!(
         s.console.contains("metric=crossql.parse.duration"),
         "{}",
@@ -137,13 +143,13 @@ fn the_metrics_scene_matches_what_the_parser_returned() {
     );
     assert!(
         s.console
-            .contains("metric=crossql.parse.errors code=CQ-SYN-0003 sqlstate=42601 value=33"),
+            .contains("metric=crossql.parse.errors code=CQ-SYN-0001 sqlstate=42601 value=166"),
         "{}",
         s.console
     );
     assert!(
         s.console
-            .contains("metric=crossql.parse.fingerprints.distinct dialect=GQL"),
+            .contains("metric=crossql.parse.fingerprints.distinct value="),
         "{}",
         s.console
     );
@@ -161,7 +167,7 @@ fn the_repl_records_each_statement_and_shows_the_metrics() {
         .stdin
         .take()
         .unwrap()
-        .write_all(b"SELECT 1;\nSELECT 2;\nSELECT FROM;\n\\metrics\n\\q\n")
+        .write_all(b"FROM t |> SELECT 1;\nFROM t |> SELECT 2;\nFROM |> SELECT;\n\\metrics\n\\q\n")
         .unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
@@ -171,11 +177,11 @@ fn the_repl_records_each_statement_and_shows_the_metrics() {
         "{text}"
     );
     assert!(
-        text.contains("metric=crossql.parse.fingerprints dialect=\"CROSSQL 1\" value=2"),
+        text.contains("metric=crossql.parse.fingerprints value=2"),
         "{text}"
     );
     assert!(
-        text.contains("metric=crossql.parse.fingerprints.distinct dialect="),
+        text.contains("metric=crossql.parse.fingerprints.distinct value="),
         "{text}"
     );
     assert!(

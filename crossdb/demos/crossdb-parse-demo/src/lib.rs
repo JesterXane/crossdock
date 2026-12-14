@@ -39,30 +39,31 @@ pub const STACK: usize = 4 << 20;
 /// Scene 1: relational, graph and document in one statement.
 pub const TREE_QUERY: &str = "FROM orders AS o
 |> JOIN GRAPH_TABLE (supply
-     MATCH (w:Warehouse)-[:SHIPS_TO]->(c:Customer)
+     MATCH NODE w IS Warehouse
+     |> FOLLOW OUT SHIPS_TO TO c IS Customer
      COLUMNS (c.id AS customer, w.city AS city)) AS g
    ON g.customer = o.customer_id
-|> WHERE JSON_VALUE(o.details, '$.priority') = 'high'
+|> WHERE o.details NAVIGATE priority AS TEXT = 'high'
 |> SELECT o.id, g.city";
 
 /// Scene 2: one shape, three spellings: other literals and parameters, list lengths, case, spacing and comments.
 pub const SAME_SHAPE: [&str; 3] = [
-    "SELECT id, total FROM orders WHERE customer_id = 42 AND status IN ('open', 'held')",
-    "select ID, Total from Orders where Customer_Id = $customer and STATUS in ('open')",
-    "SELECT id,total FROM orders /* nightly */ WHERE customer_id=7 AND status IN ('open','held','late')",
+    "FROM orders |> WHERE customer_id = 42 AND status IN ('open', 'held') |> SELECT id, total",
+    "from Orders |> where Customer_Id = $customer and STATUS in ('open') |> select ID, Total",
+    "FROM orders /* nightly */ |> WHERE customer_id=7 AND status IN ('open','held','late') |> SELECT id,total",
 ];
 
 /// Scene 2: a different shape (`OR` for `AND`).
 pub const OTHER_SHAPE: &str =
-    "SELECT id, total FROM orders WHERE customer_id = 42 OR status IN ('open', 'held')";
+    "FROM orders |> WHERE customer_id = 42 OR status IN ('open', 'held') |> SELECT id, total";
 
 /// Scene 3: one statement is right; each of the others has one mistake.
-pub const MISTAKES: &str = "SELECT id, total FORM orders;
-SELECT id FROM orders WHERE total > 100 ORDER BY total DESC;
+pub const MISTAKES: &str = "FORM orders |> SELECT id, total;
+FROM orders |> WHERE total > 100 |> ORDER BY total DESC |> SELECT id;
 FROM orders |> WHERE total > |> SELECT id;
-SELECT order FROM shipments;
-MATCH (w:Warehouse)- >(c:Customer) RETURN c;
-SELECT TOP 5 id FROM orders";
+FROM shipments |> SELECT group;
+MATCH ON supply NODE w IS Warehouse |> FOLLOW OUT SHIPS_TO c;
+SELECT id FROM orders";
 
 /// One node of the tree: how deep it is, its kind, its `line:column` span and its text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,8 +165,8 @@ pub fn corpus(root: &Path) -> Result<Run, Vec<String>> {
 }
 
 /// What the REPL shows for `text`: for each statement its canonical text, fingerprint and tree; or the errors.
-pub fn describe(text: &str, session: Dialect) -> String {
-    let script = parse(text, session);
+pub fn describe(text: &str) -> String {
+    let script = parse(text);
     let fingerprints = script
         .statements
         .iter()
@@ -196,12 +197,7 @@ pub fn describe_observed(text: &str, o: &Observed) -> String {
     }
     for (st, f) in s.statements.iter().zip(&o.fingerprints) {
         out.push_str(&format!("canonical    {}\n", print::statement(text, st)));
-        out.push_str(&format!(
-            "fingerprint  {:016x}  {}  {}\n",
-            f.hash,
-            st.dialect.name(),
-            f.text
-        ));
+        out.push_str(&format!("fingerprint  {:016x}  {}\n", f.hash, f.text));
         for r in tree(text, st) {
             out.push_str(&format!(
                 "  {}{} {} {}\n",
@@ -280,31 +276,27 @@ impl Observer {
 /// How many shapes of each kind [`workload`] makes.
 pub const WORKLOAD_SHAPES: usize = 400;
 
-/// Scene 5's workload: 2,200 scripts, the same ones in the same order every run. 320 CrossQL and 80 GQL query
+/// Scene 5's workload: 2,200 scripts, the same ones in the same order every run. 320 relational and 80 graph query
 /// shapes, each run five times with other literals, and after every tenth script one of scene 3's mistakes.
-pub fn workload() -> Vec<(String, Dialect)> {
+pub fn workload() -> Vec<String> {
     let mistakes: Vec<&str> = MISTAKES.split(';').map(str::trim).collect();
     let mut out = Vec::new();
     for round in 0..5u32 {
         for shape in 0..WORKLOAD_SHAPES {
             let n = shape as u32 * 7 + round * 1000;
             if shape % 5 == 4 {
-                out.push((
-                    format!(
-                        "MATCH (w:Warehouse_{shape})-[:SHIPS_TO]->(c:Customer) WHERE c.id = {n} RETURN w.city"
-                    ),
-                    Dialect::Gql,
+                out.push(format!(
+                    "MATCH ON supply NODE w IS Warehouse_{shape} |> FOLLOW OUT SHIPS_TO TO c IS Customer \
+                     |> WHERE c.id = {n} |> SELECT w.city"
                 ));
             } else {
-                out.push((
-                    format!(
-                        "SELECT id, total FROM orders_{shape} WHERE customer_id = {n} AND status IN ('open')"
-                    ),
+                out.push(format!(
+                    "FROM orders_{shape} |> WHERE customer_id = {n} AND status IN ('open') |> SELECT id, total"
                 ));
             }
             let call = round as usize * WORKLOAD_SHAPES + shape;
             if call % 10 == 9 {
-                out.push((mistakes[call / 10 % mistakes.len()].to_string(),));
+                out.push(mistakes[call / 10 % mistakes.len()].to_string());
             }
         }
     }
@@ -321,14 +313,14 @@ pub struct MetricsScene {
     pub errors: BTreeMap<String, u64>,
     /// `crossql.parse.errors` per code, from the snapshot.
     pub error_series: BTreeMap<String, u64>,
-    /// Fingerprinted statements per dialect, from the returned fingerprints.
-    pub statements: BTreeMap<String, u64>,
-    /// `crossql.parse.fingerprints` per dialect, from the snapshot.
-    pub statement_series: BTreeMap<String, u64>,
-    /// Exact distinct fingerprints per dialect (a set of every hash returned).
-    pub distinct: BTreeMap<String, u64>,
-    /// `crossql.parse.fingerprints.distinct` per dialect, from the snapshot.
-    pub distinct_estimate: BTreeMap<String, i64>,
+    /// Fingerprinted statements, from the returned fingerprints.
+    pub statements: u64,
+    /// `crossql.parse.fingerprints`, from the snapshot.
+    pub statement_series: u64,
+    /// Exact distinct fingerprints (a set of every hash returned).
+    pub distinct: u64,
+    /// `crossql.parse.fingerprints.distinct`, from the snapshot.
+    pub distinct_estimate: i64,
     /// `crossql.parse.duration`'s count.
     pub timed: u64,
 }
@@ -338,22 +330,19 @@ pub fn metrics_scene() -> MetricsScene {
     let obs = Observer::new(4);
     let work = workload();
     let mut errors: BTreeMap<String, u64> = BTreeMap::new();
-    let mut statements: BTreeMap<String, u64> = BTreeMap::new();
-    let mut seen: HashSet<(&'static str, u64)> = HashSet::new();
-    for (i, (text, dialect)) in work.iter().enumerate() {
-        let o = parse_observed(text, *dialect, &obs.metrics, i);
+    let mut statements = 0u64;
+    let mut seen: HashSet<u64> = HashSet::new();
+    for (i, text) in work.iter().enumerate() {
+        let o = parse_observed(text, &obs.metrics, i);
         for d in &o.script.diagnostics {
             *errors.entry(d.code.as_str().to_string()).or_default() += 1;
         }
         for f in &o.fingerprints {
-            *statements.entry(f.dialect.name().to_string()).or_default() += 1;
-            seen.insert((f.dialect.name(), f.hash));
+            statements += 1;
+            seen.insert(f.hash);
         }
     }
-    let mut distinct: BTreeMap<String, u64> = BTreeMap::new();
-    for (d, _) in &seen {
-        *distinct.entry(d.to_string()).or_default() += 1;
-    }
+    let distinct = seen.len() as u64;
     let snap = obs.snapshot();
     let console = obs.export();
     let attr = |p: &crossdb_diag::metrics::MetricPoint, k: &str| {
@@ -369,9 +358,9 @@ pub fn metrics_scene() -> MetricsScene {
         errors,
         error_series: BTreeMap::new(),
         statements,
-        statement_series: BTreeMap::new(),
+        statement_series: 0,
         distinct,
-        distinct_estimate: BTreeMap::new(),
+        distinct_estimate: 0,
         timed: 0,
     };
     for p in &snap.points {
@@ -380,10 +369,10 @@ pub fn metrics_scene() -> MetricsScene {
                 scene.error_series.insert(attr(p, "code"), *n);
             }
             ("crossql.parse.fingerprints", MetricValue::Counter(n)) => {
-                scene.statement_series.insert(attr(p, "dialect"), *n);
+                scene.statement_series = *n;
             }
             ("crossql.parse.fingerprints.distinct", MetricValue::Gauge(n)) => {
-                scene.distinct_estimate.insert(attr(p, "dialect"), *n);
+                scene.distinct_estimate = *n;
             }
             ("crossql.parse.duration", MetricValue::Histogram(h)) => scene.timed = h.count,
             _ => {}
@@ -393,10 +382,10 @@ pub fn metrics_scene() -> MetricsScene {
 }
 
 impl MetricsScene {
-    /// The estimate's error for `dialect`, as a fraction of the exact count.
-    pub fn estimate_error(&self, dialect: &str) -> f64 {
-        let exact = self.distinct.get(dialect).copied().unwrap_or(0) as f64;
-        let est = self.distinct_estimate.get(dialect).copied().unwrap_or(0) as f64;
+    /// The estimate's error, as a fraction of the exact count.
+    pub fn estimate_error(&self) -> f64 {
+        let exact = self.distinct as f64;
+        let est = self.distinct_estimate as f64;
         if exact == 0.0 {
             est.abs()
         } else {
@@ -404,10 +393,10 @@ impl MetricsScene {
         }
     }
 
-    /// Every check scene 5 makes: every script timed; errors and statements as the parser returned them; each
+    /// Every check scene 5 makes: every script timed; errors and statements as the parser returned them; the
     /// distinct estimate within 5% of the exact count (about three standard errors of a 4096-register sketch).
     pub fn checks(&self) -> Vec<(String, bool)> {
-        let mut c = vec![
+        vec![
             (
                 format!("{} scripts parsed, {} timed", self.scripts, self.timed),
                 self.timed == self.scripts as u64,
@@ -417,20 +406,18 @@ impl MetricsScene {
                 !self.errors.is_empty() && self.error_series == self.errors,
             ),
             (
-                "crossql.parse.fingerprints equals the statements fingerprinted, dialect by dialect".to_string(),
+                "crossql.parse.fingerprints equals the statements fingerprinted".to_string(),
                 self.statement_series == self.statements,
             ),
-        ];
-        for (d, exact) in &self.distinct {
-            c.push((
+            (
                 format!(
-                    "{d}: {} distinct fingerprints estimated, {exact} exact ({:.2}% off)",
-                    self.distinct_estimate.get(d).copied().unwrap_or(0),
-                    self.estimate_error(d) * 100.0
+                    "{} distinct fingerprints estimated, {} exact ({:.2}% off)",
+                    self.distinct_estimate,
+                    self.distinct,
+                    self.estimate_error() * 100.0
                 ),
-                self.estimate_error(d) < 0.05,
-            ));
-        }
-        c
+                self.estimate_error() < 0.05,
+            ),
+        ]
     }
 }
