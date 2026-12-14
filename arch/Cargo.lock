@@ -208,6 +208,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "arch-resilience-demo"
+version = "0.1.0"
+dependencies = [
+ "arch-chassis",
+ "arch-resilience",
+ "arch-rpc",
+ "arch-wire",
+ "arch-wire-compile",
+ "arch-wire-compile-kernel",
+ "arch-wire-compile-sample",
+ "crossdb-rt",
+ "crossdb-types",
+]
+
+[[package]]
 name = "arch-router"
 version = "0.1.0"
 dependencies = [
