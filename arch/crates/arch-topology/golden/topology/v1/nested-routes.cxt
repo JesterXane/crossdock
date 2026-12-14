@@ -1,0 +1,18 @@
+format: 1
+name: nested
+router:
+  listen: 127.0.0.1:8080
+units:
+  - service: Zeta
+    listen: 127.0.0.1:9001
+    routes:
+      - /api
+  - service: alpha_1
+    listen: 127.0.0.1:9002
+    routes:
+      - /api/pim
+      - /api/pim/admin
+  - service: beta
+    listen: 127.0.0.1:9003
+    routes:
+      - /api/pim-search

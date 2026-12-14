@@ -6,3 +6,4 @@ owner: crossdock-core
 
 libraries:
   - rpc
+  - topology

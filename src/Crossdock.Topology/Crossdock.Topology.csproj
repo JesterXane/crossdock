@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- ARCH 9 (JAM-676): a host's plan from the topology manifest (wiki ARCH-Topology-Format, "The plan"). The manifest
+       has one parser, in Rust; this library calls it through topology-ffi/1 (wiki ARCH-Topology-FFI-Format) and
+       parses the plan/1 text it returns (decisions 3, 18 and 23). -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Crossdock.Topology.Tests" />
+  </ItemGroup>
+
+  <!-- The native library: built by cargo from arch/ on the toolchain pinned in arch/rust-toolchain.toml, then copied
+       next to every project that references this one (wiki ARCH-Topology-FFI-Format, "Packaging"). Cargo's own
+       freshness check makes a second build a no-op. -->
+  <PropertyGroup>
+    <_TopoArch>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..', '..', 'arch'))</_TopoArch>
+    <_TopoLib Condition="'$(OS)' == 'Windows_NT'">arch_topology_ffi.dll</_TopoLib>
+    <_TopoLib Condition="'$(OS)' != 'Windows_NT'">libarch_topology_ffi.so</_TopoLib>
+  </PropertyGroup>
+
+  <Target Name="TopologyNative" BeforeTargets="AssignTargetPaths">
+    <Exec Command="cargo build -q --release --locked -p arch-topology-ffi" WorkingDirectory="$(_TopoArch)" />
+    <ItemGroup>
+      <None Include="$(_TopoArch)target/release/$(_TopoLib)" Link="$(_TopoLib)" CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
+
+</Project>

@@ -1,0 +1,19 @@
+format: 1
+name: data-paths
+router:
+  listen: 10.0.0.1:80
+units:
+  - service: abs
+    listen: 10.0.0.2:80
+    data: /var/lib/crossdock/abs
+  - service: dot
+    listen: 10.0.0.3:80
+    data: ./data/./dot/
+  - service: quoted
+    listen: 10.0.0.4:80
+    data: "data/with space #1"
+  - service: windows
+    listen: 10.0.0.5:80
+    data: C:\crossdock\windows
+  - service: none
+    listen: 10.0.0.6:80

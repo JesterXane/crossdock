@@ -1,0 +1,28 @@
+# An invalid topology (ARCH 9 demo, scene 4): pim runs in two units. `arch-topology check` refuses it.
+format: 1
+name: full-split
+
+router:
+  listen: 127.0.0.1:8080
+
+units:
+  - service: pim
+    listen: 127.0.0.1:8101
+    data: data/pim
+    routes:
+      - /api/pim
+  - service: pim
+    listen: 127.0.0.1:8109
+  - service: messaging
+    listen: 127.0.0.1:8102
+    data: data/messaging
+  - service: orders
+    listen: 127.0.0.1:8103
+  - service: warehouse
+    listen: 127.0.0.1:8104
+  - service: billing
+    listen: 127.0.0.1:8105
+  - service: partners
+    listen: 127.0.0.1:8106
+  - service: simulation
+    listen: 127.0.0.1:8107

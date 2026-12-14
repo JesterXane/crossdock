@@ -1186,3 +1186,16 @@ fn an_empty_deployable_list_with_an_unknown_key_still_fails() {
     rust_workspace(&s, "deployable-layers = []\nother = 1");
     assert_eq!(codes(&s), [code::PROJECT_FILE]);
 }
+
+/// ARCH 9 (JAM-676, decision 22): every `topology/*.cxt` gets the manifest and descriptor checks; subfolders don't.
+#[test]
+fn topology_manifests_are_checked_against_the_descriptors() {
+    let s = clean_repo();
+    let manifest = "format: 1\nname: t\n\nrouter:\n  listen: 127.0.0.1:8080\n\nunits:\n  - service: a\n    listen: 127.0.0.1:8101\n  - service: nope\n    listen: 127.0.0.1:8102\n";
+    s.write("topology/invalid/t.cxt", manifest);
+    assert!(findings(&s).is_empty(), "{:#?}", findings(&s));
+    s.write("topology/t.cxt", manifest);
+    let f = findings(&s);
+    assert_eq!(f.iter().map(|f| f.code).collect::<Vec<_>>(), ["unknown-service"], "{f:#?}");
+    assert_eq!(f[0].file, "topology/t.cxt");
+}

@@ -1,0 +1,23 @@
+plan 1
+topology hosts
+unit v6
+listen [fe80::1:ff]:65535
+router [::]:443
+peer dns pim-1.internal.example:8101
+peer v4mapped [::ffff:192.168.0.1]:1
+
+plan 1
+topology hosts
+unit v4mapped
+listen [::ffff:192.168.0.1]:1
+router [::]:443
+peer dns pim-1.internal.example:8101
+peer v6 [fe80::1:ff]:65535
+
+plan 1
+topology hosts
+unit dns
+listen pim-1.internal.example:8101
+router [::]:443
+peer v4mapped [::ffff:192.168.0.1]:1
+peer v6 [fe80::1:ff]:65535

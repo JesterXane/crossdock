@@ -462,3 +462,7 @@ benchmarks/crossdb-unicode-rivals/build/
 # ARCH 59 (JAM-727): NIST's CAVP response files are pinned test data (crossdb/data/README.md), not MSBuild response
 # files, so the *.rsp rule above must not hide them.
 !crossdb/data/nist-cavp/**/*.rsp
+
+# ARCH 9 (JAM-676): what arch-topology up writes next to a manifest.
+topology/data/
+topology/logs/

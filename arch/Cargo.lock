@@ -89,6 +89,7 @@ dependencies = [
  "arch-descriptor",
  "arch-msbuild",
  "arch-problems",
+ "arch-topology",
  "crossdb-policy",
 ]
 
@@ -170,6 +171,18 @@ name = "arch-problems"
 version = "0.1.0"
 dependencies = [
  "decl-lex",
+]
+
+[[package]]
+name = "arch-router"
+version = "0.1.0"
+dependencies = [
+ "arch-chassis",
+ "arch-http",
+ "arch-problems",
+ "arch-topology",
+ "crossdb-rt",
+ "crossdb-sys",
 ]
 
 [[package]]
@@ -286,6 +299,35 @@ dependencies = [
  "arch-rulekit",
  "arch-scaffold",
  "crossdb-policy",
+]
+
+[[package]]
+name = "arch-topology"
+version = "0.1.0"
+dependencies = [
+ "arch-catalog-model",
+ "arch-descriptor",
+ "decl-lex",
+]
+
+[[package]]
+name = "arch-topology-cli"
+version = "0.1.0"
+dependencies = [
+ "arch-catalog-model",
+ "arch-fitness",
+ "arch-http",
+ "arch-topology",
+ "crossdb-rt",
+ "crossdb-sys",
+]
+
+[[package]]
+name = "arch-topology-ffi"
+version = "0.1.0"
+dependencies = [
+ "arch-topology",
+ "crossdb-abigen",
 ]
 
 [[package]]

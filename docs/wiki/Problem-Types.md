@@ -228,3 +228,22 @@ gRPC status 16 (`UNAUTHENTICATED`): the call has no valid credentials.
 **404 Not Found.** The item does not exist
 
 No item has this id. The demo service has every id except `missing`.
+
+## Module `router`
+
+| Code | Status | Title |
+| -- | -- | -- |
+| [`router-no-route`](#router-no-route) | 404 | No route matches the request path |
+| [`router-unit-unavailable`](#router-unit-unavailable) | 502 | The unit for this route did not answer |
+
+### router-no-route
+
+**404 Not Found.** No route matches the request path
+
+The topology manifest gives no unit a route that is the request path or a prefix of it ending at a '/'. Check the path; the routes are listed in the manifest's units.
+
+### router-unit-unavailable
+
+**502 Bad Gateway.** The unit for this route did not answer
+
+The router could not connect to the unit that owns the route, or the connection closed before the unit responded. The unit may be starting, stopped or overloaded; retry later.

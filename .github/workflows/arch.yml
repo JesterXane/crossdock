@@ -149,7 +149,7 @@ jobs:
       # ARCH 2's visual demo (JAM-669, decisions 23 and 45): scenes 1 to 4, on Linux only. Scene 3 runs the Kernel's
       # .NET stability test on a temporary copy, so this job installs the SDK pinned in global.json, as ci.yml does.
       # Scene 5 is a .NET test that ci.yml's .NET job already runs. Windows runs the Rust parts through cargo test.
-      # Also used by the allow-list recording on both Linux legs, which publishes Crossdock.App.
+      # Also used by the allow-list recording on both Linux legs, which publishes the PIM host (ARCH 9, JAM-676 decision 28).
       - name: Set up .NET (ARCH 2 demo)
         if: runner.os == 'Linux'
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -302,7 +302,7 @@ jobs:
           cargo build -q -p arch-run -p arch-artifact --locked
           cargo build -q -p arch-run-probe --locked --target "$MUSL"
           (cd ../crossdb && cargo build -q -p crossdb-server --release --locked --target "$MUSL")
-          dotnet publish ../src/Crossdock.App -c Release -r "$RID" --self-contained -o "$w/app" -v quiet
+          dotnet publish ../src/Hosts/Crossdock.Pim.Host -c Release -r "$RID" --self-contained -o "$w/app" -v quiet
           tools/arch-run/dotnet-runtime-libs.sh --arch "$ARCH" "$w/app"
           # A binary every instance's user can reach, as in the isolation tests.
           install -m 555 "$t/debug/arch-run" "$w/arch-run"
@@ -330,7 +330,7 @@ jobs:
           "$art" keygen --out "$w/signing.key" | tail -n 1 > "$w/trusted"
           "$art" build --descriptor ../crossdb/crates/crossdb-server/service.cxd --dir "$w/server" --release r1 \
             --key "$w/signing.key" --source "$w/source"
-          "$art" build --descriptor ../src/Crossdock.App/service.cxd --dir "$w/app" --release r1 \
+          "$art" build --descriptor ../src/Hosts/Crossdock.Pim.Host/service.cxd --dir "$w/app" --release r1 \
             --key "$w/signing.key" --source "$w/source"
           enabled=$(cat /sys/fs/cgroup/cgroup.subtree_control)
           case " $enabled " in *" io "*) ;; *) echo +io | sudo tee /sys/fs/cgroup/cgroup.subtree_control ;; esac
@@ -354,18 +354,18 @@ jobs:
           done
           # The app: slot 0 of 10.251.2.0/30 is 10.251.2.1. Its /data volume is made and chowned by the runner.
           mkdir -m 755 "$w/data"
-          record app r1 app --volume "$w/data:/data" > "$w/app-record.out" 2>&1 &
+          record pim-host r1 pim-host --volume "$w/data:/data" > "$w/app-record.out" 2>&1 &
           rec=$!
           ok=0
           for _ in $(seq 1 120); do
-            if curl -sf -o /dev/null http://10.251.2.1:8080/; then ok=1; break; fi
+            if curl -sf -o /dev/null http://10.251.2.1:8101/health/live; then ok=1; break; fi
             sleep 1
           done
           if [ "$ok" = 1 ]; then
-            curl -sf -o /dev/null -w "GET / %{http_code}\n" http://10.251.2.1:8080/
-            curl -sf -o /dev/null -w "GET /api/pim/v1/items %{http_code}\n" http://10.251.2.1:8080/api/pim/v1/items
+            curl -sf -o /dev/null -w "GET /health/live %{http_code}\n" http://10.251.2.1:8101/health/live
+            curl -sf -o /dev/null -w "GET /api/pim/v1/items %{http_code}\n" http://10.251.2.1:8101/api/pim/v1/items
           else
-            echo "::error::the app did not answer on 10.251.2.1:8080 within 120 s"
+            echo "::error::the PIM host did not answer on 10.251.2.1:8101 within 120 s"
           fi
           # Only the recorder: anchored on its path, so neither sudo (which would forward a second SIGINT, and the
           # second kills the instance) nor init ("arch-run init") matches. The first SIGINT stops the app with SIGTERM.
@@ -374,7 +374,7 @@ jobs:
           cat "$w/app-record.out"
           sudo chown -R "$(id -u):$(id -g)" "$w/lists"
           ls -l "$w/lists"
-          [ "$ok" = 1 ] && [ -s "$w/lists/app.list" ] && [ -s "$w/lists/crossdb-server.list" ]
+          [ "$ok" = 1 ] && [ -s "$w/lists/pim-host.list" ] && [ -s "$w/lists/crossdb-server.list" ]
 
       - name: Upload the recorded allow-lists (Linux)
         if: runner.os == 'Linux' && !cancelled()

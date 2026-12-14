@@ -1,9 +1,10 @@
 //! `crossdb-abigen`: generates a C ABI's header, Rust structs and C# declarations from its declaration file: CrossDB's
 //! embedded-mode C ABI, `crossdb/crates/crossdb-ffi/abi/crossdb.abi` (DB 27, JAM-754), or ARCH's RPC FFI,
-//! `arch/crates/arch-rpc-ffi/abi/archrpc.abi` (ARCH 8, JAM-675).
+//! `arch/crates/arch-rpc-ffi/abi/archrpc.abi` (ARCH 8, JAM-675) and
+//! `arch/crates/arch-topology-ffi/abi/archtopo.abi` (ARCH 9, JAM-676).
 //!
-//! - `cargo run -p crossdb-abigen -- generate [crossdb|archrpc]` writes the three generated files.
-//! - `cargo run -p crossdb-abigen -- check [crossdb|archrpc]` regenerates them in memory and fails if a committed
+//! - `cargo run -p crossdb-abigen -- generate [crossdb|archrpc|archtopo]` writes the three generated files.
+//! - `cargo run -p crossdb-abigen -- check [crossdb|archrpc|archtopo]` regenerates them in memory and fails if a committed
 //!   file differs. CI runs both. The profile is `crossdb` when none is given.
 #![forbid(unsafe_code)]
 
@@ -32,7 +33,7 @@ fn outputs(abi: &Abi, profile: &Profile) -> Vec<(&'static str, String)> {
 fn run() -> Result<(), ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let usage = || {
-        eprintln!("usage: crossdb-abigen generate|check [crossdb|archrpc]");
+        eprintln!("usage: crossdb-abigen generate|check [crossdb|archrpc|archtopo]");
         ExitCode::from(2)
     };
     let (mode, profile) = match args.as_slice() {

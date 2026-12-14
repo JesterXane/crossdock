@@ -11,7 +11,7 @@
 //!
 //! 1. The machine: no container runtime installed or running, cgroup v2, and BFQ on the demo's disk so the kernel
 //!    applies `io.weight` (decision 92).
-//! 2. Build and sign: a signing key, and signed artifacts for crossdb-server, Crossdock.App and the probe.
+//! 2. Build and sign: a signing key, and signed artifacts for crossdb-server, the PIM host and the probe.
 //! 3. The runner, started by systemd as in production: the instances unit (`Delegate=yes`, `DelegateSubgroup=hold`)
 //!    and the runner's own plain unit (decisions 134 to 136).
 //! 4. crossdb-server and the app start from their artifacts, in their own namespaces with their cgroup limits, and
@@ -290,12 +290,12 @@ fn setup() -> bool {
                 &t,
             ]),
     ) && step(
-        "publish Crossdock.App, self-contained",
+        "publish the PIM host, self-contained",
         Command::new("dotnet")
             .current_dir(&root)
             .args([
                 "publish",
-                "src/Crossdock.App",
+                "src/Hosts/Crossdock.Pim.Host",
                 "-c",
                 "Release",
                 "--self-contained",
@@ -582,7 +582,7 @@ fn scene_sign() -> bool {
         &d("files/server"),
         "r1",
     ) && build(
-        &repo().join("src/Crossdock.App/service.cxd"),
+        &repo().join("src/Hosts/Crossdock.Pim.Host/service.cxd"),
         &d("app"),
         "r1",
     );
@@ -784,7 +784,7 @@ fn scene_apps() -> bool {
             "--id",
             APP_ID,
             "--unit",
-            "app",
+            "pim-host",
             "--release",
             "r1",
             "--volume",
@@ -833,18 +833,18 @@ fn scene_apps() -> bool {
     sh("ps", &["-o", "pid,user,rss,cmd", "-p", &pid.to_string()]);
 
     title("The app answers on its own address");
-    let target = format!("{address}:8080");
+    let target = format!("{address}:8101");
     let until = Instant::now() + Duration::from_secs(120);
     let mut status = None;
     while Instant::now() < until {
-        status = get(&target, "/");
+        status = get(&target, "/health/live");
         if status.as_deref().is_some_and(|l| l.contains(" 200 ")) {
             break;
         }
         std::thread::sleep(Duration::from_secs(1));
     }
-    for path in ["/", "/api/pim/v1/items"] {
-        let line = if path == "/" {
+    for path in ["/health/live", "/api/pim/v1/items"] {
+        let line = if path == "/health/live" {
             status.clone()
         } else {
             get(&target, path)
