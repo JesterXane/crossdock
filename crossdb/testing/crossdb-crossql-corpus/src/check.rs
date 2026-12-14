@@ -277,7 +277,8 @@ fn structure_of(
 #[derive(Debug, Default)]
 pub struct Run {
     pub checked: usize,
-    /// T-SQL cases, which wait for DB 50.
+    /// Cases this check has nothing to say about: version 2 cases whose error isn't a CrossQL error, and, for the
+    /// binder and lowering, cases an earlier stage rejects.
     pub skipped: usize,
 }
 

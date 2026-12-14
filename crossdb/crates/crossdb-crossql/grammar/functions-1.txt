@@ -39,8 +39,6 @@ AVG aggregate (numeric) -> avg crossdb
 BOOL_AND aggregate (BOOLEAN) -> BOOLEAN pg-agg
 BOOL_OR aggregate (BOOLEAN) -> BOOLEAN pg-agg
 CEIL scalar (numeric) -> T pg-math
-CEILING scalar (numeric) -> T pg-math
-CHARACTER_LENGTH scalar (TEXT) -> INT64 pg-str
 CHAR_LENGTH scalar (TEXT) -> INT64 pg-str
 CLASSIFIER rowpattern () -> TEXT rpr
 COALESCE scalar (T...) -> T pg-cond
@@ -52,7 +50,6 @@ CUME_DIST window () -> FLOAT64 pg-win
 DENSE_RANK window () -> INT64 pg-win
 EDGES scalar (PATH) -> EDGE ARRAY gql
 ELEMENT_ID scalar (element) -> TEXT gql
-EVERY aggregate (BOOLEAN) -> BOOLEAN pg-agg
 EXP scalar (FLOAT64) -> FLOAT64 pg-math
 FIRST rowpattern (T) -> T rpr
 FIRST_VALUE window (T) -> T pg-win
@@ -68,8 +65,6 @@ LEAD window (T) -> T pg-win
 LEAD window (T, INT64) -> T pg-win
 LEAD window (T, INT64, T) -> T pg-win
 LEAST scalar (T...) -> T pg-cond
-LISTAGG aggregate (TEXT) -> TEXT pg-agg
-LISTAGG aggregate (TEXT, TEXT) -> TEXT pg-agg
 LN scalar (FLOAT64) -> FLOAT64 pg-math
 LOG scalar (FLOAT64, FLOAT64) -> FLOAT64 pg-math
 LOG10 scalar (FLOAT64) -> FLOAT64 pg-math

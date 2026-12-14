@@ -1,5 +1,6 @@
 //! The ordinary calls that replace SQL's keyword-argument forms (JAM-1057 decision 25z): `substring`, `trim`,
-//! `overlay`, `date_part` and `position(sub, x)`, and the refusals of the removed forms.
+//! `overlay`, `date_part` and `position(sub, x)`, and the refusals of the removed forms; and decision 25ac's one name
+//! per function.
 
 #![forbid(unsafe_code)]
 
@@ -83,5 +84,21 @@ fn the_keyword_forms_are_gone() {
     ] {
         let e = bind(&format!("FROM t |> SELECT {q}")).expect_err(q);
         assert!(e.starts_with("CQ-SYN-"), "{q}: {e}");
+    }
+}
+
+#[test]
+fn each_function_has_one_name() {
+    // Decision 25ac: ceil, char_length, string_agg and bool_and stay; their second names are gone.
+    assert_eq!(ty("ceil(n)"), Type::Int32);
+    assert_eq!(ty("char_length(s)"), Type::Int64);
+    for gone in ["ceiling(n)", "character_length(s)"] {
+        assert_eq!(code(gone), "CQ-NAME-0004", "{gone}");
+    }
+    let agg = |q: &str| bind(&format!("FROM t |> AGGREGATE {q}"));
+    assert_eq!(agg("string_agg(s, ',')"), Ok(Type::Text));
+    assert_eq!(agg("bool_and(n > 0)"), Ok(Type::Boolean));
+    for gone in ["listagg(s, ',')", "every(n > 0)"] {
+        assert_eq!(agg(gone), Err("CQ-NAME-0004".to_owned()), "{gone}");
     }
 }

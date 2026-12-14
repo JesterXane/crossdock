@@ -136,7 +136,7 @@ fn scene_corpus(root: &std::path::Path) -> bool {
                 run.checked
             );
             println!(
-                "        the expected lowering code ({} not bound: lexer, parser, binder or DB 50)",
+                "        the expected lowering code ({} not bound: lexer, parser or binder errors, or no CrossQL error)",
                 run.skipped
             );
             true

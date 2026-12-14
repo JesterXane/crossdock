@@ -156,7 +156,7 @@ fn scene_corpus(root: &std::path::Path) -> bool {
                 run.checked
             );
             println!(
-                "        binds, with its expected result columns ({} left to the lexer, the parser or DB 50)",
+                "        binds, with its expected result columns ({} left to the lexer or the parser, or with no CrossQL error)",
                 run.skipped
             );
             true

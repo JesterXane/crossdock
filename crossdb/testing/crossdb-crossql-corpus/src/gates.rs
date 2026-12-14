@@ -24,7 +24,7 @@ impl GrammarReport {
     /// The summary line `check-grammar` prints.
     pub fn summary(&self) -> String {
         format!(
-            "{} rules, {} conflicts covered by exceptions; {} keywords ({} reserved); {} corpus queries accepted or rejected as expected, {} T-SQL cases wait for DB 50",
+            "{} rules, {} conflicts covered by exceptions; {} keywords ({} reserved); {} corpus queries accepted or rejected as expected, {} version 2 cases have no CrossQL error to check",
             self.rules,
             self.conflicts,
             self.keywords,
@@ -82,7 +82,7 @@ pub fn parser(catalogue: &Catalogue, files: &[Loaded]) -> Result<Run, Vec<String
 /// The summary line `check-parser` prints.
 pub fn parser_summary(run: &Run) -> String {
     format!(
-        "{} corpus queries parsed or rejected with the expected code and span, {} T-SQL cases wait for DB 50",
+        "{} corpus queries parsed or rejected with the expected code and span, {} version 2 cases have no CrossQL error to check",
         run.checked, run.skipped
     )
 }
@@ -101,7 +101,7 @@ pub fn binder(catalogue: &Catalogue, files: &[Loaded]) -> Result<Run, Vec<String
 /// The summary line `check-binder` prints.
 pub fn binder_summary(run: &Run) -> String {
     format!(
-        "{} corpus cases bound or rejected with the expected code and span, {} left to the lexer, the parser or DB 50",
+        "{} corpus cases bound or rejected with the expected code and span, {} left to the lexer or the parser, or with no CrossQL error",
         run.checked, run.skipped
     )
 }
@@ -120,7 +120,7 @@ pub fn lower(catalogue: &Catalogue, files: &[Loaded]) -> Result<Run, Vec<String>
 /// The summary line `check-lower` prints.
 pub fn lower_summary(run: &Run) -> String {
     format!(
-        "{} corpus cases lowered to IR that reads back canonically, or rejected with the expected lower code; {} not bound (lexer, parser, binder or DB 50)",
+        "{} corpus cases lowered to IR that reads back canonically, or rejected with the expected lower code; {} not bound (lexer, parser or binder errors, or no CrossQL error)",
         run.checked, run.skipped
     )
 }
