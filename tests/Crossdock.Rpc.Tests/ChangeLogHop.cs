@@ -104,7 +104,7 @@ internal static class HopCalleeServices
     }
 }
 
-public sealed class ChangeLogHopTests
+public sealed class ChangeLogHopTests(Xunit.Abstractions.ITestOutputHelper log)
 {
     private const string Actor = "orders-clerk@example";
     private const string Correlation = "corr-order-42";
@@ -146,6 +146,12 @@ public sealed class ChangeLogHopTests
         }
 
         var sets = HopCalleeServices.ChangeSets(db);
+        log.WriteLine($"{binding}: the caller's scope has actor {Actor}, correlation ID {Correlation}; put sent twice with one key");
+        foreach (var (actor, correlation, tables) in sets)
+        {
+            log.WriteLine($"{binding}: callee change set: actor {actor}, correlation ID {correlation}, changes [{tables}]");
+        }
+
         Assert.Equal([(Actor, Correlation, "I hop_price")], sets);
     }
 }

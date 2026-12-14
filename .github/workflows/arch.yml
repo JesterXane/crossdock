@@ -178,6 +178,9 @@ jobs:
         run: |
           dotnet build ../demos/Crossdock.Rpc.Demo -v quiet
           target/debug/arch-rpc-demo --scene all
+          # ARCH 8 (JAM-675, decision 12): the location demo: one test through every binding, the 5 ms refusal, and a
+          # loop over GetBySkuAsync failing `dotnet build` (CXRPC001) and arch-chatty.
+          dotnet run --no-build --project ../demos/Crossdock.Rpc.Demo -- location --scene all
           dotnet test ../tests/Crossdock.Rpc.Tests --filter "Toolchain=Rust" --logger GitHubActions
           dotnet test ../tests/Crossdock.Rpc.Native.Tests --filter "Toolchain=Rust" --logger GitHubActions
           dotnet test ../tests/Crossdock.Rpc.Demo.Tests --filter "Toolchain=Rust" --logger GitHubActions

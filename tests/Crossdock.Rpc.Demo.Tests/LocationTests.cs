@@ -18,24 +18,20 @@ namespace Crossdock.Rpc.Demo.Tests;
 public sealed class LocationTests
 {
     /// <summary>
-    /// The demo's checks through the binding table: the caller only knows <c>IItemCatalog</c>. The in-process adapter
-    /// runs in strict mode, as in every test host (decision 21): a decimal keeps its scale in a direct call (<c>1</c>)
-    /// but reads back from the wire at the codec's scale (<c>1.000000</c>), equal as a value but not as text, and strict
-    /// mode round-trips each request and reply through cxw so the two paths match exactly.
+    /// The demo's checks through the binding table (<c>demos/Crossdock.Rpc.Demo/Location.cs</c>): the caller only
+    /// knows <c>IItemCatalog</c>. The in-process adapter runs in strict mode, as in every test host (decision 21): a
+    /// decimal keeps its scale in a direct call (<c>1</c>) but reads back from the wire at the codec's scale
+    /// (<c>1.000000</c>), equal as a value but not as text; strict mode round-trips through cxw, so the paths match.
     /// </summary>
     internal static async Task<string> ChecksThrough(RpcBindings bindings, Type expected)
     {
-        var services = new ServiceCollection().AddItemCatalogImplementation<DemoCatalog>().AddItemCatalog(bindings);
-        await using var sp = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
-        await using var scope = sp.CreateAsyncScope();
-        var catalog = scope.ServiceProvider.GetRequiredService<IItemCatalog>();
-        Assert.IsType(expected, catalog);
-        var output = new StringWriter();
-        Assert.True(await Checks.RunAsync(catalog, output), output.ToString());
-        return output.ToString();
+        var (ok, type, output) = await Location.ChecksThroughAsync(bindings);
+        Assert.True(ok, output);
+        Assert.Equal(expected.Name, type);
+        return output;
     }
 
-    internal static RpcBindings Strict() => new() { LocalOptions = new RpcLocalOptions { StrictMode = true } };
+    internal static RpcBindings Strict() => Location.StrictBindings();
 
     [Fact]
     public async Task The_same_test_gives_identical_results_in_process_and_remotely()
@@ -68,13 +64,55 @@ public sealed class LocationTests
             {
                 var e = await Assert.ThrowsAsync<RpcException>(() => catalog.GetBySkuAsync(DemoCatalog.Sku));
                 Assert.Equal(RpcStatus.DeadlineExceeded, e.Status);
-                Assert.EndsWith("less than the minimum budget of 10 ms; the call was not sent", e.Detail, StringComparison.Ordinal);
+                // On a loaded machine the 5 ms can run out before the check: then the call is refused as already
+                // expired, which is still a refusal before sending. The budget path itself is checked without timing
+                // in A_call_with_less_than_the_minimum_budget_left_is_not_sent.
+                Assert.True(
+                    e.Detail!.EndsWith("less than the minimum budget of 10 ms; the call was not sent", StringComparison.Ordinal)
+                    || e.Detail == "the deadline passed before the call started",
+                    e.Detail);
             }
 
             Assert.False(listener.Pending(), $"{name}: the client opened a connection");
         }
 
         Assert.Equal(0, counting.Calls);
+    }
+
+    [Fact]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Crossdock.Rpc", "CXRPC001", Justification = "Runs the same refused call once per path (remote and in-process), to compare the paths.")]
+    public async Task A_call_with_less_than_the_minimum_budget_left_is_not_sent()
+    {
+        // The same rule at a scale no scheduler delay reaches: 5 s left against a minimum of 10 s.
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var address = new Uri($"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}");
+        var counting = new CountingCatalog();
+        var paths = new IItemCatalog[]
+        {
+            new ItemCatalogClient(new RpcChannel(address, new RpcChannelOptions { MinBudget = TimeSpan.FromSeconds(10) })),
+            new ItemCatalogLocal(counting, new RpcLocalOptions { MinBudget = TimeSpan.FromSeconds(10) }),
+        };
+        foreach (var catalog in paths)
+        {
+            using (RpcScope.Begin(TimeSpan.FromSeconds(5)))
+            {
+                var e = await Assert.ThrowsAsync<RpcException>(() => catalog.GetBySkuAsync(DemoCatalog.Sku));
+                Assert.Equal(RpcStatus.DeadlineExceeded, e.Status);
+                Assert.EndsWith("less than the minimum budget of 10000 ms; the call was not sent", e.Detail, StringComparison.Ordinal);
+            }
+
+            Assert.False(listener.Pending());
+        }
+
+        Assert.Equal(0, counting.Calls);
+    }
+
+    [Fact]
+    public async Task The_demos_refusal_scene_passes()
+    {
+        var output = new StringWriter();
+        Assert.True(await Location.RunAsync(2, output), output.ToString());
     }
 
     /// <summary>The demo catalog, counting the calls that reach it.</summary>
@@ -129,27 +167,7 @@ public sealed class LocationTests
 [Trait("Toolchain", "Rust")]
 public sealed class NativeLocationTests
 {
-    private static string? Library { get; } = Find();
-
-    private static string? Find()
-    {
-        if (Environment.GetEnvironmentVariable("CROSSDOCK_ARCH_RPC_DEMO_NATIVE") is { Length: > 0 } p)
-        {
-            return File.Exists(p) ? p : null;
-        }
-
-        var file = OperatingSystem.IsWindows() ? "arch_rpc_demo_native.dll" : OperatingSystem.IsMacOS() ? "libarch_rpc_demo_native.dylib" : "libarch_rpc_demo_native.so";
-        for (var d = new DirectoryInfo(AppContext.BaseDirectory); d is not null; d = d.Parent)
-        {
-            if (File.Exists(Path.Combine(d.FullName, "Crossdock.slnx")))
-            {
-                var lib = Path.Combine(d.FullName, "arch", "target", "debug", file);
-                return File.Exists(lib) ? lib : null;
-            }
-        }
-
-        return null;
-    }
+    private static string? Library { get; } = Location.NativeLibrary();
 
     [Fact]
     public async Task The_same_test_gives_identical_results_through_the_native_library()
@@ -165,5 +183,18 @@ public sealed class NativeLocationTests
             new RpcBindings().UseNativeRpc().Native(ItemCatalogRegistration.ServiceName, Library),
             typeof(ItemCatalogClient));
         Assert.Equal(local, native);
+    }
+
+    [Fact]
+    public async Task The_demos_first_scene_passes_with_all_three_bindings()
+    {
+        if (Library is null)
+        {
+            Assert.False(RustDemo.Required, "arch-rpc-demo-native is not built: run `cargo build -p arch-rpc-demo-native` in arch/");
+            return;
+        }
+
+        var output = new StringWriter();
+        Assert.True(await Location.RunAsync(1, output), output.ToString());
     }
 }
