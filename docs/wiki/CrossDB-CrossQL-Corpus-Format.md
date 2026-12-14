@@ -1,6 +1,6 @@
 # CrossDB CrossQL Corpus Format
 
-_Last updated: 2026-12-09, during JAM-894 (DB 167)._
+_Last updated: 2026-12-14, during JAM-1057 (DB 46b and DB 167a): the withdrawn lists for versions 1 and 2._
 
 `crossql-corpus/1` is the file format of the **CrossQL conformance corpus**: the test cases that pin down what [CrossQL 1](CrossDB-CrossQL-Reference) accepts, rejects and returns. Every implementation of CrossQL must agree with every case. The format is our own, a UTF-8 text format, and it is **test-only**: the crate that reads and writes it, `crossdb-crossql-corpus` (`crossdb/testing/crossdb-crossql-corpus`), is in the `test` layer and never ships.
 
@@ -48,7 +48,7 @@ The header lines come first, in this order:
 | -- | -- | -- |
 | `case <id>` | 1 | The case's [id](#ids). |
 | `spec <page>#<anchor>` | 1 or more | The section of the spec that the case tests: a page in `docs/wiki/` (without `.md`) and a heading anchor on it, as GitHub derives it. The anchor must exist. |
-| `dialect <dialect>` | 0 or 1 | The dialect the query is written in: `crossql-1`, `gql` or `tsql` ([CrossQL Reference, "Dialects"](CrossDB-CrossQL-Reference#dialects)). The default is `crossql-1`. |
+| `dialect <dialect>` | 0 or 1 | The dialect the query is written in: `crossql-1`, `gql` or `tsql` ([CrossQL Reference, "Dialects"](CrossDB-CrossQL-Reference#dialects)). The default is `crossql-1`. CrossQL has had no dialects since the 2026-12 revision, so only withdrawn cases carry this line (see [Withdrawn cases](#withdrawn-cases)). |
 | `given <setup-id>` | 0 or more | A [setup](#setups) that runs before the query, in the order listed. |
 | `param <marker> <value>` | 0 or more | A parameter value. The marker is `$name`, `$<n>` or `?<n>` (the n-th `?`, from 1), and the value is in the [value notation](#value-notation). |
 | `equiv <case-id>` | 0 or 1 | An **equivalence pair**: this query has the same meaning as an earlier case's query. Both must be `expect valid`. Used for pipe syntax against SQL, and GQL against `MATCH` against `GRAPH_TABLE`. |
@@ -78,7 +78,7 @@ INSERT INTO orders VALUES (10231, 'late'), (10244, 'late'), (10260, 'open');
 ====
 ```
 
-- The first line is `setup <id>`. The statements follow, kept byte for byte, up to a line that is exactly `====`. They are in the `crossql-1` dialect, separated by `;`.
+- The first line is `setup <id>`. The statements follow, kept byte for byte, up to a line that is exactly `====`. They are CrossQL, separated by `;`.
 - A case may name a setup from any file in the corpus, before or after it: the checker reads every file before it resolves `given` lines. (An `equiv` must still name an earlier case, in reading order: files in name order, items in file order.)
 
 ## Expected results
@@ -140,7 +140,8 @@ Committed corpus files are frozen: a later version must read them byte for byte 
 - The withdrawn list is in `crossdb/testing/crossdb-crossql-corpus/src/withdrawn.rs`. Each entry names the file that holds the originals, the reason, and the ids.
 - A withdrawn case is replaced by a case with **the same id** in a later file of the same family, for example `query-select-where-order` in `query-01.cqc` by the case of that id in `query-03.cqc`. A `given` or `equiv` that names the id then names the replacement.
 - Where the case's subject no longer exists, the entry names a **successor** instead: `plan-explain-analyze-not-yet` (the 0A000 refusal of `EXPLAIN ANALYZE`) has the successor `plan-explain-analyze`, since `EXPLAIN ANALYZE` is now built.
-- Every tool that reads version 1's golden directory leaves the withdrawn originals out after checking that each file still writes back to its bytes.
+- Version 2 has its own list, `WITHDRAWN_V2`, checked against version 2's families. Its two `abi-01.cqc` cases were written in SQL-form CrossQL; their replacements, with the same ids, are in `abi-02.cqc`.
+- Every tool that reads a golden directory leaves the withdrawn originals out after checking that each file still writes back to its bytes.
 - The list's own checks fail on: an entry whose original isn't in its file, a same-id original with no replacement in a later file of its family, a successor that isn't a live case, and an id listed twice. A live case may not have a `dialect` line, since CrossQL has no dialects.
 
 ## Families
