@@ -17,6 +17,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\demos\Crossdock.Rpc.Demo\Crossdock.Rpc.Demo.csproj" />
+    <!-- ARCH 8 (JAM-675): the native binding, for the same test through arch-rpc-demo-native's library. -->
+    <ProjectReference Include="..\..\src\Crossdock.Rpc.Native\Crossdock.Rpc.Native.csproj" />
   </ItemGroup>
 
   <ItemGroup>
