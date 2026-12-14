@@ -349,7 +349,7 @@ impl Binder<'_> {
                 if !t.primary_key.iter().chain(&t.unique).any(same) {
                     let s = cols[0].span.to(cols.last().expect("one").span);
                     return Err(self.err(
-                        Code::Dml0008,
+                        Code::Dml0010,
                         s,
                         format!(
                             "UPSERT's key isn't a primary key or unique key of {}",
@@ -363,7 +363,7 @@ impl Binder<'_> {
                 Some(k) => k.columns.clone(),
                 None => {
                     return Err(self.err(
-                        Code::Dml0008,
+                        Code::Dml0010,
                         span,
                         format!(
                             "{} has no primary key: name UPSERT's key with ON KEY (...)",
@@ -409,7 +409,7 @@ impl Binder<'_> {
         }
         if let Some(k) = key.iter().find(|k| !columns.contains(k)) {
             return Err(self.err(
-                Code::Dml0008,
+                Code::Dml0010,
                 span,
                 format!("UPSERT's input has no key column {}", t.columns[*k].name),
             ));

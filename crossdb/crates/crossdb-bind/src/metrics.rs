@@ -134,7 +134,6 @@ pub fn bind_observed(
 mod tests {
     use super::*;
     use crossdb_catalog::MemoryCatalog;
-    use crossdb_crossql::lex::Dialect;
     use crossdb_crossql::parse::parse;
 
     #[test]
@@ -143,8 +142,8 @@ mod tests {
         let m = BindMetrics::new(&registry);
         let cat = MemoryCatalog::new();
         let mut s = Session::default();
-        for src in ["SELECT 1", "SELECT * FROM nowhere", "SELECT * FROM nowhere"] {
-            let script = parse(src, Dialect::CrossQl1);
+        for src in ["VALUES (1)", "FROM nowhere", "FROM nowhere"] {
+            let script = parse(src);
             let _ = bind_observed(src, &script.statements[0], &cat, &mut s, &[], &m, 1);
         }
         let snap = registry.snapshot(1).points;

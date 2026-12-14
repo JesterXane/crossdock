@@ -7,7 +7,6 @@ use crossdb_bind::auth::AllowAll;
 use crossdb_bind::bound::{RelOp, RowsPerMatch, Statement, UnpivotGroup};
 use crossdb_bind::script::bind_script;
 use crossdb_catalog::MemoryCatalog;
-use crossdb_crossql::lex::Dialect;
 
 const SETUP: &str =
     "CREATE TABLE sales (id BIGINT PRIMARY KEY, site TEXT NOT NULL, qty BIGINT NOT NULL,
@@ -18,15 +17,8 @@ fn bind(query: &str) -> Statement {
     let src = format!("{SETUP}{query}");
     let mut cat = MemoryCatalog::new();
     let mut session = Session::default();
-    let mut sts = bind_script(
-        &src,
-        Dialect::CrossQl1,
-        &mut cat,
-        &mut session,
-        &[],
-        &AllowAll,
-    )
-    .unwrap_or_else(|e| panic!("{query}: {e:?}"));
+    let mut sts = bind_script(&src, &mut cat, &mut session, &[], &AllowAll)
+        .unwrap_or_else(|e| panic!("{query}: {e:?}"));
     sts.pop().expect("the query")
 }
 
@@ -125,14 +117,7 @@ fn bind_err(query: &str) -> crossdb_bind::error::BindError {
     let src = format!("{SETUP}{query}");
     let mut cat = MemoryCatalog::new();
     let mut session = Session::default();
-    match bind_script(
-        &src,
-        Dialect::CrossQl1,
-        &mut cat,
-        &mut session,
-        &[],
-        &AllowAll,
-    ) {
+    match bind_script(&src, &mut cat, &mut session, &[], &AllowAll) {
         Ok(_) => panic!("{query} bound"),
         Err(crossdb_bind::script::ScriptError::Bind(e)) => e,
         Err(e) => panic!("{query}: {e:?}"),
@@ -143,31 +128,31 @@ fn bind_err(query: &str) -> crossdb_bind::error::BindError {
 fn window_frames_follow_postgresql_rules() {
     for (q, needle) in [
         (
-            "SELECT SUM(qty) OVER (ROWS BETWEEN UNBOUNDED FOLLOWING AND CURRENT ROW) FROM sales",
+            "FROM sales |> SELECT SUM(qty) OVER (ROWS BETWEEN UNBOUNDED FOLLOWING AND CURRENT ROW)",
             "UNBOUNDED FOLLOWING",
         ),
         (
-            "SELECT SUM(qty) OVER (ROWS BETWEEN CURRENT ROW AND UNBOUNDED PRECEDING) FROM sales",
+            "FROM sales |> SELECT SUM(qty) OVER (ROWS BETWEEN CURRENT ROW AND UNBOUNDED PRECEDING)",
             "UNBOUNDED PRECEDING",
         ),
         (
-            "SELECT SUM(qty) OVER (ROWS BETWEEN 1 FOLLOWING AND CURRENT ROW) FROM sales",
+            "FROM sales |> SELECT SUM(qty) OVER (ROWS BETWEEN 1 FOLLOWING AND CURRENT ROW)",
             "end comes before its start",
         ),
         (
-            "SELECT SUM(qty) OVER (GROUPS 1 PRECEDING) FROM sales",
+            "FROM sales |> SELECT SUM(qty) OVER (GROUPS 1 PRECEDING)",
             "GROUPS frame needs ORDER BY",
         ),
         (
-            "SELECT SUM(qty) OVER (ORDER BY qty, id RANGE 1 PRECEDING) FROM sales",
+            "FROM sales |> SELECT SUM(qty) OVER (ORDER BY qty, id RANGE 1 PRECEDING)",
             "exactly one ORDER BY key",
         ),
         (
-            "SELECT SUM(qty) OVER (ORDER BY site RANGE 1 PRECEDING) FROM sales",
+            "FROM sales |> SELECT SUM(qty) OVER (ORDER BY site RANGE 1 PRECEDING)",
             "numeric or date and time",
         ),
         (
-            "SELECT SUM(qty) OVER (ORDER BY qty ROWS qty PRECEDING) FROM sales",
+            "FROM sales |> SELECT SUM(qty) OVER (ORDER BY qty ROWS qty PRECEDING)",
             "can't refer to columns",
         ),
     ] {
@@ -177,6 +162,6 @@ fn window_frames_follow_postgresql_rules() {
     }
     // A frame written with one bound ends at the current row.
     bind(
-        "SELECT SUM(qty) OVER (ORDER BY qty RANGE BETWEEN 5 PRECEDING AND 5 FOLLOWING) FROM sales",
+        "FROM sales |> SELECT SUM(qty) OVER (ORDER BY qty RANGE BETWEEN 5 PRECEDING AND 5 FOLLOWING)",
     );
 }

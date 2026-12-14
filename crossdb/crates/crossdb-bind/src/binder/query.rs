@@ -238,7 +238,7 @@ impl Binder<'_> {
                 }
                 pairs = (0..lc.len()).map(|i| (Some(i), Some(i))).collect();
             }
-            Some(on) if on.is_empty() => {
+            Some([]) => {
                 // DuckDB's UNION BY NAME: the left's columns, then the right's new ones.
                 for (i, c) in lc.iter().enumerate() {
                     let j = c

@@ -62,7 +62,7 @@ impl Binder<'_> {
                         let word = self.step_word(span);
                         let was = self.step_word(first);
                         out = Err(self.err(
-                            Code::Dml0007,
+                            Code::Dml0009,
                             span,
                             format!("a statement makes one change: {word} follows {was}"),
                         ));
@@ -118,7 +118,7 @@ impl Binder<'_> {
         let word = self.step_word(span);
         let Some(t) = self.source.clone() else {
             return Err(self.err(
-                Code::Dml0009,
+                Code::Dml0011,
                 span,
                 format!(
                     "{word} changes the rows of the pipe's table: start the pipe with FROM a table"
@@ -141,7 +141,7 @@ impl Binder<'_> {
             if !keeps {
                 let bs = self.step_span(*b);
                 return Err(self.err(
-                    Code::Dml0009,
+                    Code::Dml0011,
                     bs,
                     format!(
                         "{word} changes the rows of {}, and {} before it doesn't keep them one for one",
@@ -613,8 +613,7 @@ impl Binder<'_> {
                 _ => {
                     let before = keys.len();
                     let out = self.grouping(el, &mut keys, false)?;
-                    for k in before..keys.len() {
-                        let e = keys[k];
+                    for &e in &keys[before..] {
                         key_names.push(self.name_of(e));
                     }
                     out

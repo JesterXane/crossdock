@@ -25,6 +25,9 @@ pub enum Stage {
     Plan,
     /// While running.
     Run,
+    /// Never raised: the CrossQL redesign made it unreachable, and the code stays so it is never reused (JAM-1057,
+    /// decision 25aw).
+    Retired,
 }
 
 impl Stage {
@@ -36,6 +39,7 @@ impl Stage {
             Stage::Lower => "lower",
             Stage::Plan => "plan",
             Stage::Run => "run",
+            Stage::Retired => "retired",
         }
     }
 
@@ -47,6 +51,7 @@ impl Stage {
             Stage::Lower,
             Stage::Plan,
             Stage::Run,
+            Stage::Retired,
         ]
         .into_iter()
         .find(|st| st.name() == s)

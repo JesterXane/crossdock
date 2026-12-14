@@ -16,24 +16,18 @@ use crossdb_crossql::span::Span;
 use crate::error::{BindError, Code};
 
 fn strings(src: &str, l: &Literal) -> Result<(), BindError> {
+    let text = l.span.text(src);
     match l.kind {
-        LiteralKind::Binary => {
-            if literal::binary(l.span.text(src)).is_err() {
-                return Err(BindError::new(
-                    Code::Syn0010,
-                    l.span,
-                    "a binary string needs an even number of hex digits",
-                ));
-            }
+        LiteralKind::Binary if literal::binary(text).is_err() => Err(BindError::new(
+            Code::Syn0010,
+            l.span,
+            "a binary string needs an even number of hex digits",
+        )),
+        LiteralKind::String | LiteralKind::Unicode if literal::string(text).is_err() => {
+            Err(bad_escape(l.span))
         }
-        LiteralKind::String | LiteralKind::Unicode => {
-            if literal::string(l.span.text(src)).is_err() {
-                return Err(bad_escape(l.span));
-            }
-        }
-        _ => {}
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 fn bad_escape(span: Span) -> BindError {

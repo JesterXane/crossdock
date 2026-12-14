@@ -7,7 +7,8 @@
 # Appendix A (https://www.postgresql.org/docs/current/errcodes-appendix.html). Stages: lex (the lexical grammar
 # rejects the text), parse (the syntactic grammar rejects the tokens), bind (names, types and catalog), lower (the
 # bound statement doesn't fit the logical IR's limits), plan (access-path planning and the scan policy, DB 46),
-# run (evaluation). Models: relational, graph, document, hierarchy, or - for none in particular.
+# run (evaluation), retired (never raised: the CrossQL redesign, JAM-1057 decision 25aw, made it unreachable, and
+# the code stays so it is never reused). Models: relational, graph, document, hierarchy, or - for none in particular.
 CQ-AUTH-0001 42501 bind - the session isn't allowed this access to the object
 CQ-COLL-0001 42P21 bind - the operands have different explicit collations
 CQ-COLL-0002 42P22 bind - the operands have different implicit collations: add COLLATE
@@ -17,8 +18,8 @@ CQ-DDL-0002 42710 bind - an index or graph with this name already exists
 CQ-DDL-0003 2BP01 run relational other objects depend on the table: DROP ... RESTRICT and CREATE OR REPLACE refuse
 CQ-DDL-0004 42P16 bind relational ON COMMIT is only for a TEMPORARY table
 CQ-DDL-0005 42P16 bind relational a column of the pipe's CREATE TABLE list isn't a column of its input
-CQ-DIAL-0001 0A000 bind - this CrossQL version doesn't exist; DIALECT CROSSQL 1 is the only version
-CQ-DIAL-0002 0A000 bind - the T-SQL dialect isn't available yet (DB 50)
+CQ-DIAL-0001 0A000 retired - this CrossQL version doesn't exist; DIALECT CROSSQL 1 is the only version
+CQ-DIAL-0002 0A000 retired - the T-SQL dialect isn't available yet (DB 50)
 CQ-DML-0001 42601 bind relational INSERT has a different number of values than target columns
 CQ-DML-0002 23502 run relational a NOT NULL column would get a null
 CQ-DML-0003 23505 run relational a unique key would be duplicated
@@ -27,6 +28,9 @@ CQ-DML-0005 23514 run relational a CHECK constraint would be false
 CQ-DML-0006 21000 run relational MERGE matched one target row with more than one source row
 CQ-DML-0007 428C9 run relational an identity column GENERATED ALWAYS or a generated column was given a value
 CQ-DML-0008 21000 run relational one statement would change the same row more than once
+CQ-DML-0009 42601 bind relational a statement makes one change: a change step follows another
+CQ-DML-0010 42P10 bind relational UPSERT's key isn't the table's primary key or a unique key
+CQ-DML-0011 42601 bind relational UPDATE and DELETE need a pipe that starts FROM a table
 CQ-DOC-0001 2203A run document STRICT path: the member doesn't exist
 CQ-DOC-0002 22033 run document STRICT path: the subscript is out of range
 CQ-DOC-0003 22034 run document the path found more than one item where its type needs one
@@ -41,13 +45,16 @@ CQ-EXEC-0003 0A000 run - the plan has an operator or feature the executor doesn'
 CQ-EXEC-0004 58030 run - a spill file couldn't be written or read back
 CQ-EXEC-0005 0A000 run - the regular expression uses a back-reference, which the linear-time engine refuses
 CQ-GRAPH-0001 42704 bind graph no graph has this name
-CQ-GRAPH-0002 42704 bind graph MATCH has no graph: give MATCH ON, USE, or a session graph
-CQ-GRAPH-0003 0A000 bind graph GQL catalog statements aren't supported: use CREATE PROPERTY GRAPH over tables
+CQ-GRAPH-0002 42704 bind graph the graph step has no graph: give MATCH ON or USE
+CQ-GRAPH-0003 0A000 retired graph GQL catalog statements aren't supported: use CREATE PROPERTY GRAPH over tables
 CQ-GRAPH-0004 42804 bind graph a variable bound to a node is used as an edge, or the other way round
 CQ-GRAPH-0005 42712 bind graph a MATCH pattern variable has the name of a column or alias visible to the step
 CQ-GRAPH-0006 42704 bind graph no element table of the graph has this label
-CQ-GRAPH-0007 42601 bind graph a simplified path pattern has a form with no rewrite into edge patterns
+CQ-GRAPH-0007 42601 retired graph a simplified path pattern has a form with no rewrite into edge patterns
 CQ-GRAPH-0008 42601 bind graph a graph quantifier's lower bound is greater than its upper bound
+CQ-GRAPH-0009 42601 bind graph REPEATS ALLOWED needs an upper bound or a SHORTEST or ANY selection
+CQ-GRAPH-0010 42P09 bind graph the label is mapped by more than one table: name one with IN TABLE
+CQ-GRAPH-0011 42601 bind graph FOLLOW and REACH start at the node the last graph step bound: there is none, or a step dropped it
 CQ-HIER-0001 42804 bind hierarchy the operand isn't a HIERARCHY value
 CQ-HIER-0002 22023 run hierarchy MAX DEPTH is negative
 CQ-JSON-0001 22030 run document a JSON object would have a duplicate key WITH UNIQUE KEYS
@@ -70,23 +77,24 @@ CQ-PIPE-0001 42803 bind relational AGGREGATE: the expression is neither aggregat
 CQ-PIPE-0002 42703 bind relational the pipe step names a column its input doesn't have
 CQ-PIPE-0003 42601 bind relational the queries of a set operation have different numbers of columns
 CQ-PIPE-0004 P0004 run - ASSERT: the condition is FALSE or NULL for a row
-CQ-PIPE-0005 42601 bind - FORK, FINISH, CREATE TABLE, INSERT and EXPORT DATA must be the last step, outside subqueries
+CQ-PIPE-0005 42601 bind - FORK, FINISH, CREATE TABLE and EXPORT DATA must be the last step, and change steps stay in the statement's own pipeline
 CQ-PIPE-0006 42601 bind - an IF condition is TRUE, FALSE, a BOOLEAN parameter, or NOT of one of those
 CQ-PIPE-0007 0A000 bind - EXPORT DATA needs CrossDB FS (DB 127) and the file formats (DB 85)
 CQ-PIPE-0008 42704 bind - no file format or compression codec has this name
 CQ-PLAN-0001 42Z01 plan relational SCAN POLICY FORBID refuses a full scan of a permanent table: add an index or an exempt path
 CQ-PLAN-0002 54001 plan - the statement's plan would have more than 1,000,000 nodes
-CQ-PLAN-0003 0A000 bind - EXPLAIN ANALYZE isn't available yet (DB 46b)
+CQ-PLAN-0003 0A000 retired - EXPLAIN ANALYZE isn't available yet (DB 46b)
 CQ-PLAN-0004 42601 bind - EXPLAIN can't explain another EXPLAIN
 CQ-QRY-0001 42803 bind relational the column must be grouped or used in an aggregate
-CQ-QRY-0002 42601 bind relational the queries of a set operation have different numbers of columns
-CQ-QRY-0003 42P19 bind relational WITH RECURSIVE: the query isn't of the form base UNION [ALL] recursive part
+CQ-QRY-0002 42601 retired relational the queries of a set operation have different numbers of columns
+CQ-QRY-0003 42P19 retired relational WITH RECURSIVE: the query isn't of the form base UNION [ALL] recursive part
 CQ-QRY-0004 42P20 bind relational a window function is used where windows aren't allowed
-CQ-QRY-0005 42P10 bind relational ORDER BY position is out of range
+CQ-QRY-0005 42P10 retired relational ORDER BY position is out of range
 CQ-QRY-0006 42803 bind relational an aggregate function is used where aggregates aren't allowed
 CQ-QRY-0007 42P10 bind relational the column list names more columns than the query has
 CQ-QRY-0008 42P20 bind relational the window frame is invalid
 CQ-QRY-0009 42803 bind relational GROUPING takes at most 31 arguments, each a grouping key of its query
+CQ-QRY-0010 42601 bind relational VALUES rows differ in their number of values or in their column names
 CQ-RUN-0001 22012 run - division by zero
 CQ-RUN-0002 22003 run - the number is out of range for its type
 CQ-RUN-0003 22P02 run - the text isn't a valid value of the target type
@@ -111,10 +119,10 @@ CQ-SYN-0001 42601 parse - unexpected token
 CQ-SYN-0002 42601 parse - unexpected end of input
 CQ-SYN-0003 42601 parse - the characters of a graph arrow or a dependency arrow (-> or ->>) must touch
 CQ-SYN-0004 42601 parse - a reserved word can't be a name unless it is quoted
-CQ-SYN-0005 42601 bind - adjacent string literals must be separated by a line break
+CQ-SYN-0005 42601 retired - adjacent string literals must be separated by a line break
 CQ-SYN-0006 42601 bind - a MATCH_RECOGNIZE quantifier must follow a pattern primary
 CQ-SYN-0007 54001 parse - the statement nests more than 256 levels deep
-CQ-SYN-0008 42601 bind - a path pattern mixes | and |+| without parentheses
+CQ-SYN-0008 42601 retired - a path pattern mixes | and |+| without parentheses
 CQ-SYN-0009 42601 bind - an escape names no Unicode character
 CQ-SYN-0010 42601 bind - a binary string needs an even number of hex digits
 CQ-TXN-0001 25001 run - a transaction is already active

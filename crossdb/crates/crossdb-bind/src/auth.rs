@@ -87,30 +87,16 @@ mod tests {
 
     #[test]
     fn a_refused_privilege_is_auth_0001() {
-        let src = "CREATE TABLE t (k BIGINT PRIMARY KEY);\nINSERT INTO t VALUES (1)";
+        let src = "CREATE TABLE t (k BIGINT PRIMARY KEY);\nVALUES (1) |> INSERT INTO t";
         let mut cat = crossdb_catalog::MemoryCatalog::new();
         let mut session = crate::Session::default();
-        let script = crate::script::bind_script(
-            src,
-            crossdb_crossql::lex::Dialect::CrossQl1,
-            &mut cat,
-            &mut session,
-            &[],
-            &AllowAll,
-        )
-        .expect("the script binds");
+        let script = crate::script::bind_script(src, &mut cat, &mut session, &[], &AllowAll)
+            .expect("the script binds");
         assert_eq!(script.len(), 2);
         let mut cat = crossdb_catalog::MemoryCatalog::new();
         let mut session = crate::Session::default();
-        let err = crate::script::bind_script(
-            src,
-            crossdb_crossql::lex::Dialect::CrossQl1,
-            &mut cat,
-            &mut session,
-            &[],
-            &NoInsert,
-        )
-        .expect_err("INSERT is refused");
+        let err = crate::script::bind_script(src, &mut cat, &mut session, &[], &NoInsert)
+            .expect_err("INSERT is refused");
         let crate::script::ScriptError::Bind(err) = err else {
             panic!("expected a bind error, got {err:?}");
         };
