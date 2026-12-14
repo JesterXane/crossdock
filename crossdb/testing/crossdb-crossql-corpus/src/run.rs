@@ -146,6 +146,11 @@ impl Db {
 
     fn bind_and_run(&self, st: *mut crossdb_stmt, params: &[(String, CValue)]) -> Ran {
         for (marker, v) in params {
+            // Decision 25cw: the C ABI binds by number only, so a named marker is left unbound and execute refuses
+            // the statement, naming it.
+            if marker.starts_with('$') && !marker[1..].starts_with(|c: char| c.is_ascii_digit()) {
+                continue;
+            }
             let s = bind(st, marker, v).map_err(|m| {
                 Box::new(TError {
                     status: CROSSDB_INVALID_ARGUMENT,
@@ -540,6 +545,55 @@ pub struct Results {
     pub pairs: usize,
 }
 
+/// Compares a version 1 case's outcome: decision 25cv (a valid case with no result block must only succeed), the
+/// binder's overrides of frozen cases, and the known list.
+fn compare(c: &Case, t: &TCase) -> Result<(), String> {
+    if let Some(k) = crate::known::find(&c.id) {
+        return k.check(t);
+    }
+    if let Some(o) = crate::binder::OVERRIDES.iter().find(|o| o.case == c.id) {
+        return match (o.code, &t.error) {
+            (None, None) => Ok(()),
+            (Some(code), Some(e))
+                if e.crossql_code.as_deref() == Some(code) && e.span.as_deref() == Some(o.span) =>
+            {
+                Ok(())
+            }
+            _ => Err(format!(
+                "the binder's override expects {} {}, got {}",
+                o.code.unwrap_or("success"),
+                o.span,
+                describe(t)
+            )),
+        };
+    }
+    if matches!(c.expect, crate::corpus::Expect::Valid) && c.result.is_none() {
+        return match &t.error {
+            None => Ok(()),
+            Some(_) => Err(format!("expected valid, got {}", describe(t))),
+        };
+    }
+    crate::outcome::compare_case(c, t)
+}
+
+/// An outcome in one line, for a problem message.
+pub(crate) fn describe(t: &TCase) -> String {
+    match &t.error {
+        None => format!("success with {} batches", t.batches.len()),
+        Some(e) => format!(
+            "error {} {} {} {}{}",
+            e.status,
+            e.sqlstate,
+            e.crossql_code.as_deref().unwrap_or(&e.code),
+            e.span.as_deref().unwrap_or("-"),
+            e.message
+                .as_ref()
+                .map(|m| format!(": {m}"))
+                .unwrap_or_default()
+        ),
+    }
+}
+
 /// One batch's column types (type code and descriptor) and its rows.
 type Meaning = (Vec<(u8, Vec<u8>)>, Vec<Vec<TValue>>);
 
@@ -592,24 +646,30 @@ pub fn against_results(
                     continue;
                 }
             };
-            let ready = c
-                .given
-                .iter()
-                .try_for_each(|g| match setups.get(g.as_str()) {
-                    Some(text) => run_setup(&db, g, text),
-                    None => Err(format!("given {g} names no setup")),
+            // Decision 25cu: the corpus checks results, not plans, so full scans are allowed.
+            let ready =
+                run_setup(&db, "scan-policy", "SET SESSION SCAN POLICY ALLOW").and_then(|()| {
+                    c.given
+                        .iter()
+                        .try_for_each(|g| match setups.get(g.as_str()) {
+                            Some(text) => run_setup(&db, g, text),
+                            None => Err(format!("given {g} names no setup")),
+                        })
                 });
             if let Err(m) = ready {
                 problems.push(format!("{at}: {m}"));
                 continue;
             }
             let t = run_case(&db, c);
-            match crate::outcome::compare_case(c, &t) {
+            match compare(c, &t) {
                 Ok(()) => results.matched += 1,
                 Err(m) => problems.push(format!("{at}: {m}")),
             }
+            // A pair with a side on the known list has nothing to compare yet.
             if let Some(e) = &c.equiv
                 && let Some(other) = outcomes.get(e.as_str())
+                && crate::known::find(e).is_none()
+                && crate::known::find(&c.id).is_none()
             {
                 if meaning(&other.batches) == meaning(&t.batches)
                     && other.error.is_none()

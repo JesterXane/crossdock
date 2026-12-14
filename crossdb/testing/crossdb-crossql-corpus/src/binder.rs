@@ -27,8 +27,8 @@ use crate::value::{Ident, Value};
 pub(crate) struct Override {
     pub case: &'static str,
     /// The bind error code and span the binder reports instead; `None` when the case binds now.
-    code: Option<&'static str>,
-    span: &'static str,
+    pub code: Option<&'static str>,
+    pub span: &'static str,
     #[allow(dead_code)]
     reason: &'static str,
 }

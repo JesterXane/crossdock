@@ -28,6 +28,7 @@ pub mod functions;
 pub mod gates;
 pub mod json;
 pub mod keywords;
+pub mod known;
 pub mod lex;
 pub mod lower;
 pub mod outcome;

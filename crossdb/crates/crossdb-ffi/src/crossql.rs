@@ -284,9 +284,13 @@ pub fn execute(
         }
         // Binding applied the setting to the session.
         Kind::Session(_) if !analyze => Ok(Outcome::Done),
-        Kind::Transaction(_) => Err(Failure::unsupported(
-            "CrossQL transaction control arrives with DB 25's durable transactions; DDL, session settings, \
-             queries and data changes run now, each in its own transaction",
+        // Decision 25cx: refused as an unbuilt construct, pointing at the statement.
+        Kind::Transaction(_) => Err(Failure::crossql(
+            "CQ-EXEC-0006",
+            "0A000",
+            "not yet supported: transaction control (planned in DB 25)".to_string(),
+            text,
+            bound.span,
         )),
         _ => {
             // Decision 9: a construct whose ticket isn't built yet is refused before anything runs.
@@ -322,7 +326,10 @@ pub fn execute(
                 return Ok(Outcome::Done);
             };
             let affected = last.affected;
-            if matches!(bound.kind, Kind::Change) && last.columns.is_empty() {
+            // Decision 25s: a change step with no read step after it returns no rows.
+            if matches!(bound.kind, Kind::Change)
+                && (bound.results.is_empty() || last.columns.is_empty())
+            {
                 return Ok(Outcome::Rows {
                     columns: Vec::new(),
                     rows: Vec::new(),
