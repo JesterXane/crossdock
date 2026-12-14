@@ -328,7 +328,7 @@ typedef struct crossdb_str { const uint8_t *ptr; uint64_t len; } crossdb_str;
 
 typedef struct crossdb_element {
     uint64_t graph;                     /* graph ID */
-    uint32_t label;                     /* label ID */
+    uint32_t label;                     /* element table ID */
     uint32_t reserved;
     const uint8_t *key;                 /* the element's key, as row-key/1 bytes of its key columns */
     uint64_t key_len;

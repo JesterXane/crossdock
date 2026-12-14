@@ -34,6 +34,9 @@ pub trait Catalog {
     fn index(&self, name: &Name) -> Option<Arc<Index>>;
     /// The property graph with this name.
     fn graph(&self, name: &Name) -> Option<Arc<PropertyGraph>>;
+    /// The graph ID of the property graph with this name: what its `NODE` and `EDGE` values carry (DB 18 decision
+    /// 243). It is never 0 and never reused while the catalog lives.
+    fn graph_id(&self, name: &Name) -> Option<u64>;
     /// The indexes on the table with this name, in the order they were created.
     fn indexes_on(&self, table: &Name) -> Vec<Arc<Index>>;
     /// The JSON Schema registered with this `$id` (compared exactly, as a URI).

@@ -23,5 +23,5 @@ pub mod rows;
 pub use build::{MAX_PLAN_NODES, PlanError, plan};
 pub use build::{OrdCol, Order};
 pub use explain::{Planned, plan_statement};
-pub use plan::{Access, Method, Plan, PlanId, PlanNode, PlanOp, ScanCheck};
+pub use plan::{Access, Method, Plan, PlanGraph, PlanId, PlanNode, PlanOp, ScanCheck};
 pub use rows::{PlanRow, check_version, read_rows, write_rows};

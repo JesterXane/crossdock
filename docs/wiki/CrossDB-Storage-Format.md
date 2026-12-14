@@ -407,7 +407,7 @@ All times are on the proleptic Gregorian calendar, in **ticks** of 100 nanosecon
 | `JSON` | the JSON text as received | a JSON text (RFC 8259, section 2), UTF-8 |
 | `DOCUMENT` | a parsed JSON value | see [Document values](#document-values) |
 | `HIERARCHY` | an ORDPATH label: a sequence of signed 64-bit components | see [Hierarchy values](#hierarchy-values) |
-| `NODE`, `EDGE` | a graph element's identity: graph ID (`u64`), label ID (`u32`) and the element's key | |
+| `NODE`, `EDGE` | a graph element's identity: graph ID (`u64`), element table ID (`u32`) and the element's key. The graph ID is the graph's catalog ID; the element table ID is the element table's position in the graph, vertex tables first, then edge tables, in declared order (DB 18 decision 243). Until DB 18 it was called the label ID; its bytes are unchanged | |
 | `PATH` | a graph path: an `ARRAY` of `ANY` holding `NODE`, `EDGE`, `NODE`, … , `NODE` | at least one node, alternating, starting and ending with a node |
 | `ARRAY`, `LIST` | an ordered sequence of elements of one type; an element may be NULL | up to 2^32 − 1 elements |
 | `MULTISET` | an unordered collection of elements of one type, kept sorted by their `row-key/1` bytes (NULLs first) | up to 2^32 − 1 elements |
@@ -432,7 +432,7 @@ Every value has one **canonical text**, used by the vector files, the demo and `
 - `UUID`: 36 lowercase characters, `8-4-4-4-12` (RFC 9562, section 4).
 - `JSON`: the text. `DOCUMENT`: compact JSON with members in stored order and numbers in their canonical form.
 - `HIERARCHY`: `/` for the root, otherwise `/` + levels + `/`, levels separated by `/`, components within a level by `.` (`/1/4.1/`, the node between siblings `/1/3/` and `/1/5/`).
-- `NODE`, `EDGE`: `NODE(<graph ID>, <label ID>, <key as BINARY text>)`, for example `NODE(1, 7, \x01800004)`. `PATH`: `PATH[NODE(...), EDGE(...), NODE(...)]`.
+- `NODE`, `EDGE`: `NODE(<graph ID>, <element table ID>, <key as BINARY text>)`, for example `NODE(1, 7, \x01800004)`. `PATH`: `PATH[NODE(...), EDGE(...), NODE(...)]`.
 - Composites: `ARRAY[1, 2, NULL]`, `MULTISET[...]` (elements in key order), `ROW(1, 'a')`, `RECORD{a: INT32 1, b: TEXT 'x'}` (fields in name order; a name that is not a simple identifier is in double quotes), `ANY` as `<type> <value>`. Inside a composite, booleans, integers, `DECIMAL` and floats are written bare; every other scalar is a SQL string literal with `'` doubled (`'2026-12-09'`, `'\x00ff'`); `NULL` and nested composites are bare.
 
 ### Document values
@@ -543,7 +543,7 @@ The record's length is therefore fixed by its schema and its last offset. A deco
 | `JSON` | the UTF-8 text, as received; text that is not a JSON text is rejected |
 | `DOCUMENT` | the root node ([Document values](#document-values)) |
 | `HIERARCHY` | the components' `ord-int` codes, back to back; the root is empty |
-| `NODE`, `EDGE` | `u64` graph ID, `u32` label ID, 4 reserved zero bytes, then the element's key as `row-key/1` bytes of its key columns |
+| `NODE`, `EDGE` | `u64` graph ID, `u32` element table ID, 4 reserved zero bytes, then the element's key as `row-key/1` bytes of its key columns |
 | `ARRAY`, `LIST`, `MULTISET` | an element block (below); a `MULTISET`'s elements are in `row-key/1` order and a decoder rejects any other order |
 | `PATH` | an element block of `ANY` elements, each a `NODE` or an `EDGE`, alternating, starting and ending with a `NODE`; NULL elements are rejected |
 | `ROW` | a nested `row-record/1` with schema version 0, whose columns are the row type's fields |
@@ -593,7 +593,7 @@ Every value's key bytes are prefix-free (no value's bytes are a proper prefix of
 | `TEXT`, `BINARY` | the bytes, with each `00` written `00 FF`, then `00 01`. `TEXT` uses the binary collation (code point order, which is UTF-8 byte order). A column with another collation stores the collation's sort key ([`uca-sortkey/1`](CrossDB-Sort-Key-Format)) in the same way (DB 24); the text is then read from the record, not the key |
 | `UUID` | the 16 bytes as stored (RFC 9562 order), so UUIDv7 keys sort by their timestamp |
 | `HIERARCHY` | the components' `ord-int` codes, then `00`, so a node sorts before its descendants and siblings in component order |
-| `NODE`, `EDGE` | graph ID (8 bytes, big-endian), label ID (4 bytes, big-endian), then the element's key bytes escaped as `TEXT` is (`00` → `00 FF`, end `00 01`) |
+| `NODE`, `EDGE` | graph ID (8 bytes, big-endian), element table ID (4 bytes, big-endian), then the element's key bytes escaped as `TEXT` is (`00` → `00 FF`, end `00 01`) |
 | `ARRAY`, `LIST`, `PATH` | for each element, `01` for NULL or `02` followed by the element's key bytes; all of that escaped as `TEXT` is, then `00 01`. Arrays compare element by element, and a shorter array that is a prefix of a longer one sorts first |
 | `MULTISET` | as `ARRAY`, with the elements in sorted order |
 | `ROW` | each field as a key column (marker and bytes), in field order, ascending, NULLs first |

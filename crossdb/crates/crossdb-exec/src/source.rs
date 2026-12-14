@@ -80,6 +80,23 @@ pub trait TableSource: Send + Sync {
     /// The rows an index read matches (a superset is allowed), projected to `cols`, in the key order of
     /// `read.index` (or of `read.columns` when it is empty).
     fn read(&self, read: &IndexRead, cols: &[usize]) -> Result<Vec<Batch>>;
+    /// The live rows with these ids, projected to `cols`, in the order asked; an id with no live row is skipped
+    /// (DB 18 decision 244).
+    fn rows(&self, ids: &[RowId], cols: &[usize]) -> Result<Vec<Batch>>;
+    /// For an edge table of a property graph: the edges that leave (`Out`) or reach (`In`) the node row `node` of
+    /// its source or destination table, as (the node at the other end, the edge), in that order (DB 18 decision
+    /// 242). `None` when the table has no adjacency index, so the caller reads the endpoint columns instead.
+    fn adjacency(&self, dir: AdjDir, node: RowId) -> Result<Option<Vec<(RowId, RowId)>>> {
+        let _ = (dir, node);
+        Ok(None)
+    }
+}
+
+/// An adjacency direction: edges by their source (`Out`) or by their destination (`In`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AdjDir {
+    Out,
+    In,
 }
 
 /// The tables a query reads, by name.
@@ -218,6 +235,42 @@ impl MemTables {
     }
 }
 
+impl MemTables {
+    /// Makes every edge table of `graph` answer [`TableSource::adjacency`] (DB 18 decision 242), as `CREATE
+    /// PROPERTY GRAPH` does over stored tables (decision 234).
+    pub fn add_graph(&self, graph: &crossdb_catalog::PropertyGraph) -> Result<()> {
+        let qname =
+            |n: &crossdb_catalog::Name| QName(n.parts.iter().map(|p| p.text.clone()).collect());
+        let table = |n: &crossdb_catalog::Name| {
+            self.get(&qname(n)).ok_or_else(|| {
+                ExecError::internal(format!(
+                    "the graph's table {} has no source",
+                    qname(n).0.join(".")
+                ))
+            })
+        };
+        for et in &graph.edges {
+            let Some((src, dst)) = &et.endpoints else {
+                continue;
+            };
+            let end = |e: &crossdb_catalog::Endpoint| -> Result<MemEndpoint> {
+                let v = graph
+                    .vertices
+                    .iter()
+                    .find(|v| v.alias.matches(&e.vertex))
+                    .ok_or_else(|| ExecError::internal("an edge endpoint names no vertex table"))?;
+                Ok(MemEndpoint {
+                    node: table(&v.table)?,
+                    columns: e.columns.clone(),
+                    referenced: e.referenced.clone(),
+                })
+            };
+            table(&et.table)?.set_adjacency(end(src)?, end(dst)?)?;
+        }
+        Ok(())
+    }
+}
+
 impl Tables for MemTables {
     fn source(&self, name: &QName) -> Option<Arc<dyn TableSource>> {
         self.get(name).map(|t| t as Arc<dyn TableSource>)
@@ -276,6 +329,17 @@ pub struct MemTable {
     /// The last value each identity column gave, by table position.
     identity: Mutex<HashMap<usize, i64>>,
     indexes: RwLock<Vec<MemIndex>>,
+    /// For an edge table: its two endpoints, so it can answer [`TableSource::adjacency`].
+    adjacency: RwLock<Option<Arc<(MemEndpoint, MemEndpoint)>>>,
+}
+
+/// One end of an in-memory edge table: the node table, the edge table's columns and the node table's columns
+/// they match, in the same order.
+#[derive(Clone)]
+pub struct MemEndpoint {
+    pub node: Arc<MemTable>,
+    pub columns: Vec<usize>,
+    pub referenced: Vec<usize>,
 }
 
 impl MemTable {
@@ -298,6 +362,7 @@ impl MemTable {
             def: None,
             identity: Mutex::new(HashMap::new()),
             indexes: RwLock::new(Vec::new()),
+            adjacency: RwLock::new(None),
         })
     }
 
@@ -356,6 +421,62 @@ impl MemTable {
             .unwrap_or_else(|p| p.into_inner())
             .push(index);
         Ok(())
+    }
+
+    /// Makes this table an edge table from `source` to `destination` (DB 18 decision 242). Its adjacency is kept
+    /// by sorted indexes on both endpoints' columns, here and on the node tables, which every write maintains, so
+    /// it is current after every change.
+    pub fn set_adjacency(&self, source: MemEndpoint, destination: MemEndpoint) -> Result<()> {
+        for e in [&source, &destination] {
+            if e.columns.len() != e.referenced.len() || e.columns.is_empty() {
+                return Err(ExecError::internal(
+                    "an edge endpoint's columns and the node columns they match differ in number",
+                ));
+            }
+            self.ensure_index(&e.columns)?;
+            e.node.ensure_index(&e.referenced)?;
+        }
+        *self.adjacency.write().unwrap_or_else(|p| p.into_inner()) =
+            Some(Arc::new((source, destination)));
+        Ok(())
+    }
+
+    fn ensure_index(&self, columns: &[usize]) -> Result<()> {
+        let has = self
+            .indexes
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .any(|i| i.columns == columns);
+        if has {
+            Ok(())
+        } else {
+            self.add_index(columns.to_vec())
+        }
+    }
+
+    /// The live rows whose values on `columns` (an index's exact columns) are `vals`; none when one is NULL.
+    fn ids_with(&self, columns: &[usize], vals: &[Option<Value>]) -> Result<Vec<usize>> {
+        if vals.iter().any(Option::is_none) {
+            return Ok(Vec::new());
+        }
+        let idx = self.indexes.read().unwrap_or_else(|p| p.into_inner());
+        let index = idx
+            .iter()
+            .find(|i| i.columns == columns)
+            .ok_or_else(|| ExecError::internal("an adjacency index is missing"))?;
+        let k = encode(&index.keys, vals)?;
+        Ok(index
+            .map
+            .get(&k)
+            .map(|rs| rs.iter().map(|r| *r as usize).collect())
+            .unwrap_or_default())
+    }
+
+    /// Row `id`'s values, if it is live.
+    fn row(&self, id: RowId) -> Option<Row> {
+        let r = usize::try_from(id).ok()?;
+        self.read_rows().get(r).cloned().flatten()
     }
 
     fn read_rows(&self) -> std::sync::RwLockReadGuard<'_, Vec<Option<Row>>> {
@@ -449,6 +570,48 @@ fn encode(keys: &[KeyColumn], vals: &[Option<Value>]) -> Result<Vec<u8>> {
 impl TableSource for MemTable {
     fn types(&self) -> Vec<Type> {
         self.types.clone()
+    }
+
+    fn rows(&self, ids: &[RowId], cols: &[usize]) -> Result<Vec<Batch>> {
+        let n = self.read_rows().len();
+        self.batches(
+            ids.iter()
+                .filter_map(|id| usize::try_from(*id).ok())
+                .filter(|r| *r < n),
+            cols,
+        )
+    }
+
+    fn adjacency(&self, dir: AdjDir, node: RowId) -> Result<Option<Vec<(RowId, RowId)>>> {
+        let Some(adj) = self
+            .adjacency
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+        else {
+            return Ok(None);
+        };
+        let (from, to) = match dir {
+            AdjDir::Out => (&adj.0, &adj.1),
+            AdjDir::In => (&adj.1, &adj.0),
+        };
+        let Some(n) = from.node.row(node) else {
+            return Ok(Some(Vec::new()));
+        };
+        let mut out = Vec::new();
+        for e in self.ids_with(&from.columns, &pick(&n, &from.referenced))? {
+            let Some(edge) = self.row(e as RowId) else {
+                continue;
+            };
+            for other in to
+                .node
+                .ids_with(&to.referenced, &pick(&edge, &to.columns))?
+            {
+                out.push((other as RowId, e as RowId));
+            }
+        }
+        out.sort_unstable();
+        Ok(Some(out))
     }
 
     fn row_count(&self) -> usize {

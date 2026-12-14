@@ -66,6 +66,10 @@ pub struct MemoryCatalog {
     temporary: Vec<Arc<Table>>,
     indexes: Vec<Arc<Index>>,
     graphs: Vec<Arc<PropertyGraph>>,
+    /// Each graph's ID, beside `graphs`: numbered from 1 in creation order and never reused.
+    graph_ids: Vec<u64>,
+    /// The last graph ID given.
+    last_graph_id: u64,
     json_schemas: Vec<Arc<JsonSchema>>,
     compiler: Option<Arc<dyn JsonSchemaCompiler>>,
 }
@@ -237,6 +241,8 @@ impl MemoryCatalog {
             return Err(CatalogError::Exists(graph.name));
         }
         self.graphs.push(Arc::new(graph));
+        self.last_graph_id += 1;
+        self.graph_ids.push(self.last_graph_id);
         Ok(())
     }
 
@@ -251,6 +257,7 @@ impl MemoryCatalog {
     pub fn drop_graph(&mut self, name: &Name) -> Result<PropertyGraph, CatalogError> {
         let i = position(&self.graphs, name, |g| &g.name)
             .ok_or_else(|| CatalogError::Missing(name.clone()))?;
+        self.graph_ids.remove(i);
         Ok(Arc::unwrap_or_clone(self.graphs.remove(i)))
     }
 
@@ -281,6 +288,10 @@ impl Catalog for MemoryCatalog {
 
     fn graph(&self, name: &Name) -> Option<Arc<PropertyGraph>> {
         position(&self.graphs, name, |g| &g.name).map(|i| self.graphs[i].clone())
+    }
+
+    fn graph_id(&self, name: &Name) -> Option<u64> {
+        position(&self.graphs, name, |g| &g.name).map(|i| self.graph_ids[i])
     }
 
     fn indexes_on(&self, table: &Name) -> Vec<Arc<Index>> {

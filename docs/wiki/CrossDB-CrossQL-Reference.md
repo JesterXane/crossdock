@@ -236,6 +236,11 @@ The pattern grammar is GQL's ([Graph patterns](#grammar-graph-patterns)). These 
 - **Search prefixes.** `ALL`, `ANY`, `ANY k`, `ALL SHORTEST`, `ANY SHORTEST`, `SHORTEST k` and `SHORTEST k GROUPS` keep GQL's meaning. A count `k` is a number or a parameter; a negative parameter value is an error when the statement runs. `SHORTEST` and `SHORTEST GROUP` with no count both mean `ALL SHORTEST`: every path of the least length for each pair of endpoints. So the result never depends on an arbitrary choice among paths of equal length.
 - **Union and multiset alternation.** `a | b` is a path union and `a |+| b` a multiset alternation. One list can't mix them: `a | b |+| c` is `CQ-SYN-0008`, and parentheses say which is meant, as in `(a | b) |+| c`.
 - **Quantifiers.** `*`, `+` and `?` are `{0,}`, `{1,}` and `{0,1}`, and `{,m}` is `{0,m}`. A lower bound above the upper bound is `CQ-GRAPH-0008`. A quantified node pattern, `(n){2}`, repeats the node as a parenthesized path of one node.
+- **Unbounded quantifiers** (DB 18 decision 246). A quantifier with no upper bound (`*`, `+`, `{n,}`) must be inside a path pattern that has finitely many matches: its path pattern, or the statement's `KEEP`, has a selective search prefix (`ANY`, `ANY k`, `ANY SHORTEST`, `ALL SHORTEST`, `SHORTEST k`, `SHORTEST k GROUPS`) or a restrictive path mode (`TRAIL`, `ACYCLIC`, `SIMPLE`), or the quantifier is inside a parenthesized path with a restrictive mode. Otherwise it is `CQ-GRAPH-0009`. `ALL` alone is not selective, and a quantifier on a restrictive parenthesized path, `(ACYCLIC …)*`, is still unbounded, because each iteration is restricted but their repetition is not. GQL has a rule of this kind; this one is CrossQL's and is not verified against the ISO/IEC 39075 text.
+- **Match modes** (DB 18 decision 247). With no match mode, a graph pattern is `DIFFERENT EDGES`: no edge is bound twice in one match, within a path pattern or across its path patterns. `REPEATABLE ELEMENTS` allows repeats. This follows GQL's default as we read it; it is not verified against the ISO/IEC 39075 text.
+- **Evaluation order** (DB 18 decision 248). An element's `WHERE` and property map, and a parenthesized path's `WHERE`, hold while the pattern is matched; inside a quantifier they hold for each iteration, where the iteration's variables are single elements. Each path pattern's prefix then selects among its matches, by pair of end nodes; then `KEEP` applies its mode and selection to what each path pattern kept; the graph pattern's `WHERE` applies last, where a variable inside a quantifier is the list of its bindings.
+- **Path counts** (DB 18 decision 249). A count parameter that is NULL or negative when the statement runs is `CQ-RUN-0022`.
+- **Directions.** A property graph over tables has directed edges only: `~[ ]~` matches no edge, `<~[ ]~` reads as `<-[ ]-` and `~[ ]~>` as `-[ ]->`. A loop matches once under a pattern that allows both directions.
 - **Simplified path patterns.** `-/ A B /->` is shorthand for full edge patterns. The binder rewrites it as follows, with `D` the direction of its delimiters: `-/ /->` right, `<-/ /-` left, `~/ /~` undirected, `<-/ /->` left or right, `<~/ /~` left or undirected, `~/ /~>` undirected or right, and `-/ /-` any direction:
   - A label `L` becomes the edge pattern `-[:L]->` in direction `D`, with no variable; `!L` becomes an edge labeled `!L`.
   - A direction override changes `D` for the item it marks: `<x` left, `x>` right, `~x` undirected, `<x>` left or right, `<~x` left or undirected, `~x>` undirected or right, `-x` any direction. `-x>` and `<~x>` are `CQ-GRAPH-0007`.
@@ -637,6 +642,7 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-GRAPH-0006` | `42704` | bind | graph | no element table of the graph has this label |
 | `CQ-GRAPH-0007` | `42601` | bind | graph | a simplified path pattern has a form with no rewrite into edge patterns |
 | `CQ-GRAPH-0008` | `42601` | bind | graph | a graph quantifier's lower bound is greater than its upper bound |
+| `CQ-GRAPH-0009` | `42601` | bind | graph | an unbounded graph quantifier needs a search prefix (ANY, SHORTEST) or a restrictive path mode (TRAIL, ACYCLIC, SIMPLE) |
 | `CQ-HIER-0001` | `42804` | bind | hierarchy | the operand isn't a HIERARCHY value |
 | `CQ-HIER-0002` | `22023` | run | hierarchy | MAX DEPTH is negative |
 | `CQ-JSON-0001` | `22030` | run | document | a JSON object would have a duplicate key WITH UNIQUE KEYS |
@@ -698,6 +704,7 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-RUN-0019` | `22004` | run | relational | a window frame's PRECEDING or FOLLOWING offset is NULL |
 | `CQ-RUN-0020` | `22000` | run | relational | AFTER MATCH SKIP TO names a variable that maps no row of the match, or the match's first row |
 | `CQ-RUN-0021` | `54001` | run | - | a regular expression used up its step budget while matching |
+| `CQ-RUN-0022` | `22023` | run | graph | a path search count (ANY k, SHORTEST k) is negative or NULL |
 | `CQ-SYN-0001` | `42601` | parse | - | unexpected token |
 | `CQ-SYN-0002` | `42601` | parse | - | unexpected end of input |
 | `CQ-SYN-0003` | `42601` | parse | - | the characters of a graph arrow or a dependency arrow (-> or ->>) must touch |
@@ -851,6 +858,7 @@ The grammar accepts a little more than CrossQL in a few places, to stay LL(1) or
 | A binary string has an even number of hex digits | `CQ-SYN-0010` |
 | A simplified path pattern has a rewrite into edge patterns ([Path patterns](#path-patterns)) | `CQ-GRAPH-0007` |
 | A graph quantifier's lower bound is at most its upper bound | `CQ-GRAPH-0008` |
+| An unbounded graph quantifier is in a selective or restrictive path pattern ([Path patterns](#path-patterns)) | `CQ-GRAPH-0009` |
 | `position(a IN b)` is an ordinary call whose one argument is an `IN` predicate; the binder reads it as the standard's `POSITION` | none |
 | Under `DIALECT GQL`, `"x"` is a string or a name by position (see [Name resolution](#name-resolution)) | none |
 

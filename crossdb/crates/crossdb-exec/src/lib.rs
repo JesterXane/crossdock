@@ -28,6 +28,7 @@ pub mod exec;
 pub mod filter;
 pub mod golden;
 pub mod grant;
+pub mod graph;
 pub mod hashagg;
 pub mod join;
 pub mod jsonpath;

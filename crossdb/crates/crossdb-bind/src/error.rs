@@ -51,6 +51,7 @@ codes! {
     Graph0006 "CQ-GRAPH-0006" "42704" "graph" "no element table of the graph has this label";
     Graph0007 "CQ-GRAPH-0007" "42601" "graph" "a simplified path pattern has a form with no rewrite into edge patterns";
     Graph0008 "CQ-GRAPH-0008" "42601" "graph" "a graph quantifier's lower bound is greater than its upper bound";
+    Graph0009 "CQ-GRAPH-0009" "42601" "graph" "an unbounded graph quantifier needs a search prefix (ANY, SHORTEST) or a restrictive path mode (TRAIL, ACYCLIC, SIMPLE)";
     Hier0001 "CQ-HIER-0001" "42804" "hierarchy" "the operand isn't a HIERARCHY value";
     Name0001 "CQ-NAME-0001" "42P01" "relational" "no table has this name";
     Name0002 "CQ-NAME-0002" "42703" "-" "no column has this name";

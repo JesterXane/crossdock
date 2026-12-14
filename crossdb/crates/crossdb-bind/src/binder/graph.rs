@@ -39,7 +39,7 @@ enum Term {
     Concat(Vec<Term>),
     Union(Vec<Term>),
     Multiset(Vec<Term>),
-    Quantified(Box<Term>, u64, Option<u64>),
+    Quantified(Box<Term>, u64, Option<u64>, Span),
     Paren {
         path: Option<usize>,
         mode: Option<PathMode>,
@@ -62,6 +62,25 @@ impl Term {
         }
     }
 
+    /// The first unbounded quantifier not inside a parenthesized path with a restrictive mode (TRAIL, ACYCLIC,
+    /// SIMPLE): such a quantifier needs a selective or restrictive path pattern (DB 18 decision 246).
+    fn unguarded_unbounded(&self) -> Option<Span> {
+        match self {
+            Term::Node(_) | Term::Edge(..) => None,
+            Term::Concat(ts) | Term::Union(ts) | Term::Multiset(ts) => {
+                ts.iter().find_map(Term::unguarded_unbounded)
+            }
+            Term::Quantified(t, _, max, span) => match max {
+                None => Some(*span),
+                Some(_) => t.unguarded_unbounded(),
+            },
+            Term::Paren { mode, term, .. } => match mode {
+                Some(m) if restrictive(*m) => None,
+                _ => term.unguarded_unbounded(),
+            },
+        }
+    }
+
     /// Joins terms in a row, flattening nested rows.
     fn concat(ts: Vec<Term>) -> Term {
         let mut out = Vec::new();
@@ -77,6 +96,16 @@ impl Term {
             Term::Concat(out)
         }
     }
+}
+
+/// A path mode that bounds the paths it covers: every one but WALK.
+fn restrictive(m: PathMode) -> bool {
+    !matches!(m, PathMode::Walk)
+}
+
+/// A path search that selects a finite set of paths: every one but `ALL`.
+fn selective(s: &PathSearch) -> bool {
+    !matches!(s, PathSearch::All)
 }
 
 /// A path mode keyword.
@@ -321,7 +350,7 @@ impl Binder<'_> {
             Simplified::Quantified { inner, quantifier } => {
                 let (min, max) = self.quantifier_bounds(quantifier, span)?;
                 let t = self.simplified(g, *inner, dir, true, out)?;
-                Ok(Term::Quantified(Box::new(t.quantifiable()), min, max))
+                Ok(Term::Quantified(Box::new(t.quantifiable()), min, max, span))
             }
             Simplified::Tertiary {
                 prefix,
@@ -448,7 +477,7 @@ impl Binder<'_> {
             PathExpr::Quantified { inner, quantifier } => {
                 let (min, max) = self.quantifier_bounds(quantifier, span)?;
                 let t = self.elements(g, *inner, true, out, paths)?;
-                Term::Quantified(Box::new(t.quantifiable()), min, max)
+                Term::Quantified(Box::new(t.quantifiable()), min, max, span)
             }
             PathExpr::Node(f) => Term::Node(filler_element(self, out, Some(f), false)),
             PathExpr::Edge { direction, filler } => {
@@ -527,17 +556,72 @@ impl Binder<'_> {
         })
     }
 
-    /// Binds a term's parenthesized `WHERE`s, inner ones first, and gives paths their columns.
+    /// Shows the group variables of match `m` (columns `cols`) as the element of one iteration (`singleton`), or as
+    /// their lists again. A filter inside a quantifier sees one iteration's bindings (DB 18): `x.p` there is the
+    /// property of that iteration's `x`.
+    fn group_view(&mut self, m: RelId, cols: &[Column], singleton: bool) {
+        let tys: Vec<Type> = cols
+            .iter()
+            .map(|c| match &c.ty {
+                Type::Array(t) if singleton && matches!(**t, Type::Node | Type::Edge) => {
+                    (**t).clone()
+                }
+                t => t.clone(),
+            })
+            .collect();
+        for (i, t) in tys.iter().enumerate() {
+            self.tree.rel_mut(m).columns[i].ty = t.clone();
+        }
+        for e in &mut self.scope_mut().entries {
+            if e.rel == m && e.index < tys.len() {
+                e.col.ty = tys[e.index].clone();
+            }
+        }
+    }
+
+    /// An element's property-map equalities and `WHERE`, bound into `mine`.
+    fn element_filters(
+        &mut self,
+        el: &Element,
+        m: RelId,
+        g: &Arc<PropertyGraph>,
+        span: Span,
+        mine: &mut Vec<ExprId>,
+    ) -> Result<()> {
+        let Some(f) = el.filler.clone() else {
+            return Ok(());
+        };
+        let base = self.output_ref(m, el.column, span);
+        if let Some(props) = &f.properties {
+            for (p, v) in props {
+                let prop = self.element_property(base, g, &el.tables, el.edge, p)?;
+                let val = self.expr(*v, Cx::plain())?;
+                let pspan = p.span.to(self.span_of(val));
+                let (es, _) = self.unify(&[prop, val], pspan, true)?;
+                mine.push(self.op(Op::Eq, es, Ty::Known(Type::Boolean), pspan));
+            }
+        }
+        if let Some(w) = f.where_ {
+            mine.push(self.boolean(w, Cx::plain())?);
+        }
+        Ok(())
+    }
+
+    /// Binds a term's parenthesized `WHERE`s, inner ones first, and gives paths their columns. `quantified` is
+    /// whether the term is inside a quantifier; `m` and `cols` are the match and its columns.
     fn finish_term(
         &mut self,
         t: Term,
         path_base: usize,
         conds: &mut Vec<ExprId>,
+        quantified: bool,
+        m: RelId,
+        cols: &[Column],
     ) -> Result<PatternTerm> {
         let all =
             |b: &mut Self, ts: Vec<Term>, conds: &mut Vec<ExprId>| -> Result<Vec<PatternTerm>> {
                 ts.into_iter()
-                    .map(|t| b.finish_term(t, path_base, conds))
+                    .map(|t| b.finish_term(t, path_base, conds, quantified, m, cols))
                     .collect()
             };
         Ok(match t {
@@ -546,8 +630,8 @@ impl Binder<'_> {
             Term::Concat(ts) => PatternTerm::Concat(all(self, ts, conds)?),
             Term::Union(ts) => PatternTerm::Union(all(self, ts, conds)?),
             Term::Multiset(ts) => PatternTerm::Multiset(all(self, ts, conds)?),
-            Term::Quantified(t, min, max) => PatternTerm::Quantified {
-                term: Box::new(self.finish_term(*t, path_base, conds)?),
+            Term::Quantified(t, min, max, _) => PatternTerm::Quantified {
+                term: Box::new(self.finish_term(*t, path_base, conds, true, m, cols)?),
                 min,
                 max,
             },
@@ -557,10 +641,18 @@ impl Binder<'_> {
                 term,
                 where_,
             } => {
-                let term = Box::new(self.finish_term(*term, path_base, conds)?);
+                let term =
+                    Box::new(self.finish_term(*term, path_base, conds, quantified, m, cols)?);
                 let filter = match where_ {
                     Some(w) => {
-                        let c = self.boolean(w, Cx::plain())?;
+                        if quantified {
+                            self.group_view(m, cols, true);
+                        }
+                        let c = self.boolean(w, Cx::plain());
+                        if quantified {
+                            self.group_view(m, cols, false);
+                        }
+                        let c = c?;
                         conds.push(c);
                         Some(c)
                     }
@@ -589,6 +681,7 @@ impl Binder<'_> {
         let ast = self.ast;
         let gp = &ast[pattern];
         let mut cols: Vec<Column> = input.map(|r| self.columns(r).to_vec()).unwrap_or_default();
+        let input_len = cols.len();
         let m = self.rel(
             RelOp::Match {
                 graph: g.clone(),
@@ -696,6 +789,16 @@ impl Binder<'_> {
                 if s + 1 == self.scopes.len() {
                     self.scopes[s].entries.remove(i);
                 }
+                // A variable of the input is the input's column (wiki CrossDB-IR-Text-Format, "Graph"): the
+                // pattern binds the element the input row holds.
+                if let Some(c) = cols[..input_len].iter().position(|c| {
+                    c.name.as_ref().is_some_and(|x| x.matches(&v))
+                        && matches!(c.ty, Type::Node | Type::Edge)
+                }) {
+                    elements[k].column = c;
+                    bound.push((v.clone(), k));
+                    continue;
+                }
             }
             let ty = match (elements[k].edge, elements[k].group) {
                 (false, false) => Type::Node,
@@ -783,22 +886,14 @@ impl Binder<'_> {
         let mut filters = Vec::new();
         for el in &elements {
             let mut mine = Vec::new();
-            if let Some(f) = el.filler.clone() {
-                let c = el.column;
-                let base = self.output_ref(m, c, span);
-                if let Some(props) = &f.properties {
-                    for (p, v) in props {
-                        let prop = self.element_property(base, g, &el.tables, el.edge, p)?;
-                        let val = self.expr(*v, Cx::plain())?;
-                        let pspan = p.span.to(self.span_of(val));
-                        let (es, _) = self.unify(&[prop, val], pspan, true)?;
-                        mine.push(self.op(Op::Eq, es, Ty::Known(Type::Boolean), pspan));
-                    }
-                }
-                if let Some(w) = f.where_ {
-                    mine.push(self.boolean(w, Cx::plain())?);
-                }
+            if el.group {
+                self.group_view(m, &cols, true);
             }
+            let bound_filters = self.element_filters(el, m, g, span, &mut mine);
+            if el.group {
+                self.group_view(m, &cols, false);
+            }
+            bound_filters?;
             conds.extend(mine.iter().copied());
             filters.push(mine);
         }
@@ -812,21 +907,40 @@ impl Binder<'_> {
             }),
             ..GraphPattern::default()
         };
+        let keep = match &gp.keep {
+            Some(k) => Some(self.path_prefix(k)?),
+            None => None,
+        };
+        let guarded = |p: &Option<PathPrefix>| {
+            p.as_ref().is_some_and(|p| {
+                p.search.as_ref().is_some_and(selective) || p.mode.is_some_and(restrictive)
+            })
+        };
         for (pp, (path, t)) in gp.paths.iter().zip(terms) {
-            let term = self.finish_term(t, path_base, &mut conds)?;
             let prefix = match &ast[*pp].prefix {
                 Some(x) => Some(self.path_prefix(x)?),
                 None => None,
             };
+            if !guarded(&prefix)
+                && !guarded(&keep)
+                && let Some(span) = t.unguarded_unbounded()
+            {
+                return Err(self.err(
+                    Code::Graph0009,
+                    span,
+                    "an unbounded quantifier needs a selective path search (ANY, SHORTEST) or a restrictive \
+                     path mode (TRAIL, ACYCLIC, SIMPLE), so that the pattern has finitely many matches"
+                        .to_string(),
+                ));
+            }
+            let term = self.finish_term(t, path_base, &mut conds, false, m, &cols)?;
             pattern.paths.push(PathPattern {
                 variable: path.map(|i| path_base + i),
                 prefix,
                 term,
             });
         }
-        if let Some(k) = &gp.keep {
-            pattern.keep = Some(self.path_prefix(k)?);
-        }
+        pattern.keep = keep;
         if let Some(w) = gp.where_ {
             let c = self.boolean(w, Cx::plain())?;
             conds.push(c);

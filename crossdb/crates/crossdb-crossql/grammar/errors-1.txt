@@ -53,6 +53,7 @@ CQ-GRAPH-0005 42712 bind graph a MATCH pattern variable has the name of a column
 CQ-GRAPH-0006 42704 bind graph no element table of the graph has this label
 CQ-GRAPH-0007 42601 bind graph a simplified path pattern has a form with no rewrite into edge patterns
 CQ-GRAPH-0008 42601 bind graph a graph quantifier's lower bound is greater than its upper bound
+CQ-GRAPH-0009 42601 bind graph an unbounded graph quantifier needs a search prefix (ANY, SHORTEST) or a restrictive path mode (TRAIL, ACYCLIC, SIMPLE)
 CQ-HIER-0001 42804 bind hierarchy the operand isn't a HIERARCHY value
 CQ-HIER-0002 22023 run hierarchy MAX DEPTH is negative
 CQ-JSON-0001 22030 run document a JSON object would have a duplicate key WITH UNIQUE KEYS
@@ -114,6 +115,7 @@ CQ-RUN-0018 22013 run relational a window frame's PRECEDING or FOLLOWING offset 
 CQ-RUN-0019 22004 run relational a window frame's PRECEDING or FOLLOWING offset is NULL
 CQ-RUN-0020 22000 run relational AFTER MATCH SKIP TO names a variable that maps no row of the match, or the match's first row
 CQ-RUN-0021 54001 run - a regular expression used up its step budget while matching
+CQ-RUN-0022 22023 run graph a path search count (ANY k, SHORTEST k) is negative or NULL
 CQ-SYN-0001 42601 parse - unexpected token
 CQ-SYN-0002 42601 parse - unexpected end of input
 CQ-SYN-0003 42601 parse - the characters of a graph arrow or a dependency arrow (-> or ->>) must touch

@@ -85,7 +85,11 @@ struct Exec<'a> {
     tables: &'a dyn Tables,
     /// The rows the last data change touched, for its result.
     affected: Mutex<Option<u64>>,
+    /// The graphs the plan reads (DB 18 decision 245), when it reads any.
+    graphs: Option<Arc<crate::graph::PlanGraphs>>,
 }
+
+mod graph;
 
 /// Runs every root of `plan`, in order.
 pub async fn execute(
@@ -105,6 +109,18 @@ pub async fn execute(
             message: e.message,
         });
     }
+    let mut env = env;
+    let graphs = if plan.graphs().is_empty() {
+        None
+    } else {
+        let g = Arc::new(crate::graph::PlanGraphs::new(
+            plan,
+            tables,
+            Arc::clone(&env.graph),
+        )?);
+        env.graph = g.clone();
+        Some(g)
+    };
     let shared = Shared {
         env: Arc::new(env),
         memory: opts.memory,
@@ -120,6 +136,7 @@ pub async fn execute(
         plan,
         tables,
         affected: Mutex::new(None),
+        graphs,
     };
     let cx = Cx {
         outer: Arc::new(Vec::new()),
@@ -344,7 +361,9 @@ impl<'a> Exec<'a> {
                         Ok(f)
                     }
                 }
-                PlanOp::ElementScan { .. } => Err(not_supported("a graph MATCH")),
+                PlanOp::ElementScan { .. } => Err(ExecError::internal(
+                    "an element scan outside its graph match",
+                )),
                 PlanOp::Logical(n) => self.logical(*n, &pn.inputs, cx).await,
             }
         })
@@ -424,6 +443,23 @@ impl<'a> Exec<'a> {
         table_types: &[Type],
         cx: &Cx<'_>,
     ) -> Result<Option<IndexRead>> {
+        let ir = self.ir;
+        let col_pos = |e: ExprId| match ir.expr(e) {
+            Expr::Col(c) => cols.iter().position(|x| x == c),
+            _ => None,
+        };
+        self.index_read_by(access, &col_pos, table_types, cx)
+    }
+
+    /// [`Exec::index_read`] with `col_pos` giving the table position an expression reads (a column, or a graph
+    /// element's property).
+    fn index_read_by(
+        &self,
+        access: &crossdb_opt::Access,
+        col_pos: &dyn Fn(ExprId) -> Option<usize>,
+        table_types: &[Type],
+        cx: &Cx<'_>,
+    ) -> Result<Option<IndexRead>> {
         if access.method == Method::IndexScan {
             return Ok(Some(IndexRead {
                 columns: access.index_columns.clone(),
@@ -436,10 +472,6 @@ impl<'a> Exec<'a> {
             return Ok(None);
         }
         let ir = self.ir;
-        let col_pos = |e: ExprId| match ir.expr(e) {
-            Expr::Col(c) => cols.iter().position(|x| x == c),
-            _ => None,
-        };
         // The known side's value, cast to the column's type when `exact` allows it.
         let known = |e: ExprId, col: usize, exact: bool| -> Option<Option<Value>> {
             let v = self.constant(e, cx).ok()?;
@@ -667,6 +699,9 @@ impl<'a> Exec<'a> {
                 self.merge(n, table, *rowid, *on, when, returning, target, source, cx)
                     .await
             }
+            Op::Match { .. } => self.graph_match(n, inputs, cx).await,
+            Op::Expand { .. } => self.expand(n, inputs, cx).await,
+            Op::PathSearch { .. } => self.path_search(n, inputs, cx).await,
             other => Err(not_supported(format!("the {} operator", other.name()))),
         }
     }
