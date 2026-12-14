@@ -518,10 +518,28 @@ The planner records these in a DB 11 metrics registry (DB 46 decision 12):
 
 | Metric | Kind | Labels |
 | -- | -- | -- |
-| `crossql.plan.duration` | histogram, in nanoseconds | `kind`: the statement kind |
+| `crossql.plan.duration` | histogram, in nanoseconds | `kind`: the statement kind; `construct` |
 | `crossql.plan.refused` | counter | `table` |
 | `crossql.plan.exempt` | counter | `table`, `path` |
 | `crossql.plan.explain` | counter | |
+
+<a id="construct-attribute"></a>**The `construct` attribute** (JAM-1057 decisions 16, 25cp, 25cq and 25cr). The parse, bind, lowering and planning duration histograms each carry a `construct` attribute. It names what the statement does, and it comes from the parsed statement, so every stage records the same value for a statement. It takes one value from a closed list:
+
+| Value | The statement |
+| -- | -- |
+| `query` | a pipe with no change step, no graph write and no `CREATE TABLE` step |
+| `insert`, `update`, `delete`, `merge`, `upsert` | a pipe whose change step is `INSERT`, `UPDATE`, `DELETE`, `MERGE` or `UPSERT` (a statement has at most one, decision 25t) |
+| `graph_write` | a pipe with a chain of [graph writes](#graph-writes), or `ADD NODE ...` as a statement |
+| `create_table_as` | a pipe that ends in the [pipe `CREATE TABLE`](#the-pipe-create-table) and has no change step |
+| `truncate` | `TRUNCATE` |
+| `ddl` | `CREATE`, `ALTER` and `DROP` statements |
+| `session` | `SET SESSION CHARACTERISTICS` and `SET SESSION SCAN POLICY` |
+| `transaction` | `START TRANSACTION`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE` and `SET TRANSACTION` |
+| `explain` | `EXPLAIN` and `EXPLAIN ANALYZE`, whatever they explain |
+| `unknown` | parse only: text with a lex or parse error |
+| `script` | parse only: a script of two or more statements that parses without error |
+
+A parse of one statement without error records that statement's value. The `kind` attribute keeps its five values (`query`, `change`, `ddl`, `transaction`, `session`); `construct` is the finer one. A series appears once it has a value.
 
 ## Types and conversions
 
@@ -1558,7 +1576,7 @@ DB 35 (JAM-762) built CrossQL 1's lexer and parser, in `crossdb/crates/crossdb-c
 
   | Name | Kind | Unit | Attributes | What it counts |
   | -- | -- | -- | -- | -- |
-  | `crossql.parse.duration` | exponential histogram, scale 3 | `ns` | | time to lex and parse one script, measured with `std::time::Instant` |
+  | `crossql.parse.duration` | exponential histogram, scale 3 | `ns` | [`construct`](#construct-attribute) | time to lex and parse one script, measured with `std::time::Instant` |
   | `crossql.parse.statements` | exponential histogram, scale 3 | `{statement}` | | statements parsed without error, per script |
   | `crossql.parse.errors` | counter | `{error}` | `code`, `sqlstate` | every diagnostic reported, by catalogue code |
   | `crossql.parse.fingerprints` | counter | `{statement}` | | statements fingerprinted |
@@ -1696,7 +1714,7 @@ DB 36 (JAM-763) built CrossQL 1's semantic analysis, in `crossdb/crates/crossdb-
 - **Names the binder gives.** An expression with no alias and no column name has no name. `UNNEST` gives a column `unnest`, and `ordinality` with `WITH ORDINALITY`. `PIVOT` with one aggregate names each column by its value alias; with several, `<aggregate alias>_<value alias>` (`agg1`, `agg2`, … for an aggregate with no alias). `LEVEL OF`, a hierarchy step's depth column are `INT64`.
 - **Privileges.** Each privilege the statement needs is listed (action, object and, for column privileges, the columns), and an `Authorizer` decides; a refusal is `CQ-AUTH-0001` over the statement. `SELECT` names only the columns the statement reads (JAM-1057 decision 25ca): `FROM t` alone reads every column, `FROM t |> SELECT a` reads only `a`, and predicates, sort and group keys, join conditions and subqueries read the columns they name. A statement that reads a table's rows but none of its columns (`FROM t |> AGGREGATE count(*)`) needs `SELECT` on the table. Rows a change only changes are not read: `FROM t |> WHERE b = 1 |> DELETE` needs `SELECT` on `b` and `DELETE` on `t`. After binding, a pass (`crossdb-bind/src/binder/reads.rs`) traces each result column back to the table columns it comes from; tests: `crossdb-bind/tests/privileges.rs`. Until roles and grants exist (planned: DB 103), every session is allowed everything.
 - **`EXPORT DATA`** is `CQ-PIPE-0007` until DB 85 and DB 127 (`CQ-PIPE-0008` is not reported yet).
-- **Metrics.** `bind_observed` records `crossql.bind.duration` (a histogram, in nanoseconds) and `crossql.bind.errors` (a counter by `code`, `sqlstate` and `model`) in a DB 11 metrics registry.
+- **Metrics.** `bind_observed` records `crossql.bind.duration` (a histogram, in nanoseconds, by [`construct`](#construct-attribute)) and `crossql.bind.errors` (a counter by `code`, `sqlstate` and `model`) in a DB 11 metrics registry.
 
 ## Version history
 

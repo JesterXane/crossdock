@@ -6,7 +6,7 @@
 //!
 //! | Name | Kind | Unit | Attributes |
 //! | -- | -- | -- | -- |
-//! | `crossql.lower.duration` | exponential histogram, scale 3 | `ns` | `kind`, `model` |
+//! | `crossql.lower.duration` | exponential histogram, scale 3 | `ns` | `kind`, `model`, `construct` |
 //! | `crossql.lower.nodes` | exponential histogram, scale 3 | `{node}` | `kind`, `model` |
 //! | `crossql.lower.columns` | exponential histogram, scale 3 | `{column}` | `kind`, `model` |
 //! | `crossql.lower.errors` | counter | `{error}` | `code`, `sqlstate`, `kind` |
@@ -15,14 +15,15 @@
 //! family the IR uses, in alphabetical order and joined by `+` (decision 58): `document`, `graph`, `hierarchy`,
 //! `relational`, `search` and `time-series`, or `-` for none (transaction and session statements). A family is
 //! used when one of its operators or functions is in the IR ([`families`]); every operator that belongs to no
-//! other family is relational. An error has no IR, so its series has no `model`. A series appears once it has a
-//! value.
+//! other family is relational. An error has no IR, so its series has no `model`. `construct` is the statement's
+//! [`Construct`] (JAM-1057 decision 25cp). A series appears once it has a value.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use crossdb_bind::bound::{Kind, Statement};
+use crossdb_crossql::construct::Construct;
 use crossdb_diag::error::Field;
 use crossdb_diag::metrics::{Descriptor, Histogram, MetricPoint, MetricValue, MetricsRegistry};
 use crossdb_ir::{Expr, Func, Ir, Op};
@@ -174,21 +175,43 @@ impl Default for Cells {
 
 struct Shared {
     shards: Box<[Cells]>,
-    /// One histogram per metric, statement kind and family set, created when first recorded.
+    /// One histogram per metric, statement kind and family set, created when first recorded. The duration's
+    /// slots stay empty: its series are in `durations`.
     histograms: Box<[OnceLock<Histogram>]>,
+    /// The duration's histograms: per construct, one per statement kind and family set, each created when first
+    /// recorded.
+    durations: [OnceLock<Box<[OnceLock<Histogram>]>>; Construct::ALL.len()],
+}
+
+fn series_attributes(s: usize) -> Vec<Field> {
+    vec![
+        Field::new("kind", KINDS[s >> FAMILIES.len()]),
+        Field::new("model", model((s & ((1 << FAMILIES.len()) - 1)) as u8)),
+    ]
 }
 
 impl Shared {
     fn points(&self, out: &mut Vec<MetricPoint>) {
-        for (m, d) in DESCRIPTORS.iter().enumerate() {
+        for (c, d) in Construct::ALL.iter().zip(&self.durations) {
+            let Some(d) = d.get() else { continue };
+            for (s, h) in d.iter().enumerate() {
+                if let Some(h) = h.get() {
+                    let mut attributes = series_attributes(s);
+                    attributes.push(Field::new("construct", c.as_str()));
+                    out.push(MetricPoint {
+                        descriptor: DESCRIPTORS[0].clone(),
+                        attributes,
+                        value: MetricValue::Histogram(h.snapshot()),
+                    });
+                }
+            }
+        }
+        for (m, d) in DESCRIPTORS.iter().enumerate().skip(1) {
             for s in 0..SERIES {
                 if let Some(h) = self.histograms[m * SERIES + s].get() {
                     out.push(MetricPoint {
                         descriptor: d.clone(),
-                        attributes: vec![
-                            Field::new("kind", KINDS[s >> FAMILIES.len()]),
-                            Field::new("model", model((s & ((1 << FAMILIES.len()) - 1)) as u8)),
-                        ],
+                        attributes: series_attributes(s),
                         value: MetricValue::Histogram(h.snapshot()),
                     });
                 }
@@ -229,6 +252,7 @@ impl LowerMetrics {
             histograms: (0..DESCRIPTORS.len() * SERIES)
                 .map(|_| OnceLock::new())
                 .collect(),
+            durations: std::array::from_fn(|_| OnceLock::new()),
         });
         let source = Arc::clone(&shared);
         registry.add_source(move |out| source.points(out));
@@ -239,6 +263,7 @@ impl LowerMetrics {
         &self,
         shard: usize,
         kind: usize,
+        construct: Construct,
         r: std::result::Result<(u8, u64, u64), &LowerError>,
         nanos: u64,
     ) {
@@ -246,7 +271,11 @@ impl LowerMetrics {
             Ok((set, nodes, cols)) => {
                 let s = (kind << FAMILIES.len()) | usize::from(set);
                 let shards = self.shared.shards.len();
-                for (m, v) in [nanos, nodes, cols].into_iter().enumerate() {
+                self.shared.durations[construct.index()]
+                    .get_or_init(|| (0..SERIES).map(|_| OnceLock::new()).collect())[s]
+                    .get_or_init(|| Histogram::new(HISTOGRAM_SCALE, shards))
+                    .record(shard, nanos);
+                for (m, v) in [(1, nodes), (2, cols)] {
                     self.shared.histograms[m * SERIES + s]
                         .get_or_init(|| Histogram::new(HISTOGRAM_SCALE, shards))
                         .record(shard, v);
@@ -272,6 +301,6 @@ pub fn lower_observed(st: &Statement, metrics: &LowerMetrics, shard: usize) -> R
     let sizes = r
         .as_ref()
         .map(|ir| (families(ir), ir.node_count() as u64, ir.col_count() as u64));
-    metrics.record(shard, kind_index(&st.kind), sizes, nanos);
+    metrics.record(shard, kind_index(&st.kind), st.construct, sizes, nanos);
     r
 }

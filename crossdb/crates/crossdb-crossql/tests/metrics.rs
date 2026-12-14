@@ -33,15 +33,13 @@ fn key(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
 }
 
 #[test]
-fn a_fresh_registry_shows_the_histograms_and_no_attribute_series() {
+fn a_fresh_registry_shows_the_statements_histogram_and_no_attribute_series() {
     let r = MetricsRegistry::new(2, 0);
     let _m = ParseMetrics::new(&r);
     let s = r.snapshot(1);
     let names: Vec<&str> = s.points.iter().map(|p| p.descriptor.name).collect();
-    assert_eq!(
-        names,
-        ["crossql.parse.duration", "crossql.parse.statements"]
-    );
+    // The duration has one series per construct, so it appears once a parse is recorded.
+    assert_eq!(names, ["crossql.parse.statements"]);
     for p in &s.points {
         match &p.value {
             MetricValue::Histogram(h) => {
@@ -128,13 +126,24 @@ fn every_series_matches_what_parse_reported() {
         }
         v => panic!("{v:?}"),
     }
-    match &series(&s, "crossql.parse.duration")[&vec![]] {
-        MetricValue::Histogram(h) => {
-            assert_eq!(h.count, workload.len() as u64);
-            assert!(h.sum > 0);
-        }
-        v => panic!("{v:?}"),
-    }
+    // One series per construct (JAM-1057 decisions 25cp to 25cr): the three one-statement reads are `query`, the
+    // two-statement script is `script`, and the three texts with an error are `unknown`.
+    let got: BTreeMap<_, _> = series(&s, "crossql.parse.duration")
+        .into_iter()
+        .map(|(k, v)| match v {
+            MetricValue::Histogram(h) => {
+                assert!(h.sum > 0);
+                (k, h.count)
+            }
+            v => panic!("{v:?}"),
+        })
+        .collect();
+    let want = BTreeMap::from([
+        (key(&[("construct", "query")]), 3),
+        (key(&[("construct", "script")]), 1),
+        (key(&[("construct", "unknown")]), 3),
+    ]);
+    assert_eq!(got, want);
 }
 
 #[test]

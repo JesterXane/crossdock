@@ -40,12 +40,15 @@ START TRANSACTION"
         lower_observed(st, &m, 1).expect("lowers");
     }
     let snap = registry.snapshot(1).points;
+    // The duration also carries `construct` (JAM-1057 decision 25cp): every statement here is a query or a
+    // transaction.
     let series = |name: &str, kind: &str, model: &str| {
+        let mut want = vec![Field::new("kind", kind), Field::new("model", model)];
+        if name == "crossql.lower.duration" {
+            want.push(Field::new("construct", kind));
+        }
         snap.iter()
-            .find(|p| {
-                p.descriptor.name == name
-                    && p.attributes == vec![Field::new("kind", kind), Field::new("model", model)]
-            })
+            .find(|p| p.descriptor.name == name && p.attributes == want)
             .map(|p| match &p.value {
                 MetricValue::Histogram(h) => h.count,
                 v => panic!("{name} isn't a histogram: {v:?}"),

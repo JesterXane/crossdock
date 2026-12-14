@@ -915,6 +915,8 @@ impl Kind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Statement {
     pub kind: Kind,
+    /// What the statement does, from its parsed tree: the metrics' `construct` attribute (JAM-1057 decision 25cp).
+    pub construct: crossdb_crossql::construct::Construct,
     pub tree: Tree,
     /// The relation whose rows the statement returns (or changes), if any.
     pub root: Option<RelId>,

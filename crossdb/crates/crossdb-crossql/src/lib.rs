@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod ast;
+pub mod construct;
 pub mod error;
 pub mod fingerprint;
 mod hll;

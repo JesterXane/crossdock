@@ -444,6 +444,7 @@ pub fn bind_statement(
     b.record_reads(root, &results);
     Ok(Statement {
         kind,
+        construct: crossdb_crossql::construct::Construct::of(st),
         tree: b.tree,
         root,
         results,

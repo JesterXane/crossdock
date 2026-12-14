@@ -7,13 +7,15 @@
 //!
 //! | Name | Kind | Unit | Attributes |
 //! | -- | -- | -- | -- |
-//! | `crossql.parse.duration` | exponential histogram, scale 3 | `ns` | |
+//! | `crossql.parse.duration` | exponential histogram, scale 3 | `ns` | `construct` |
 //! | `crossql.parse.statements` | exponential histogram, scale 3 | `{statement}` | |
 //! | `crossql.parse.errors` | counter | `{error}` | `code`, `sqlstate` |
 //! | `crossql.parse.fingerprints` | counter | `{statement}` | |
 //! | `crossql.parse.fingerprints.distinct` | gauge | `{fingerprint}` | |
 //!
-//! The two histograms are registry instruments. The counters and the distinct gauge are kept here, sharded like DB
+//! `construct` is [`Construct::of_script`]: the statement's kind, `script` for two or more statements and `unknown`
+//! for text with an error (JAM-1057 decisions 25cp to 25cr). The duration histograms, one per construct, are
+//! detached and reported by a registry source; the statements histogram is a registry instrument. The counters and the distinct gauge are kept here, sharded like DB
 //! 11's counters, and a registry source adds them to each snapshot. A series appears once its count is non-zero
 //! (decision 29). The distinct count is a HyperLogLog estimate ([`crate::hll`]) (decision 27; one sketch since CrossQL
 //! has no dialects, JAM-1057 decision 25ay).
@@ -25,6 +27,7 @@ use std::time::Instant;
 use crossdb_diag::error::Field;
 use crossdb_diag::metrics::{Descriptor, Histogram, MetricPoint, MetricValue, MetricsRegistry};
 
+use crate::construct::{Construct, ConstructHistograms};
 use crate::error::Code;
 use crate::fingerprint::{self, Fingerprint};
 use crate::hll::Hll;
@@ -33,6 +36,11 @@ use crate::parse::{Script, parse};
 /// The scale of both histograms (decisions 22 and 26): 8 buckets per power of two.
 pub const HISTOGRAM_SCALE: u8 = 3;
 
+const DURATION: Descriptor = Descriptor {
+    name: "crossql.parse.duration",
+    unit: "ns",
+    description: "Time to lex and parse one script.",
+};
 const ERRORS: Descriptor = Descriptor {
     name: "crossql.parse.errors",
     unit: "{error}",
@@ -66,6 +74,7 @@ struct Cells {
 
 struct Shared {
     shards: Box<[Cells]>,
+    durations: ConstructHistograms,
     sketch: Hll,
 }
 
@@ -87,6 +96,7 @@ impl Shared {
     }
 
     fn points(&self, out: &mut Vec<MetricPoint>) {
+        self.durations.points(&DURATION, &[], out);
         for (i, code) in Code::ALL.iter().enumerate() {
             let n = self.errors(i);
             if n > 0 {
@@ -119,7 +129,6 @@ impl Shared {
 /// The parser's metrics. Create it once per registry ([`ParseMetrics::new`] adds a snapshot source each time it is
 /// called) and share it; recording takes no lock.
 pub struct ParseMetrics {
-    duration: Arc<Histogram>,
     statements: Arc<Histogram>,
     shared: Arc<Shared>,
 }
@@ -127,12 +136,6 @@ pub struct ParseMetrics {
 impl ParseMetrics {
     /// Registers the parse metrics in `registry`, with one shard per registry shard.
     pub fn new(registry: &MetricsRegistry) -> ParseMetrics {
-        let duration = registry.histogram(
-            "crossql.parse.duration",
-            "ns",
-            "Time to lex and parse one script.",
-            HISTOGRAM_SCALE,
-        );
         let statements = registry.histogram(
             "crossql.parse.statements",
             "{statement}",
@@ -141,20 +144,19 @@ impl ParseMetrics {
         );
         let shared = Arc::new(Shared {
             shards: (0..registry.shards()).map(|_| Cells::default()).collect(),
+            durations: ConstructHistograms::new(HISTOGRAM_SCALE, registry.shards()),
             sketch: Hll::new(),
         });
         let source = Arc::clone(&shared);
         registry.add_source(move |out| source.points(out));
-        ParseMetrics {
-            duration,
-            statements,
-            shared,
-        }
+        ParseMetrics { statements, shared }
     }
 
     /// Records one call: its time, its statements and their fingerprints, and its errors.
     fn record(&self, shard: usize, nanos: u64, script: &Script, fingerprints: &[Fingerprint]) {
-        self.duration.record(shard, nanos);
+        self.shared
+            .durations
+            .record(Construct::of_script(script), shard, nanos);
         self.statements
             .record(shard, script.statements.len() as u64);
         let cells = &self.shared.shards[shard % self.shared.shards.len()];

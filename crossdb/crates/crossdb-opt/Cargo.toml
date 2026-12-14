@@ -19,8 +19,9 @@ crossdb-catalog = { path = "../crossdb-catalog" }
 crossdb-bind = { path = "../crossdb-bind" }
 # DB 11's metrics registry, for the planning metrics (DB 46 decision 12). Platform layer.
 crossdb-diag = { path = "../crossdb-diag" }
+# The metrics' `construct` attribute and its histograms (JAM-1057 decision 25cp). Query layer.
+crossdb-crossql = { path = "../crossdb-crossql" }
 
 [dev-dependencies]
-# Binding and lowering the golden files' statements.
-crossdb-crossql = { path = "../crossdb-crossql" }
+# Lowering the golden files' statements.
 crossdb-lower = { path = "../crossdb-lower" }

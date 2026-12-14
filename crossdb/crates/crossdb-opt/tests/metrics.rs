@@ -62,8 +62,22 @@ fn refusals_exemptions_explains_and_durations_are_recorded() {
         get("crossql.plan.explain", vec![Field::new("analyze", "true")]),
         Some(MetricValue::Counter(2))
     );
-    match get("crossql.plan.duration", vec![Field::new("kind", "query")]) {
-        Some(MetricValue::Histogram(h)) => assert_eq!(h.count, 8),
-        v => panic!("{v:?}"),
+    // By kind and construct (JAM-1057 decision 25cp): an EXPLAIN keeps its statement's kind, and is `explain`.
+    for construct in ["query", "explain"] {
+        match get(
+            "crossql.plan.duration",
+            vec![
+                Field::new("kind", "query"),
+                Field::new("construct", construct),
+            ],
+        ) {
+            Some(MetricValue::Histogram(h)) => assert_eq!(h.count, 4, "{construct}"),
+            v => panic!("{construct}: {v:?}"),
+        }
     }
+    let durations = snap
+        .iter()
+        .filter(|p| p.descriptor.name == "crossql.plan.duration")
+        .count();
+    assert_eq!(durations, 2);
 }

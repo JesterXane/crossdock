@@ -3,26 +3,28 @@
 //!
 //! | Name | Kind | Unit | Attributes |
 //! | -- | -- | -- | -- |
-//! | `crossql.plan.duration` | exponential histogram, scale 3 | `ns` | `kind` |
+//! | `crossql.plan.duration` | exponential histogram, scale 3 | `ns` | `kind`, `construct` |
 //! | `crossql.plan.refused` | counter | `{statement}` | `table` |
 //! | `crossql.plan.exempt` | counter | `{read}` | `table`, `path` |
 //! | `crossql.plan.explain` | counter | `{statement}` | `analyze` |
 //!
-//! `kind` is the statement's kind: `query`, `change`, `ddl`, `transaction` or `session`. A statement refused under
+//! `kind` is the statement's kind: `query`, `change`, `ddl`, `transaction` or `session`. `construct` is the
+//! statement's [`Construct`](crossdb_crossql::construct::Construct) (JAM-1057 decision 25cp). A statement refused under
 //! `SCAN POLICY FORBID` counts once, under the table its error names. Each exempt full scan of a statement that runs
 //! counts once. `analyze` is `true` for `EXPLAIN ANALYZE` and `false` for `EXPLAIN` (DB 46b decision 8); an
 //! `EXPLAIN ANALYZE` the scan policy refuses counts as refused, not as an EXPLAIN. A series appears once it has a
 //! value.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use crossdb_bind::ScanPolicy;
 use crossdb_bind::bound::{Kind, Statement};
 use crossdb_catalog::Catalog;
+use crossdb_crossql::construct::ConstructHistograms;
 use crossdb_diag::error::Field;
-use crossdb_diag::metrics::{Descriptor, Histogram, MetricPoint, MetricValue, MetricsRegistry};
+use crossdb_diag::metrics::{Descriptor, MetricPoint, MetricValue, MetricsRegistry};
 use crossdb_ir::Ir;
 
 use crate::build::PlanError;
@@ -74,8 +76,8 @@ struct Counts {
 }
 
 struct Shared {
-    durations: [OnceLock<Histogram>; KINDS.len()],
-    shards: usize,
+    /// Per statement kind, one histogram per construct.
+    durations: [ConstructHistograms; KINDS.len()],
     /// Refusals, exemptions and EXPLAINs are rare next to plans, so one lock is enough for them.
     counts: Mutex<Counts>,
 }
@@ -83,13 +85,7 @@ struct Shared {
 impl Shared {
     fn points(&self, out: &mut Vec<MetricPoint>) {
         for (k, h) in self.durations.iter().enumerate() {
-            if let Some(h) = h.get() {
-                out.push(MetricPoint {
-                    descriptor: DURATION,
-                    attributes: vec![Field::new("kind", KINDS[k])],
-                    value: MetricValue::Histogram(h.snapshot()),
-                });
-            }
+            h.points(&DURATION, &[Field::new("kind", KINDS[k])], out);
         }
         let c = self.counts.lock().unwrap_or_else(|p| p.into_inner());
         for (t, n) in &c.refused {
@@ -130,8 +126,9 @@ impl PlanMetrics {
     /// Registers the planning metrics in `registry`.
     pub fn new(registry: &MetricsRegistry) -> PlanMetrics {
         let shared = Arc::new(Shared {
-            durations: std::array::from_fn(|_| OnceLock::new()),
-            shards: registry.shards(),
+            durations: std::array::from_fn(|_| {
+                ConstructHistograms::new(HISTOGRAM_SCALE, registry.shards())
+            }),
             counts: Mutex::new(Counts::default()),
         });
         let source = Arc::clone(&shared);
@@ -153,9 +150,7 @@ pub fn plan_observed(
     let r = plan_statement(st, ir, catalog, policy);
     let nanos = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
     let s = &metrics.shared;
-    s.durations[kind_index(&st.kind)]
-        .get_or_init(|| Histogram::new(HISTOGRAM_SCALE, s.shards))
-        .record(shard, nanos);
+    s.durations[kind_index(&st.kind)].record(st.construct, shard, nanos);
     let mut c = s.counts.lock().unwrap_or_else(|p| p.into_inner());
     match &r {
         Ok(Planned::Explain(_)) => c.explain[0] += 1,

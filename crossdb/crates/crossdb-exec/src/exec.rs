@@ -755,7 +755,9 @@ impl<'a> Exec<'a> {
                         match b.value(0, r)? {
                             Some(Value::Int64(id)) => ids.push(id),
                             _ => {
-                                return Err(ExecError::internal("a scan gave a row with no row id"));
+                                return Err(ExecError::internal(
+                                    "a scan gave a row with no row id",
+                                ));
                             }
                         }
                     }
