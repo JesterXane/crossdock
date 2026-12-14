@@ -55,11 +55,11 @@ pub(crate) struct Member {
 pub struct PlaceOptions {
     /// The most leaves one re-placement takes (decision 161). Default 256.
     pub max_leaves: usize,
-    /// Swap rounds per bisection level, at most (decision 160). Default 20.
+    /// Fiduccia-Mattheyses passes per bisection level, at most (decisions 160 and 277). Default 20.
     pub iterations: u32,
     /// How full the fresh leaves are loaded, in percent. Default 90.
     pub fill_percent: u8,
-    /// The seed of the bisection's shuffles (decision 37). Default 0.
+    /// The seed of the bisection's coarsening order and start vertices (decisions 37 and 276). Default 0.
     pub seed: u64,
 }
 

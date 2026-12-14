@@ -423,6 +423,62 @@ fn a_bulk_load_builds_the_same_entries_filled_to_the_fill_factor() {
 }
 
 #[test]
+fn replacing_a_range_of_a_root_leaf_with_many_leaves_of_entries_splits_the_new_root() {
+    let db = open(&scratch("replace-root"));
+    let mut w = Writer::new(&db.cache, 1);
+    let t = Btree::create(&mut w, 12, LeafKind::Secondary).unwrap();
+    for n in 0..10u32 {
+        t.insert(&mut w, &key(n * 1_000), &uid(u64::from(n)))
+            .unwrap();
+    }
+    // The range's 30,000 entries take hundreds of leaves: more separators than one inner node routes.
+    let entries: Vec<_> = (0..30_000u32)
+        .map(|n| (key(n), value(u64::from(n), 8)))
+        .collect();
+    let old = t
+        .replace_range(&mut w, b"key-", None, &entries, &[], 90)
+        .unwrap();
+    assert_eq!(old.len(), 10);
+    let shape = t.check(&w).unwrap();
+    assert_eq!(shape.entries, 30_000);
+    assert!(shape.height >= 3, "{shape:?}");
+    assert_eq!(all(&t, &w), entries);
+}
+
+#[test]
+fn replacing_a_range_that_ends_inside_a_leaf_loads_that_leaf_its_share() {
+    let db = open(&scratch("replace-tail"));
+    let mut w = Writer::new(&db.cache, 1);
+    let t = Btree::create(&mut w, 12, LeafKind::Secondary).unwrap();
+    for n in 0..3_000u32 {
+        t.insert(&mut w, &key(n), &value(u64::from(n), 40)).unwrap();
+    }
+    // The range ends at key 1,503, inside a leaf that keeps its keys from 1,503 on: once the range's old entries
+    // are deleted, that leaf still starts below the range's end, and the new entries above its low fence go there.
+    let (lo, hi) = (key(500), key(1_503));
+    let entries: Vec<_> = (500..1_503u32)
+        .map(|n| {
+            let mut k = key(n);
+            k.push(b'x');
+            (k, value(u64::from(n) + 10_000, 40))
+        })
+        .collect();
+    let old = t
+        .replace_range(&mut w, &lo, Some(&hi), &entries, &[100, 400, 401, 900], 90)
+        .unwrap();
+    assert_eq!(old.len(), 1_003);
+    let shape = t.check(&w).unwrap();
+    assert_eq!(shape.entries, 3_000);
+    let mut want: Vec<_> = (0..500u32)
+        .chain(1_503..3_000)
+        .map(|n| (key(n), value(u64::from(n), 40)))
+        .collect();
+    want.extend(entries);
+    want.sort();
+    assert_eq!(all(&t, &w), want);
+}
+
+#[test]
 fn a_reader_pinned_before_a_commit_keeps_the_tree_it_saw() {
     let db = open(&scratch("snapshot"));
     // Transaction 1 builds a tree and commits it as the writer.

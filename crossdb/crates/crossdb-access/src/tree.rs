@@ -1341,12 +1341,10 @@ impl Btree {
                 right: None,
                 first_child: Some(ids[0]),
             };
-            let routes: Vec<Entry> = seps
-                .iter()
-                .zip(&ids[1..])
-                .map(|(s, c)| (s.clone(), child_value(*c)))
-                .collect();
-            return self.put(w, id, &root, &routes);
+            // The root starts with its first child only; the separators go in one at a time, so a root that
+            // cannot route every new leaf splits as on an insert.
+            self.put(w, id, &root, &[])?;
+            return self.insert_separators(w, seps.into_iter().zip(ids[1..].iter().copied()));
         }
         let mut ids = vec![id];
         for _ in 1..k {
@@ -1808,10 +1806,10 @@ impl Btree {
 
     /// Replaces the entries in `[lo, hi)` (`hi` of `None` is the end of the key space) with `entries`, which are in
     /// strictly increasing key order inside the range: the old entries are deleted, then the new ones are loaded into
-    /// fresh leaves at the leaf that now holds the range, packed in order to `fill_percent` of a node (10 to 100),
-    /// with their separators inserted into the parent (decision 159). A new leaf starts at the range's first entry,
-    /// after its last, and at each index in `breaks` (the bisection's parts), so the leaf's own entries outside the
-    /// range keep leaves of their own and each part starts a leaf. Returns the old entries.
+    /// fresh leaves at each leaf that now holds part of the range, packed in order to `fill_percent` of a node (10 to
+    /// 100), with their separators inserted into the parent (decision 159). A new leaf starts at the range's first
+    /// entry in each such leaf, after its last, and at each index in `breaks` (the bisection's parts), so a leaf's own
+    /// entries outside the range keep leaves of their own and each part starts a leaf. Returns the old entries.
     pub fn replace_range<W: PagesMut>(
         &self,
         w: &mut W,
@@ -1857,59 +1855,74 @@ impl Btree {
         if entries.is_empty() {
             return Ok(old);
         }
-        let path = loop {
-            let path = self.descend(w, lo)?;
-            let leaf = path.last().expect("not empty").id;
-            if !compressed(&self.read(w, leaf)?) {
-                break path;
+        // The leaves left in the range after the deletes each take the entries inside their fences: the leaf that
+        // holds the range's start need not reach its end, when a leaf inside the range kept entries of its own.
+        let mut at = 0;
+        while at < entries.len() {
+            let first = entries[at].0.as_slice();
+            let path = loop {
+                let path = self.descend(w, first)?;
+                let leaf = path.last().expect("not empty").id;
+                if !compressed(&self.read(w, leaf)?) {
+                    break path;
+                }
+                self.expand(w, &path)?;
+            };
+            let id = path.last().expect("not empty").id;
+            let bytes = self.read(w, id)?;
+            let n = node(&bytes);
+            let spec = spec_of(&n);
+            let here = entries_of(&n);
+            drop(bytes);
+            let end = match &spec.high {
+                Some(h) => at + entries[at..].partition_point(|(k, _)| k < h),
+                None => entries.len(),
+            };
+            let group = &entries[at..end];
+            let split = here.partition_point(|(k, _)| k.as_slice() < first);
+            let mut all = here[..split].to_vec();
+            all.extend(group.iter().cloned());
+            all.extend(here[split..].iter().cloned());
+            // A new leaf starts where the range's entries start and end in this leaf, and at each break.
+            let mut starts: std::collections::BTreeSet<usize> = breaks
+                .iter()
+                .filter(|&&b| b >= at && b <= end)
+                .map(|&b| split + b - at)
+                .collect();
+            starts.insert(split);
+            starts.insert(split + group.len());
+            // Leaves are filled to `fill_percent` of their space as stored (decision 274): each chunk's entries are
+            // sized under the prefix its low fence shares with every key so far, as the bulk loader sizes them.
+            let limit = self.fill_limit(fill_percent);
+            let mut chunks: Vec<Vec<Entry>> = vec![Vec::new()];
+            let mut used = 0;
+            let mut low = spec.low.clone();
+            let mut prefix = low.as_ref().map_or(0, Vec::len);
+            for (i, e) in all.into_iter().enumerate() {
+                let cur = chunks.last().expect("not empty");
+                let p = low
+                    .as_ref()
+                    .map_or(0, |l| prefix.min(common_prefix(l, &e.0)));
+                if p < prefix {
+                    prefix = p;
+                    used = cur.iter().map(|(k, v)| stored_size(k, v, p)).sum();
+                }
+                let size = stored_size(&e.0, &e.1, prefix);
+                let forced = starts.contains(&i);
+                if (forced || used + size > limit) && !cur.is_empty() {
+                    let sep = shortest_separator(&cur.last().expect("not empty").0, &e.0);
+                    prefix = common_prefix(&sep, &e.0);
+                    low = Some(sep);
+                    chunks.push(Vec::new());
+                    used = 0;
+                }
+                used += stored_size(&e.0, &e.1, prefix);
+                chunks.last_mut().expect("not empty").push(e);
             }
-            self.expand(w, &path)?;
-        };
-        let id = path.last().expect("not empty").id;
-        let bytes = self.read(w, id)?;
-        let n = node(&bytes);
-        let spec = spec_of(&n);
-        let here = entries_of(&n);
-        drop(bytes);
-        let split = here.partition_point(|(k, _)| k.as_slice() < lo);
-        let mut all = here[..split].to_vec();
-        all.extend(entries.iter().cloned());
-        all.extend(here[split..].iter().cloned());
-        // A new leaf starts where the range starts and ends, and at each break.
-        let mut starts: std::collections::BTreeSet<usize> =
-            breaks.iter().map(|b| split + b).collect();
-        starts.insert(split);
-        starts.insert(split + entries.len());
-        // Leaves are filled to `fill_percent` of their space as stored (decision 274): each chunk's entries are sized
-        // under the prefix its low fence shares with every key so far, as the bulk loader sizes them.
-        let limit = self.fill_limit(fill_percent);
-        let mut chunks: Vec<Vec<Entry>> = vec![Vec::new()];
-        let mut used = 0;
-        let mut low = spec.low.clone();
-        let mut prefix = low.as_ref().map_or(0, Vec::len);
-        for (i, e) in all.into_iter().enumerate() {
-            let cur = chunks.last().expect("not empty");
-            let p = low
-                .as_ref()
-                .map_or(0, |l| prefix.min(common_prefix(l, &e.0)));
-            if p < prefix {
-                prefix = p;
-                used = cur.iter().map(|(k, v)| stored_size(k, v, p)).sum();
-            }
-            let size = stored_size(&e.0, &e.1, prefix);
-            let forced = starts.contains(&i);
-            if (forced || used + size > limit) && !cur.is_empty() {
-                let sep = shortest_separator(&cur.last().expect("not empty").0, &e.0);
-                prefix = common_prefix(&sep, &e.0);
-                low = Some(sep);
-                chunks.push(Vec::new());
-                used = 0;
-            }
-            used += stored_size(&e.0, &e.1, prefix);
-            chunks.last_mut().expect("not empty").push(e);
+            let chunks = fit_chunks(id, &spec, chunks);
+            self.replace_leaf(w, &path, spec, chunks)?;
+            at = end;
         }
-        let chunks = fit_chunks(id, &spec, chunks);
-        self.replace_leaf(w, &path, spec, chunks)?;
         Ok(old)
     }
 

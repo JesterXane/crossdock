@@ -1,32 +1,47 @@
-//! Recursive graph bisection (DB 18 decisions 37 and 160), after Dhulipala, Kabiljo, Karrer, Ottaviano, Pupyrev and
-//! Shalita, "Compressing Graphs and Indexes with Recursive Graph Bisection", KDD 2016.
+//! Multilevel recursive bisection (DB 18 decisions 37, 160 and 275 to 277), after Karypis and Kumar, "A Fast and
+//! High Quality Multilevel Scheme for Partitioning Irregular Graphs" (SIAM J. Sci. Comput. 20(1), 1998).
 //!
-//! The vertices are ordered so that neighbours sit close together. Each vertex is also a "query" over its neighbours,
-//! as the paper does for graph reordering, and over itself, weighted as its strongest edge: without that, the cost
-//! only brings together vertices with neighbours in common, and two records joined by one edge could stay apart. A set is split in half, and for up to `iterations` rounds the vertices of
-//! each half are ranked by how much moving them to the other half would lower the cost. The cost is
-//! `Σ_q d₁ log₂(n₁ / (d₁ + 1)) + d₂ log₂(n₂ / (d₂ + 1))` over the queries, with `d` a query's weighted neighbours in
-//! each half. Pairs are swapped while the two gains sum above zero. A vertex is not paired with its own neighbour
-//! (the two would trade places and keep their edge cut) but with the next vertex of the other half that is not, among
-//! the next 16, and a swap that does not lower the cost as counted after the swaps before it is skipped (two vertices
-//! with the same neighbours would only trade places). A round with no swap ends the level. Each half is then ordered the same way, until a part has at most `part_size` vertices. As in the paper, each split starts from a
-//! random half: a seeded shuffle (xorshift64*), since a symmetric start makes every gain equal and whole halves swap
-//! back and forth. A set with no edges among its vertices is not split but cut into parts of `part_size` in input order, and a final part keeps the input order, so
-//! records nothing pulls together stay where they were. Ties go to the smaller vertex: the result depends only on the
-//! input and the seed (decision 37).
+//! The vertices are ordered so that records read together share a part, and a part is the records of one leaf. A
+//! set is split in two halves that minimise the weighted edge cut between them (decision 275), then each half is
+//! split the same way, until a part has at most `part_size` vertices. Nested halves keep related parts near each
+//! other. One split has three phases:
+//!
+//! 1. **Coarsening** (decision 276). Heavy-edge matching: each pass visits the vertices in a seeded random order
+//!    (xorshift64*) and matches each unmatched vertex with its unmatched neighbour on the heaviest edge, so long as
+//!    the merged vertex weighs at most `part_size` and always fits one leaf. Matched pairs become one vertex whose
+//!    weight is the sum of theirs, with their edges merged. Passes stop at [`COARSEST`] vertices or fewer, or when a
+//!    pass shrinks the graph by less than 5%.
+//! 2. **Initial split** (decision 277). Greedy graph growing on the coarsest graph from [`TRIES`] seeded start
+//!    vertices: a half grows by the vertex whose move lowers the cut most, until it holds half the weight. Each try
+//!    is refined (below) and the lowest cut is kept; ties go to the earlier try.
+//! 3. **Refinement** (decision 277). The split is projected to each finer graph in turn, back up to the records, and
+//!    refined there with Fiduccia-Mattheyses passes (at most `iterations` per level): the vertex whose move lowers
+//!    the cut most, among those whose move keeps the balance, moves and is locked; after the pass, the moves are
+//!    rolled back to the prefix with the lowest cut. A pass that lowers nothing ends the level.
+//!
+//! Each half holds at most half the weight plus 3%, or plus the heaviest coarsest vertex if that is more, and never
+//! all of it, so recursion still ends. A set with no edges among its vertices is not split but cut into parts of
+//! `part_size` in input order, and a final part keeps the input order, so records nothing pulls together stay where
+//! they were. Ties go to the smaller vertex: the result depends only on the input and the seed (decision 37).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeSet;
 
-/// The bisection's parameters (decision 160).
+/// The bisection's parameters (decisions 160 and 277).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BisectOptions {
-    /// Swap rounds per level, at most. Default 20.
+    /// Fiduccia-Mattheyses passes per level, at most. Default 20.
     pub iterations: u32,
-    /// A part this small is not split further: the records of one leaf.
+    /// A part this small is not split further: the records of one leaf. No coarse vertex weighs more.
     pub part_size: usize,
-    /// The seed of the shuffles that start each split.
+    /// The seed of the shuffles that order coarsening and pick the growing's start vertices.
     pub seed: u64,
 }
+
+/// Coarsening stops at this many vertices or fewer (decision 276).
+pub const COARSEST: usize = 64;
+
+/// Start vertices tried by graph growing (decision 277).
+pub const TRIES: usize = 4;
 
 /// An order of vertices `0..n` (the vertex at each position) for undirected weighted `edges`.
 pub fn bisect(n: usize, edges: &[(u32, u32, u64)], options: BisectOptions) -> Vec<u32> {
@@ -40,26 +55,19 @@ pub fn bisect_parts(
     edges: &[(u32, u32, u64)],
     options: BisectOptions,
 ) -> (Vec<u32>, Vec<usize>) {
-    let mut adj: Vec<Vec<(u32, f64)>> = vec![Vec::new(); n];
+    let mut adj: Vec<Vec<(u32, u64)>> = vec![Vec::new(); n];
     for &(a, b, w) in edges {
         if a == b || a as usize >= n || b as usize >= n || w == 0 {
             continue;
         }
-        adj[a as usize].push((b, w as f64));
-        adj[b as usize].push((a, w as f64));
-    }
-    // Each vertex is in its own query, weighted as its strongest edge: the cost then keeps an edge's two ends
-    // together, not only vertices with neighbours in common.
-    for (v, list) in adj.iter_mut().enumerate() {
-        if let Some(top) = list.iter().map(|&(_, w)| w).reduce(f64::max) {
-            list.push((v as u32, top));
-        }
+        adj[a as usize].push((b, w));
+        adj[b as usize].push((a, w));
     }
     let mut ids: Vec<u32> = (0..n as u32).collect();
-    let mut side = vec![0u8; n];
+    let mut local = vec![u32::MAX; n];
     let mut rng = options.seed | 1;
     let mut lens = Vec::new();
-    split(&adj, &mut ids, &mut side, options, &mut rng, &mut lens);
+    split(&adj, &mut ids, &mut local, options, &mut rng, &mut lens);
     let mut starts = Vec::with_capacity(lens.len());
     let mut at = 0;
     for len in lens {
@@ -77,24 +85,223 @@ fn next(state: &mut u64) -> u64 {
     state.wrapping_mul(0x2545_f491_4f6c_dd1d)
 }
 
-/// How many vertices of the other half a vertex is tried against for a swap.
-const PAIRING: usize = 16;
+/// A seeded Fisher-Yates permutation of `0..n`.
+fn shuffled(n: usize, rng: &mut u64) -> Vec<u32> {
+    let mut order: Vec<u32> = (0..n as u32).collect();
+    for i in (1..n).rev() {
+        let j = (next(rng) % (i as u64 + 1)) as usize;
+        order.swap(i, j);
+    }
+    order
+}
 
-fn cost(d1: f64, d2: f64, n1: f64, n2: f64) -> f64 {
-    let part = |d: f64, n: f64| {
-        if d <= 0.0 {
-            0.0
-        } else {
-            d * (n / (d + 1.0)).log2()
+/// One level of a split: vertex weights and merged, sorted adjacency lists.
+struct Graph {
+    weight: Vec<u64>,
+    adj: Vec<Vec<(u32, u64)>>,
+}
+
+impl Graph {
+    fn len(&self) -> usize {
+        self.weight.len()
+    }
+
+    /// The weighted edge cut of a split.
+    fn cut(&self, side: &[bool]) -> u64 {
+        let mut cut = 0;
+        for (v, list) in self.adj.iter().enumerate() {
+            for &(u, w) in list {
+                if (u as usize) > v && side[u as usize] != side[v] {
+                    cut += w;
+                }
+            }
         }
-    };
-    part(d1, n1) + part(d2, n2)
+        cut
+    }
+}
+
+/// Sums the weights of repeated neighbours in each list, sorted by neighbour.
+fn merged(mut list: Vec<(u32, u64)>) -> Vec<(u32, u64)> {
+    list.sort_unstable();
+    let mut out: Vec<(u32, u64)> = Vec::with_capacity(list.len());
+    for (u, w) in list {
+        match out.last_mut() {
+            Some(last) if last.0 == u => last.1 += w,
+            _ => out.push((u, w)),
+        }
+    }
+    out
+}
+
+/// One heavy-edge matching pass: the coarser graph and each vertex's coarse vertex, or `None` when the pass would
+/// shrink the graph by less than 5%.
+fn coarsen(g: &Graph, cap: u64, rng: &mut u64) -> Option<(Graph, Vec<u32>)> {
+    let n = g.len();
+    let mut map = vec![u32::MAX; n];
+    let mut count = 0u32;
+    for v in shuffled(n, rng) {
+        let v = v as usize;
+        if map[v] != u32::MAX {
+            continue;
+        }
+        let mut best: Option<(u64, u32)> = None;
+        for &(u, w) in &g.adj[v] {
+            if map[u as usize] != u32::MAX || g.weight[v] + g.weight[u as usize] > cap {
+                continue;
+            }
+            if best.is_none_or(|(bw, bu)| w > bw || (w == bw && u < bu)) {
+                best = Some((w, u));
+            }
+        }
+        map[v] = count;
+        if let Some((_, u)) = best {
+            map[u as usize] = count;
+        }
+        count += 1;
+    }
+    let m = count as usize;
+    if m * 20 > n * 19 {
+        return None;
+    }
+    let mut weight = vec![0u64; m];
+    let mut lists: Vec<Vec<(u32, u64)>> = vec![Vec::new(); m];
+    for v in 0..n {
+        let c = map[v];
+        weight[c as usize] += g.weight[v];
+        for &(u, w) in &g.adj[v] {
+            let cu = map[u as usize];
+            if cu != c {
+                lists[c as usize].push((cu, w));
+            }
+        }
+    }
+    let adj = lists.into_iter().map(merged).collect();
+    Some((Graph { weight, adj }, map))
+}
+
+/// The cut lowered by moving `v` to the other half: its edges across minus its edges within.
+fn gain(g: &Graph, side: &[bool], v: usize) -> i64 {
+    g.adj[v]
+        .iter()
+        .map(|&(u, w)| {
+            if side[u as usize] != side[v] {
+                w as i64
+            } else {
+                -(w as i64)
+            }
+        })
+        .sum()
+}
+
+/// Fiduccia-Mattheyses refinement of `side` (true is the second half), keeping each half at most `limit` in weight.
+fn refine(g: &Graph, side: &mut [bool], limit: u64, passes: u32) {
+    let n = g.len();
+    let total: u64 = g.weight.iter().sum();
+    for _ in 0..passes {
+        let mut second: u64 = (0..n).filter(|&v| side[v]).map(|v| g.weight[v]).sum();
+        let mut gains: Vec<i64> = (0..n).map(|v| gain(g, side, v)).collect();
+        // Ordered by highest gain, then smallest vertex.
+        let mut queue: BTreeSet<(i64, u32)> = (0..n).map(|v| (-gains[v], v as u32)).collect();
+        let mut locked = vec![false; n];
+        let mut moves: Vec<u32> = Vec::new();
+        let (mut sum, mut best, mut best_at) = (0i64, 0i64, 0usize);
+        loop {
+            // The best vertex whose move keeps the balance; vertices that cannot move now are passed over.
+            let pick = queue.iter().copied().find(|&(_, v)| {
+                let w = g.weight[v as usize];
+                if side[v as usize] {
+                    total - second + w <= limit
+                } else {
+                    second + w <= limit
+                }
+            });
+            let Some((neg, v)) = pick else { break };
+            queue.remove(&(neg, v));
+            let v = v as usize;
+            locked[v] = true;
+            side[v] = !side[v];
+            if side[v] {
+                second += g.weight[v];
+            } else {
+                second -= g.weight[v];
+            }
+            sum -= neg;
+            moves.push(v as u32);
+            if sum > best {
+                best = sum;
+                best_at = moves.len();
+            }
+            for &(u, w) in &g.adj[v] {
+                let u = u as usize;
+                if locked[u] {
+                    continue;
+                }
+                queue.remove(&(-gains[u], u as u32));
+                // `u` and `v` were on the same side before the move if they are on different sides now.
+                let delta = 2 * w as i64;
+                gains[u] += if side[u] != side[v] { delta } else { -delta };
+                queue.insert((-gains[u], u as u32));
+            }
+        }
+        for &v in &moves[best_at..] {
+            side[v as usize] = !side[v as usize];
+        }
+        if best <= 0 {
+            break;
+        }
+    }
+}
+
+/// Greedy graph growing: the first half starts at `start` and takes the boundary vertex that lowers the cut most,
+/// while it fits, until it holds half the weight. When no boundary vertex is left, the next vertex in index order
+/// that fits is taken.
+fn grow(g: &Graph, start: usize, limit: u64) -> Vec<bool> {
+    let n = g.len();
+    let total: u64 = g.weight.iter().sum();
+    let half = total.div_ceil(2);
+    let fits = |first: u64, w: u64| first + w <= limit && first + w < total;
+    // `true` is the second half: everything starts there.
+    let mut side = vec![true; n];
+    let mut gains: Vec<i64> = (0..n).map(|v| gain(g, &side, v)).collect();
+    let mut frontier: BTreeSet<(i64, u32)> = BTreeSet::new();
+    frontier.insert((-gains[start], start as u32));
+    let mut first = 0u64;
+    let mut scan = 0usize;
+    while first < half {
+        let pick = match frontier
+            .iter()
+            .copied()
+            .find(|&(_, v)| fits(first, g.weight[v as usize]))
+        {
+            Some((_, v)) => Some(v as usize),
+            None => {
+                while scan < n && !(side[scan] && fits(first, g.weight[scan])) {
+                    scan += 1;
+                }
+                (scan < n).then_some(scan)
+            }
+        };
+        let Some(v) = pick else { break };
+        frontier.remove(&(-gains[v], v as u32));
+        side[v] = false;
+        first += g.weight[v];
+        for &(u, w) in &g.adj[v] {
+            let u = u as usize;
+            if !side[u] {
+                continue;
+            }
+            frontier.remove(&(-gains[u], u as u32));
+            gains[u] += 2 * w as i64;
+            frontier.insert((-gains[u], u as u32));
+        }
+    }
+    side
 }
 
 fn split(
-    adj: &[Vec<(u32, f64)>],
+    adj: &[Vec<(u32, u64)>],
     ids: &mut [u32],
-    side: &mut [u8],
+    local: &mut [u32],
     options: BisectOptions,
     rng: &mut u64,
     parts: &mut Vec<usize>,
@@ -102,152 +309,85 @@ fn split(
     if ids.is_empty() {
         return;
     }
-    if ids.len() <= options.part_size.max(1) {
+    let size = options.part_size.max(1);
+    if ids.len() <= size {
         ids.sort_unstable();
         parts.push(ids.len());
         return;
     }
-    // Nothing to pull together: keep the input order.
-    for &v in ids.iter() {
-        side[v as usize] = 3;
+    // The set's own graph: vertex i is ids[i], with only the edges inside the set.
+    for (i, &v) in ids.iter().enumerate() {
+        local[v as usize] = i as u32;
     }
-    let linked = ids.iter().any(|&v| {
-        adj[v as usize]
-            .iter()
-            .any(|&(q, _)| q != v && side[q as usize] == 3)
-    });
+    let lists: Vec<Vec<(u32, u64)>> = ids
+        .iter()
+        .map(|&v| {
+            adj[v as usize]
+                .iter()
+                .filter(|&&(u, _)| local[u as usize] != u32::MAX)
+                .map(|&(u, w)| (local[u as usize], w))
+                .collect()
+        })
+        .collect();
     for &v in ids.iter() {
-        side[v as usize] = 0;
+        local[v as usize] = u32::MAX;
     }
-    if !linked {
+    if lists.iter().all(Vec::is_empty) {
         ids.sort_unstable();
         // Nothing pulls these records together or apart: leaf-sized parts in their input order.
-        for chunk in ids.chunks(options.part_size.max(1)) {
+        for chunk in ids.chunks(size) {
             parts.push(chunk.len());
         }
         return;
     }
-    // A random starting half (Fisher-Yates with the seeded sequence).
-    for i in (1..ids.len()).rev() {
-        let j = (next(rng) % (i as u64 + 1)) as usize;
-        ids.swap(i, j);
-    }
-    let mid = ids.len() / 2;
-    let (n1, n2) = (mid as f64, (ids.len() - mid) as f64);
-    for _ in 0..options.iterations {
-        for (i, &v) in ids.iter().enumerate() {
-            side[v as usize] = if i < mid { 1 } else { 2 };
-        }
-        // Each query's weighted neighbours in either half.
-        let mut deg: HashMap<u32, (f64, f64)> = HashMap::new();
-        for &v in ids.iter() {
-            for &(q, w) in &adj[v as usize] {
-                let d = deg.entry(q).or_insert((0.0, 0.0));
-                if side[v as usize] == 1 {
-                    d.0 += w;
-                } else {
-                    d.1 += w;
-                }
-            }
-        }
-        let gain = |v: u32| -> f64 {
-            let left = side[v as usize] == 1;
-            adj[v as usize]
-                .iter()
-                .map(|&(q, w)| {
-                    let (d1, d2) = deg[&q];
-                    let before = cost(d1, d2, n1, n2);
-                    let after = if left {
-                        cost(d1 - w, d2 + w, n1, n2)
-                    } else {
-                        cost(d1 + w, d2 - w, n1, n2)
-                    };
-                    before - after
-                })
-                .sum()
-        };
-        let mut left: Vec<(f64, u32)> = ids[..mid].iter().map(|&v| (gain(v), v)).collect();
-        let mut right: Vec<(f64, u32)> = ids[mid..].iter().map(|&v| (gain(v), v)).collect();
-        let by_gain = |a: &(f64, u32), b: &(f64, u32)| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1));
-        left.sort_by(by_gain);
-        right.sort_by(by_gain);
-        // Swap in gain order while the estimated gains sum above zero. A vertex is paired with the first unused
-        // vertex of the other half that is not its neighbour, among the next `PAIRING` (two neighbours swapped would
-        // keep their edge cut), and the swap is checked against the current counts first: two vertices with the
-        // same neighbours would just trade places, so a swap that does not lower the true cost is skipped.
-        let mut swaps = 0;
-        let mut used = vec![false; right.len()];
-        let mut first = 0;
-        for slot in left.iter_mut() {
-            while first < right.len() && used[first] {
-                first += 1;
-            }
-            if first == right.len() || slot.0 + right[first].0 <= 0.0 {
-                break;
-            }
-            let v = slot.1;
-            let mut tried = 0;
-            for j in first..right.len() {
-                if used[j] {
-                    continue;
-                }
-                if tried == PAIRING || slot.0 + right[j].0 <= 0.0 {
-                    break;
-                }
-                tried += 1;
-                let u = right[j].1;
-                if adj[v as usize].iter().any(|&(q, _)| q == u) {
-                    continue;
-                }
-                let mut moved: BTreeMap<u32, (f64, f64)> = BTreeMap::new();
-                for &(q, w) in &adj[v as usize] {
-                    let d = moved.entry(q).or_insert(deg[&q]);
-                    d.0 -= w;
-                    d.1 += w;
-                }
-                for &(q, w) in &adj[u as usize] {
-                    let d = moved.entry(q).or_insert(deg[&q]);
-                    d.0 += w;
-                    d.1 -= w;
-                }
-                let delta: f64 = moved
-                    .iter()
-                    .map(|(q, &(a1, a2))| {
-                        let (b1, b2) = deg[q];
-                        cost(b1, b2, n1, n2) - cost(a1, a2, n1, n2)
-                    })
-                    .sum();
-                if delta <= 1e-9 {
-                    continue;
-                }
-                for (q, d) in moved {
-                    deg.insert(q, d);
-                }
-                slot.1 = u;
-                right[j].1 = v;
-                used[j] = true;
-                swaps += 1;
-                break;
-            }
-        }
-        // Keep each half in its previous relative order, with the swapped-in vertices where the others left.
-        let keep = |half: &[u32], now: &[(f64, u32)]| -> Vec<u32> {
-            let mut members: Vec<u32> = now.iter().map(|x| x.1).collect();
-            let rank: HashMap<u32, usize> = half.iter().enumerate().map(|(i, &v)| (v, i)).collect();
-            members.sort_by_key(|v| (rank.get(v).copied().unwrap_or(usize::MAX), *v));
-            members
-        };
-        let l = keep(&ids[..mid], &left);
-        let r = keep(&ids[mid..], &right);
-        ids[..mid].copy_from_slice(&l);
-        ids[mid..].copy_from_slice(&r);
-        if swaps == 0 {
+    let mut levels = vec![Graph {
+        weight: vec![1; ids.len()],
+        adj: lists.into_iter().map(merged).collect(),
+    }];
+    let mut maps: Vec<Vec<u32>> = Vec::new();
+    while levels.last().map_or(0, Graph::len) > COARSEST {
+        let Some((coarse, map)) = coarsen(levels.last().expect("a level"), size as u64, rng) else {
             break;
+        };
+        levels.push(coarse);
+        maps.push(map);
+    }
+    let total = ids.len() as u64;
+    let coarsest = levels.last().expect("a level");
+    let heaviest = coarsest.weight.iter().copied().max().unwrap_or(1);
+    let slack = (total * 3).div_ceil(200).max(heaviest);
+    let limit = (total.div_ceil(2) + slack).min(total - 1);
+    let mut best: Option<(u64, Vec<bool>)> = None;
+    let starts = shuffled(coarsest.len(), rng);
+    for &start in starts.iter().take(TRIES) {
+        let mut side = grow(coarsest, start as usize, limit);
+        refine(coarsest, &mut side, limit, options.iterations);
+        let cut = coarsest.cut(&side);
+        if best.as_ref().is_none_or(|(c, _)| cut < *c) {
+            best = Some((cut, side));
         }
     }
+    let mut side = best.expect("a try").1;
+    for level in (0..maps.len()).rev() {
+        let map = &maps[level];
+        side = map.iter().map(|&c| side[c as usize]).collect();
+        refine(&levels[level], &mut side, limit, options.iterations);
+    }
+    // Each half keeps the set's relative order.
+    let first: Vec<u32> = (0..ids.len())
+        .filter(|&i| !side[i])
+        .map(|i| ids[i])
+        .collect();
+    let second: Vec<u32> = (0..ids.len())
+        .filter(|&i| side[i])
+        .map(|i| ids[i])
+        .collect();
+    let mid = first.len();
+    ids[..mid].copy_from_slice(&first);
+    ids[mid..].copy_from_slice(&second);
     let (a, b) = ids.split_at_mut(mid);
-    split(adj, a, side, options, rng, parts);
-    split(adj, b, side, options, rng, parts);
+    split(adj, a, local, options, rng, parts);
+    split(adj, b, local, options, rng, parts);
 }
 
 #[cfg(test)]
@@ -341,5 +481,61 @@ mod tests {
             },
         );
         assert_eq!(starts, vec![0, 4, 8]);
+    }
+
+    #[test]
+    fn heavy_pairs_of_families_far_apart_share_a_part() {
+        // 600 families of 6 vertices (a parent and 5 children, weight 1), in input order. Families 7i and 7i + 300
+        // (i = 1 to 40) are joined by an edge of weight 8 between every vertex of one and every vertex of the other,
+        // so each of the 40 pairs starts across the first split. Decision 275: no part cuts a pair.
+        const FAMILY: u32 = 6;
+        let mut edges = Vec::new();
+        for f in 0..600u32 {
+            for k in 1..FAMILY {
+                edges.push((f * FAMILY + k, f * FAMILY, 1));
+            }
+        }
+        let pairs: Vec<(u32, u32)> = (1..=40).map(|i| (7 * i - 1, 7 * i + 299)).collect();
+        for &(a, b) in &pairs {
+            for x in 0..FAMILY {
+                for y in 0..FAMILY {
+                    edges.push((a * FAMILY + x, b * FAMILY + y, 8));
+                }
+            }
+        }
+        let n = (600 * FAMILY) as usize;
+        for part_size in [36, 57, 1800] {
+            let options = BisectOptions {
+                iterations: 20,
+                part_size,
+                seed: 7,
+            };
+            let (order, starts) = bisect_parts(n, &edges, options);
+            let mut sorted = order.clone();
+            sorted.sort_unstable();
+            assert_eq!(sorted, (0..n as u32).collect::<Vec<_>>());
+            let mut part = vec![0usize; n];
+            let mut bounds = starts.clone();
+            bounds.push(n);
+            for (i, w) in bounds.windows(2).enumerate() {
+                assert!(w[1] > w[0] && w[1] - w[0] <= part_size, "part {i}: {w:?}");
+                for &v in &order[w[0]..w[1]] {
+                    part[v as usize] = i;
+                }
+            }
+            for &(a, b) in &pairs {
+                let p = part[(a * FAMILY) as usize];
+                assert!(
+                    (0..FAMILY).all(|x| part[(a * FAMILY + x) as usize] == p
+                        && part[(b * FAMILY + x) as usize] == p),
+                    "part_size {part_size}: families {a} and {b} are apart"
+                );
+            }
+            assert_eq!(
+                bisect_parts(n, &edges, options),
+                (order, starts),
+                "deterministic"
+            );
+        }
     }
 }
