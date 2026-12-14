@@ -1,9 +1,8 @@
 //! Binding a whole script: parse it, then bind each statement in order against a [`MemoryCatalog`], applying each
-//! schema statement before the next statement is bound and keeping the session (its graph) between statements.
+//! schema statement before the next statement is bound and keeping the session between statements.
 
 use crossdb_catalog::MemoryCatalog;
 use crossdb_crossql::error::Diagnostic;
-use crossdb_crossql::lex::Dialect;
 use crossdb_crossql::parse::parse;
 use crossdb_types::ty::Type;
 
@@ -42,16 +41,15 @@ impl From<BindError> for ScriptError {
     }
 }
 
-/// Parses `src` in `dialect` and binds its statements in order, applying schema statements to `catalog`.
+/// Parses `src` and binds its statements in order, applying schema statements to `catalog`.
 pub fn bind_script(
     src: &str,
-    dialect: Dialect,
     catalog: &mut MemoryCatalog,
     session: &mut Session,
     given: &[(String, Type)],
     auth: &dyn Authorizer,
 ) -> Result<Vec<Statement>, ScriptError> {
-    let script = parse(src, dialect);
+    let script = parse(src);
     if let Some(d) = script.primary() {
         return Err(ScriptError::Parse(d.clone()));
     }

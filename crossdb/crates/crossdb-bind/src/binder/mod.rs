@@ -105,14 +105,6 @@ impl Cx {
     pub fn plain() -> Cx {
         Cx::default()
     }
-
-    pub fn projection() -> Cx {
-        Cx {
-            aggregates: true,
-            windows: true,
-            ..Cx::default()
-        }
-    }
 }
 
 pub(crate) struct Binder<'a> {

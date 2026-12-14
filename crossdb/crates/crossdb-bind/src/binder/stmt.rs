@@ -14,8 +14,8 @@ use crossdb_types::ty::Type;
 
 use super::{Binder, Cx, Result, Scope, ident, name};
 use crate::bound::{
-    Action, Column, Ddl, ExprId, Kind, MergeAction, MergeWhen, ObjectRef, RelId, RelOp,
-    SessionAction, SessionItem, SetItem, Transaction, TxnAction,
+    Action, Column, Ddl, ExprId, Kind, MergeAction, MergeWhen, ObjectRef, RelId, RelOp, SetItem,
+    Transaction, TxnAction,
 };
 use crate::error::Code;
 use crate::types::{self, Ty};
@@ -966,16 +966,6 @@ impl Binder<'_> {
         })
     }
 
-    fn catalog_name(&self, r: &ast::CatalogRef) -> (Name, Span) {
-        match r {
-            ast::CatalogRef::Name(n) => (name(n), n.span),
-            ast::CatalogRef::Path { span, parts } => {
-                (Name::new(parts.iter().map(ident).collect()), *span)
-            }
-            ast::CatalogRef::Special { span, word } => (Name::simple(word.text()), *span),
-        }
-    }
-
     /// The properties an element table exposes: its columns by default, or as listed.
     fn element_properties(
         &mut self,
@@ -1081,7 +1071,7 @@ impl Binder<'_> {
         self.table_columns(t, key)
     }
 
-    fn vertex_table(&mut self, v: &ast::VertexTable) -> Result<ElementTable> {
+    fn node_table(&mut self, v: &ast::NodeTable) -> Result<ElementTable> {
         let t = self.table_named(&v.table)?;
         let alias = v
             .alias
@@ -1208,7 +1198,7 @@ impl Binder<'_> {
     }
 
     pub fn create_graph(&mut self, c: &ast::CreatePropertyGraph) -> Result<Ddl> {
-        let (gname, gspan) = self.catalog_name(&c.name);
+        let (gname, gspan) = (name(&c.name), c.name.span);
         if !c.if_not_exists
             && (self.catalog.graph(&gname).is_some() || self.catalog.index(&gname).is_some())
         {
@@ -1219,8 +1209,8 @@ impl Binder<'_> {
             ));
         }
         let mut vertices = Vec::new();
-        for v in &c.vertices {
-            vertices.push(self.vertex_table(v)?);
+        for v in &c.nodes {
+            vertices.push(self.node_table(v)?);
         }
         let mut edges = Vec::new();
         for e in &c.edges {
@@ -1240,9 +1230,9 @@ impl Binder<'_> {
             },
             if_not_exists: c.if_not_exists,
             nodes: c
-                .vertices
+                .nodes
                 .iter()
-                .map(|v| self.clause(Clause::VertexTable(v)))
+                .map(|v| self.clause(Clause::NodeTable(v)))
                 .collect(),
             edges: c
                 .edges
@@ -1256,9 +1246,9 @@ impl Binder<'_> {
         let g = self.graph_named(&name(n), n.span)?;
         let mut g = (*g).clone();
         match action {
-            ast::AlterGraphAction::AddVertexTables(vs) => {
+            ast::AlterGraphAction::AddNodeTables(vs) => {
                 for v in vs {
-                    let et = self.vertex_table(v)?;
+                    let et = self.node_table(v)?;
                     g.vertices.push(et);
                 }
             }
@@ -1439,7 +1429,7 @@ impl Binder<'_> {
         })
     }
 
-    pub fn drop(&mut self, d: &ast::Drop, span: Span) -> Result<Ddl> {
+    pub fn drop(&mut self, d: &ast::Drop, _span: Span) -> Result<Ddl> {
         Ok(match d {
             ast::Drop::Table {
                 if_exists,
@@ -1501,24 +1491,16 @@ impl Binder<'_> {
                 name: r,
                 behavior,
             } => self.drop_graph(*if_exists, r, *behavior == Some(Kw::Cascade))?,
-            ast::Drop::Graph { if_exists, name: r } => self.drop_graph(*if_exists, r, false)?,
-            ast::Drop::GraphType { .. } => {
-                return Err(self.err(
-                    Code::Graph0003,
-                    span,
-                    "GQL catalog statements aren't supported: use CREATE PROPERTY GRAPH over tables",
-                ));
-            }
-            ast::Drop::Schema { if_exists, path } => Ddl::DropSchema {
-                name: Name::new(path.iter().map(ident).collect()),
+            ast::Drop::Schema { if_exists, name: n } => Ddl::DropSchema {
+                name: name(n),
                 if_exists: *if_exists,
                 cascade: false,
             },
         })
     }
 
-    fn drop_graph(&mut self, if_exists: bool, r: &ast::CatalogRef, cascade: bool) -> Result<Ddl> {
-        let (nm, s) = self.catalog_name(r);
+    fn drop_graph(&mut self, if_exists: bool, r: &ast::Name, cascade: bool) -> Result<Ddl> {
+        let (nm, s) = (name(r), r.span);
         if self.catalog.graph(&nm).is_none() && !if_exists {
             return Err(self.err(Code::Graph0001, s, format!("no graph is named {nm}")));
         }
@@ -1567,138 +1549,6 @@ impl Binder<'_> {
             read_only,
             chain,
         }
-    }
-
-    fn catalog_ref_text(&self, r: &ast::CatalogRef) -> String {
-        let span = match r {
-            ast::CatalogRef::Name(n) => n.span,
-            ast::CatalogRef::Path { span, .. } | ast::CatalogRef::Special { span, .. } => *span,
-        };
-        self.text(span).to_owned()
-    }
-
-    fn param_text(p: &ast::Param) -> String {
-        match p {
-            ast::Param::Named { name, substituted } => {
-                format!("{}{name}", if *substituted { "$$" } else { "$" })
-            }
-            ast::Param::Positional => "?".into(),
-        }
-    }
-
-    /// Binds GQL session commands, applying the session graph to the session, and returns each command's detail.
-    pub fn session_commands(&mut self, cmds: &[ast::SessionCommand]) -> Result<Vec<SessionItem>> {
-        let mut items = Vec::new();
-        for c in cmds {
-            let item = |action, item: Option<String>| SessionItem {
-                action,
-                item,
-                value: None,
-                table: None,
-            };
-            let ine = |b: bool| if b { "IF NOT EXISTS " } else { "" };
-            items.push(match c {
-                ast::SessionCommand::Set(s) => match s {
-                    ast::SessionSet::Graph {
-                        property,
-                        parameter,
-                        graph,
-                    } => {
-                        let g = self.graph_ref(graph)?;
-                        let word = if *property { "PROPERTY GRAPH" } else { "GRAPH" };
-                        let what = match parameter {
-                            None => {
-                                self.session.graph = Some(g.name.clone());
-                                format!("{word} {}", self.catalog_ref_text(graph))
-                            }
-                            Some((if_not_exists, p)) => format!(
-                                "{word} {}{} = {}",
-                                ine(*if_not_exists),
-                                Self::param_text(p),
-                                self.catalog_ref_text(graph)
-                            ),
-                        };
-                        item(SessionAction::Set, Some(what))
-                    }
-                    ast::SessionSet::Schema(r) => item(
-                        SessionAction::Set,
-                        Some(format!("SCHEMA {}", self.catalog_ref_text(r))),
-                    ),
-                    ast::SessionSet::TimeZone(l) => {
-                        let text: Vec<&str> = l.parts.iter().map(|p| self.text(*p)).collect();
-                        item(
-                            SessionAction::Set,
-                            Some(format!("TIME ZONE {}", text.join(" "))),
-                        )
-                    }
-                    ast::SessionSet::Value {
-                        if_not_exists,
-                        parameter,
-                        ty,
-                        value,
-                    } => {
-                        let x =
-                            self.with_scope(Scope::default(), |b| b.expr(*value, Cx::plain()))?;
-                        if let Some(t) = ty {
-                            let t = self.ast_type(*t)?;
-                            self.assign(x, &t)?;
-                        } else if *self.ty(x) == Ty::Unknown {
-                            self.set_type(x, &Type::Text);
-                        }
-                        SessionItem {
-                            action: SessionAction::Set,
-                            item: Some(format!(
-                                "VALUE {}{}",
-                                ine(*if_not_exists),
-                                Self::param_text(parameter)
-                            )),
-                            value: Some(x),
-                            table: None,
-                        }
-                    }
-                    ast::SessionSet::Table {
-                        if_not_exists,
-                        parameter,
-                        body,
-                    } => {
-                        let r = self.with_scope(Scope::default(), |b| b.gql_body(body))?;
-                        SessionItem {
-                            action: SessionAction::Set,
-                            item: Some(format!(
-                                "TABLE {}{}",
-                                ine(*if_not_exists),
-                                Self::param_text(parameter)
-                            )),
-                            value: None,
-                            table: Some(r),
-                        }
-                    }
-                },
-                ast::SessionCommand::Reset { words, parameter } => {
-                    let graph = words.iter().any(|w| w.text() == "GRAPH");
-                    let all = parameter.is_none()
-                        && (words.is_empty()
-                            || words
-                                .iter()
-                                .any(|w| matches!(w.text(), "ALL" | "CHARACTERISTICS")));
-                    if graph || all {
-                        self.session.graph = None;
-                    }
-                    let mut parts: Vec<String> =
-                        words.iter().map(|w| w.text().to_owned()).collect();
-                    parts.extend(parameter.iter().map(Self::param_text));
-                    item(
-                        SessionAction::Reset,
-                        (!parts.is_empty()).then(|| parts.join(" ")),
-                    )
-                }
-                ast::SessionCommand::Close => {
-                    self.session.graph = None;
-                    item(SessionAction::Close, None)
-                }
-            });
-        }
-        Ok(items)
     }
 }
 

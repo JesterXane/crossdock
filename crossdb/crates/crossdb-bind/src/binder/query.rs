@@ -60,49 +60,6 @@ impl Binder<'_> {
         }
     }
 
-    /// `ORDER BY` over a relation's output columns (a set operation, `VALUES`, `FROM` alone).
-    pub fn order_outputs(&mut self, r: RelId, specs: &[ast::SortSpec]) -> Result<RelId> {
-        let scope = Scope {
-            entries: self.entries(r, None, None),
-            ..Scope::default()
-        };
-        let keys = self.with_scope(scope, |b| {
-            let mut keys = Vec::new();
-            for s in specs {
-                let e = match b.position(s.expr, r)? {
-                    Some(i) => b.output_ref(r, i, b.ast.span(s.expr)),
-                    None => b.expr(s.expr, Cx::plain())?,
-                };
-                b.sortable(e)?;
-                keys.push((e, s.ascending.unwrap_or(true), s.nulls_first));
-            }
-            Ok(keys)
-        })?;
-        Ok(self.sort(r, keys))
-    }
-
-    /// An `ORDER BY n`: the output position, or `CQ-QRY-0005` when out of range. `None` when not an integer literal.
-    fn position(&self, e: ast::Id<ast::Expr>, r: RelId) -> Result<Option<usize>> {
-        if let ast::Expr::Literal(l) = &self.ast[e]
-            && l.kind == ast::LiteralKind::Exact
-        {
-            let span = self.ast.span(e);
-            let n = self.columns(r).len();
-            return match self.text(span).parse::<usize>() {
-                Ok(i) if (1..=n).contains(&i) => Ok(Some(i - 1)),
-                _ => Err(self.err(
-                    Code::Qry0005,
-                    span,
-                    format!(
-                        "ORDER BY {} is out of range: the query has {n} columns",
-                        self.text(span)
-                    ),
-                )),
-            };
-        }
-        Ok(None)
-    }
-
     /// A reference to output column `i` of `r`, at this query level.
     pub fn output_ref(&mut self, r: RelId, i: usize, span: Span) -> ExprId {
         let c = self.columns(r)[i].clone();
@@ -845,6 +802,7 @@ impl Binder<'_> {
             }
             ExprKind::Column { .. }
             | ExprKind::PatternColumn { .. }
+            | ExprKind::Local { .. }
             | ExprKind::Literal(_)
             | ExprKind::Param(_)
             | ExprKind::Current => return Ok(e),

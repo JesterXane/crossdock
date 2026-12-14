@@ -3,7 +3,7 @@
 
 use std::fmt::Write;
 
-use crate::bound::{Column, ExprId, ExprKind, RelId, RelOp, Statement};
+use crate::bound::{Column, ExprId, ExprKind, GraphWrite, RelId, RelOp, Statement};
 use crate::collation::Coll;
 
 /// A column as `name TYPE [NOT NULL] [COLLATE c] [graph=g labels=a|b]`.
@@ -36,6 +36,10 @@ pub fn column(c: &Column) -> String {
     s
 }
 
+fn opt(optional: bool) -> &'static str {
+    if optional { "Optional" } else { "" }
+}
+
 fn op_name(op: &RelOp) -> String {
     match op {
         RelOp::Table(t) => format!("Table {}", t.name),
@@ -49,26 +53,24 @@ fn op_name(op: &RelOp) -> String {
         RelOp::Delete { table } => format!("Delete {}", table.name),
         RelOp::Truncate { table } => format!("Truncate {}", table.name),
         RelOp::Merge { table, .. } => format!("Merge {}", table.name),
-        RelOp::Match {
+        RelOp::NodeScan {
             graph, optional, ..
-        } => format!(
-            "{}Match {}",
-            if *optional { "Optional" } else { "" },
-            graph.name
-        ),
-        RelOp::GraphChange {
-            graph,
-            action,
-            detach,
-            ..
-        } => format!(
-            "GraphChange {}{} {}",
-            match detach {
-                Some(true) => "DETACH ",
-                Some(false) => "NODETACH ",
-                None => "",
+        } => format!("{}NodeScan {}", opt(*optional), graph.name),
+        RelOp::Expand {
+            graph, optional, ..
+        } => format!("{}Expand {}", opt(*optional), graph.name),
+        RelOp::PathSearch {
+            graph, optional, ..
+        } => format!("{}PathSearch {}", opt(*optional), graph.name),
+        RelOp::GraphWrite { graph, write } => format!(
+            "GraphWrite {} {}",
+            match write {
+                GraphWrite::AddNode { .. } => "ADD NODE",
+                GraphWrite::Connect { .. } => "CONNECT",
+                GraphWrite::Change { .. } => "CHANGE",
+                GraphWrite::Disconnect { .. } => "DISCONNECT",
+                GraphWrite::RemoveNode { .. } => "REMOVE NODE",
             },
-            action.word(),
             graph.name
         ),
         RelOp::CreateTableAs { name } => format!("CreateTableAs {name}"),
