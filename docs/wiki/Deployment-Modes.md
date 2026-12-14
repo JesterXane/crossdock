@@ -1,34 +1,44 @@
 # Deployment Modes
 
-CLAUDE.md rule 9 (location transparency, added in ARCH 5, JAM-672) says that cross-context calls use generated clients only, and that every feature works in two deployment modes: **monolith** and **distributed**. This page describes each mode: what is built today and what is planned. Work that isn't built yet is marked as planned.
+CLAUDE.md rule 9 says every service runs as its own process. ARCH 9 (JAM-676) dropped monolith mode on 2026-12-14: there is one way to run Crossdock, the **topology**. This page describes it, what is built and what is planned. Work that isn't built yet is marked as planned.
 
 ## Summary
 
-| Mode | Status | What runs |
+| What | Status | Where |
 | -- | -- | -- |
-| Monolith | Built | One `Crossdock.App` process hosts every C# module. Each Rust service on the ARCH chassis runs as its own process. |
-| Distributed | Planned (ARCH 9, ARCH 10) | The same build, started as several processes chosen by a topology manifest. Test-only until ARCH 57. |
+| One executable per module | Built (ARCH 9) | `src/Hosts/Crossdock.<Module>.Host`, seven hosts |
+| Topology manifest | Built (ARCH 9) | `topology/*.cxt`, format `topology/1` ([ARCH Topology Format](ARCH-Topology-Format)) |
+| Local launcher | Built (ARCH 9) | `arch-topology up` (`arch/tools/arch-topology`) |
+| Front router | Built (ARCH 9) | `arch-router` (`arch/tools/arch-router`) |
+| Acceptance suite on the topology | Planned (ARCH 10, JAM-677) | |
+| Registry instead of the plan's peer table | Planned (ARCH 11) | |
+| Per-service databases on CrossDB server mode | Planned (ARCH 57, JAM-724) | |
 
-ARCH 8 (generated clients) is built. Until ARCH 10 (two-mode CI) ships, only monolith mode exists, and no CI check runs the acceptance suite in both modes.
+There is no monolith mode and no single `Crossdock.App` process any more (decisions 1, 6 and 7).
 
-## Monolith mode (built)
+## The topology
 
-- **The C# app.** `Crossdock.App` (`src/Crossdock.App`) is one ASP.NET Core process. It hosts every C# module (Orders, Warehouse, Billing, Partners, Simulation, PIM and Messaging) as a class library. See [Architecture](Architecture#shape-a-modular-monolith). Modules reach each other only through contract packages (CLAUDE.md rule 1, checked by `arch-fitness`), so the boundaries a distributed mode would need already hold at build time.
-- **Rust services.** A Rust service is one `ServiceModule` hosted by the ARCH chassis. Each one is a process of its own, started by `arch_chassis::run` (`arch/crates/arch-chassis/src/lib.rs`), and it serves `chassis-http/1` on its port ([ARCH Chassis HTTP Format](ARCH-Chassis-HTTP-Format)). `arch-scaffold new <name>` creates such a service in `arch/services/<name>` (ARCH 5). No host yet loads several Rust services into one process, and no topology yet decides which services run together.
-- **Calls between contexts.** A contract is generated as a Rust trait and a C# interface ([ARCH Contract IDL Format](ARCH-Contract-IDL-Format)). Since ARCH 8 (JAM-675) callers get it from a binding table: in-process through the generated `Local` adapter, remotely through the generated client, or (C# only) through a Rust service's native library. See [Architecture](Architecture#location-transparent-clients-arch-8). No module calls another context this way yet.
+A topology manifest lists the **units**: one per service, each with its address, its data folder and the path prefixes the router sends to it. `topology/full-split.cxt` is the one in the repo: seven units on `127.0.0.1:8101` to `8107`, and the router on `127.0.0.1:8080` with one route, `/api/pim` to PIM.
 
-## Distributed mode (planned)
+- **Hosts.** Each module is a class library, hosted by its own ASP.NET Core executable in `src/Hosts/Crossdock.<Module>.Host` (decisions 5, 6 and 10). Its `service.cxd` is `kind: host` and lists its one service. A host reads its unit's **plan** (its address, data folder, the router's address and every peer's address) through `Crossdock.Topology`, which calls the manifest's one parser, in Rust, through `topology-ffi/1` ([ARCH Topology FFI Format](ARCH-Topology-FFI-Format)). The shared startup is `Crossdock.Infrastructure`'s `ModuleHost` (`src/Crossdock.Infrastructure/Hosting/ModuleHost.cs`).
+- **Protocols.** Each host listens on its plan's address only, with HTTP/2 prior knowledge (h2c) only (decision 26). It serves `/health/live` and `/health/ready` in the chassis's JSON ([ARCH Chassis HTTP Format](ARCH-Chassis-HTTP-Format)), its HTTP API, its OpenAPI document under its own route (PIM: `/api/pim/openapi/v1.json`), and its contracts over `rpc/1` ([ARCH RPC Format](ARCH-RPC-Format)).
+- **Data.** A unit's data folder holds its own files: PIM's database is `<data>/pim.db`, and Messaging's database and segment logs are `<data>/messaging.db` and `<data>/segments`. A relative data path resolves against the manifest's folder, so `full-split.cxt` keeps them in `topology/data/` (git-ignored).
+- **Router.** `arch-router` accepts HTTP/1.1 and h2c from clients and forwards each request over h2c to the unit whose route is the longest prefix of the path. It adds a `Forwarded` field (RFC 7239), streams bodies, answers 404 `router-no-route` when no route matches and 502 `router-unit-unavailable` when the unit does not answer. It has no TLS, no load balancing and no retries (decision 19).
+- **Calls between contexts.** A caller uses the generated client of the other context's contract, over `rpc/1`, at the address its plan gives for the peer. The in-process adapters of ARCH 8 are for tests only (rule 9). No module calls another context yet. `tests/Crossdock.Topology.Tests/CrossProcessCallTests.cs` proves a call across processes: it takes the orders unit's plan and calls the PIM host's `ItemCatalog`.
+- **Rust services.** A Rust service on the ARCH chassis is its own process already (`arch_chassis::run`). None is committed yet; a topology unit for one runs its binary from `arch/target` (decision 25).
 
-The ARCH tickets below plan distributed mode:
+## Running it
 
-- **ARCH 8 (JAM-675), built:** location-transparent generated clients. Each contract trait gets a remote client, a server dispatcher and an in-process adapter. The call context (deadline, trace context, actor and correlation ID, idempotency key) flows across hops.
-- **ARCH 9 (JAM-676):** the deployment-mode switch. A reviewed topology manifest lists the mode and the deployment units, and a generic service host loads the services of its unit. A "distributed on one machine" profile runs several processes on localhost for development, CI and demos. What monolith mode means when one unit holds both C# modules and Rust services is a design question of ARCH 9.
-- **ARCH 10 (JAM-677):** mode equivalence. CI runs the acceptance suite in monolith, full-split distributed and one hybrid topology, and compares the business outcome of a seeded order-to-cash run across them. This ticket makes rule 9's "CI runs the acceptance suite in both" and the Definition of done's "both deployment modes are green" into enforced checks.
-- **ARCH 57 (JAM-724):** distributed production on CrossDB server mode.
+```
+cd arch && cargo build -p arch-topology-cli -p arch-router
+dotnet build ..
+target/debug/arch-topology up ../topology/full-split.cxt --root ..
+```
 
-**Distributed mode is test-only until ARCH 57** (approved by the user on 2026-12-07). Until then it runs only in CI and in demos, and production stays a single process.
+`up` checks the manifest and the descriptors, starts each host from `bin/Debug/net10.0` (`--configuration Release` for Release builds) and then the router, waits until each answers, prints a table and runs until Ctrl+C. It builds nothing (decision 25). With `-- <command>`, it runs the command once everything is ready, with `CROSSDOCK_ROUTER` and `CROSSDOCK_TOPOLOGY` set, and stops the topology when the command exits. Each process's output goes to `topology/logs/<unit>.log`. `arch-topology check <manifest>` runs the checks alone, and `arch-fitness check` runs them on every `topology/*.cxt`.
 
 ## What rule 9 asks of new code now
 
-- Call another context only through its contract package: its generated C# interface or Rust trait. Never call its implementation. `arch-fitness` enforces this (rule 1).
-- A Rust service made by `arch-scaffold` declares the contracts it publishes and consumes in its `service.cxd` ([ARCH Service Descriptor Format](ARCH-Service-Descriptor-Format)). The topology checks of ARCH 9 will read those declarations.
+- Call another context only through its contract package: its generated C# interface or Rust trait, never its implementation. `arch-fitness` enforces this (rule 1).
+- A new module gets its own host in `src/Hosts` and its own unit in every `topology/*.cxt`. A consumer's provider must have a unit in the same topology, or the manifest is refused (`missing-provider`).
+- Public HTTP routes belong under the module's own prefix, so the router can send them to its unit.

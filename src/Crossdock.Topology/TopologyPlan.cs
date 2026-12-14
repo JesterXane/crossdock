@@ -30,6 +30,16 @@ public sealed record TopologyPlan(
     /// <summary>The environment variable that names the native library, ahead of the host's own folder.</summary>
     public const string NativeVariable = "CROSSDOCK_TOPOLOGY_NATIVE";
 
+    /// <summary>
+    /// The rpc/1 address of the peer unit <paramref name="service"/>: <c>http://&lt;address&gt;</c>, HTTP/2 with prior
+    /// knowledge. A host passes it to <c>RpcBindings.Remote</c> for each contract it consumes from that peer.
+    /// </summary>
+    /// <exception cref="TopologyException">The topology has no unit for <paramref name="service"/>.</exception>
+    public Uri PeerUri(string service) =>
+        Peers.TryGetValue(service, out var address)
+            ? new Uri($"http://{address}")
+            : throw new TopologyException($"the topology {Topology} has no unit {service} besides {Unit}");
+
     /// <summary>The plan of the unit <see cref="UnitVariable"/> names in the manifest <see cref="TopologyVariable"/> names.</summary>
     /// <exception cref="TopologyException">A variable is missing, the library cannot be loaded, or the manifest is refused.</exception>
     public static TopologyPlan FromEnvironment()

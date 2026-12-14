@@ -16,9 +16,12 @@
   </ItemGroup>
 
   <!-- ARCH 9 (JAM-676): Crossdock.Topology's tests: the plan/1 parser, and the native library on the topology golden
-       manifests, which its build copies next to these tests. -->
+       manifests, which its build copies next to these tests; and, with trait Topology=full-split, a generated-client call
+       across processes, run by arch-topology up in CI. -->
   <ItemGroup>
     <ProjectReference Include="..\..\src\Crossdock.Topology\Crossdock.Topology.csproj" />
+    <!-- The cross-process call (trait Topology=full-split): the generated PIM client, over rpc/1. -->
+    <ProjectReference Include="..\..\src\Crossdock.Pim.Contracts.Wire\Crossdock.Pim.Contracts.Wire.csproj" />
   </ItemGroup>
 
   <ItemGroup>

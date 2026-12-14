@@ -135,7 +135,7 @@ Layers, lowest first: contract < foundation < model < catalog < runtime < checks
 
 1. Create the project and its `.csproj` as usual.
 2. Add `service.cxd` next to it: `format: 1`, `kind: service`, `name`, `context`, `owner`, `tier`, and `libraries` listing exactly the projects it references.
-3. Add it to the host's `services` in `src/Crossdock.App/service.cxd`, and the host's `ProjectReference`.
+3. Give it its own host in `src/Hosts/Crossdock.<Module>.Host` (`kind: host`, `services:` listing it, and a `ProjectReference` to it), and a unit in every `topology/*.cxt` (ARCH 9).
 4. From `arch/`: `cargo run -p arch-fitness -- check --root ..`, then `cargo run -p arch-fitness -- pages --root ..`, and commit both pages.
 
 #### B. Declare that one service consumes another

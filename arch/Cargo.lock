@@ -323,6 +323,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "arch-topology-demo"
+version = "0.1.0"
+dependencies = [
+ "arch-http",
+ "arch-topology",
+ "crossdb-rt",
+]
+
+[[package]]
 name = "arch-topology-ffi"
 version = "0.1.0"
 dependencies = [

@@ -1196,6 +1196,10 @@ fn topology_manifests_are_checked_against_the_descriptors() {
     assert!(findings(&s).is_empty(), "{:#?}", findings(&s));
     s.write("topology/t.cxt", manifest);
     let f = findings(&s);
-    assert_eq!(f.iter().map(|f| f.code).collect::<Vec<_>>(), ["unknown-service"], "{f:#?}");
+    assert_eq!(
+        f.iter().map(|f| f.code).collect::<Vec<_>>(),
+        ["unknown-service"],
+        "{f:#?}"
+    );
     assert_eq!(f[0].file, "topology/t.cxt");
 }

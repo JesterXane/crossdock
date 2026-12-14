@@ -27,6 +27,8 @@ public sealed class TopologyPlanTests
         Assert.Equal("127.0.0.1:8080", plan.Router);
         Assert.Equal(["messaging", "orders"], plan.Peers.Keys);
         Assert.Equal("127.0.0.1:8103", plan.Peers["orders"]);
+        Assert.Equal(new Uri("http://127.0.0.1:8102"), plan.PeerUri("messaging"));
+        Assert.Throws<TopologyException>(() => plan.PeerUri("pim"));
     }
 
     [Fact]

@@ -185,6 +185,19 @@ jobs:
           dotnet test ../tests/Crossdock.Rpc.Native.Tests --filter "Toolchain=Rust" --logger GitHubActions
           dotnet test ../tests/Crossdock.Rpc.Demo.Tests --filter "Toolchain=Rust" --logger GitHubActions
 
+      # ARCH 9 (JAM-676, decision 15): the topology runs. `arch-topology up topology/full-split.cxt` starts the seven
+      # module hosts (Debug builds, its default) and arch-router (built by `cargo build` above); the demo's scenes check
+      # readiness, the same bytes through the router and directly, a generated-client call across processes (the
+      # trait Topology=full-split test, which ci.yml's .NET job leaves out) and three refused manifests.
+      - name: ARCH 9 topology demo (Linux)
+        if: runner.os == 'Linux'
+        env:
+          DOTNET_NOLOGO: "1"
+        run: |
+          for h in ../src/Hosts/*/; do dotnet build "$h" -v quiet; done
+          dotnet build ../tests/Crossdock.Topology.Tests -v quiet
+          target/debug/arch-topology-demo --scene all
+
       # ARCH 5 (JAM-672, decision 9): the golden path works end to end. `arch-scaffold new foo` runs on a clean worktree of
       # this checkout, so the steps after this one still build the repo as committed. The worktree runs the same gates
       # as the steps above on the scaffolded service, then `drift` must find nothing. Nothing generated is committed.

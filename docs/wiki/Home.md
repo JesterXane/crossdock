@@ -35,7 +35,8 @@ Crossdock is a small simulated distributor that runs order to cash. Orders come 
 - [ARCH Chassis HTTP Format](ARCH-Chassis-HTTP-Format): `chassis-http/1`, what every Rust service on the chassis serves: HTTP/1.1 and HTTP/2 on one port, the health and descriptor endpoints, problem details, limits and shutdown
 - [ARCH Problem Catalog Format](ARCH-Problem-Catalog-Format): `problem-catalog/1`, the `problems.cxp` file in which a Rust service declares its problem types, and the Rust constants generated from it
 - [Problem Types](Problem-Types): every problem code a chassis service returns, generated from the chassis's problem tables and the services' problem catalogs
-- [Deployment Modes](Deployment-Modes): monolith mode (built) and distributed mode (planned), and what location transparency (CLAUDE.md rule 9) asks of each
+- [Deployment Modes](Deployment-Modes): the topology, every module in its own process behind arch-router (ARCH 9), and what CLAUDE.md rule 9 asks of new code
+- [ARCH Topology Format](ARCH-Topology-Format) and [ARCH Topology FFI Format](ARCH-Topology-FFI-Format): the topology manifest and the plan a host reads
 - [ARCH Code Guide](ARCH-Code-Guide): how the `arch/` workspace's code is organized, and a chapter per ARCH ticket that teaches it
 - [ORM Schema Format](ORM-Schema-Format): the schema language every module's `.cxs` file is written in (format 1): its grammar, types, policies, errors and canonical form
 - [ORM Rust Output](ORM-Rust-Output): the Rust that ORM 5 generates from a schema file: entities with dirty bits, views over batches, typed query functions and handles, and the runtime they use

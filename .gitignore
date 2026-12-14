@@ -435,11 +435,14 @@ CoverageReport/
 # Local SQLite database files (ConnectionStrings:Crossdock), resolved against the app's content root
 crossdock.db
 crossdock.db-*
+**/crossdock.db
+**/crossdock.db-*
 design-time.db
 design-time.db-*
 
 # Messaging partition logs (Messaging:DataDirectory), resolved against the app's content root
 data/messaging/
+src/Hosts/*/data/
 
 # CrossDB build output (crossdb/ Cargo workspace)
 crossdb/target/

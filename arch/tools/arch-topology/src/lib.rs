@@ -149,8 +149,15 @@ fn manifest_dir(manifest: &Path) -> PathBuf {
     abs.parent().map(Path::to_path_buf).unwrap_or(abs)
 }
 
+/// `p` absolute, with `..` and symbolic links resolved when it exists (`std::fs::canonicalize`). On Windows that
+/// gives a verbatim `\\?\` path, which .NET and the plan's data paths should not carry, so there it is only made
+/// absolute (`std::path::absolute`).
 fn absolute(p: &Path) -> PathBuf {
-    std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf())
+    let made = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    if cfg!(windows) {
+        return made;
+    }
+    std::fs::canonicalize(p).unwrap_or(made)
 }
 
 fn load_repo(root: &Path, err: &mut dyn Write) -> Option<Repo> {
