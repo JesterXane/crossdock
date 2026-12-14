@@ -1,4 +1,5 @@
-//! Rule 14: the format-1 golden files in `golden/idl/v1/` and the format-2 ones (streams, ARCH 7) in `golden/idl/v2/`. Every `<name>.cxi` has exactly one of `<name>.model` (the
+//! Rule 14: the format-1 golden files in `golden/idl/v1/` the format-2 ones (streams, ARCH 7) in `golden/idl/v2/` and the format-3
+//! ones (`@batch`, ARCH 8) in `golden/idl/v3/`. Every `<name>.cxi` has exactly one of `<name>.model` (the
 //! canonical model of its package, which every later reader must produce) or `<name>.error` (the error code and
 //! position every later reader must report). A golden file's `use` is read from `<package>.cxi` beside it. The
 //! generated code of each valid file is checked by `arch-idlgen`'s golden test. Committed golden files are frozen by
@@ -119,6 +120,21 @@ fn version_2_golden_files_read_to_their_model_or_error() {
     );
     assert!(
         codes_seen.contains(arch_idl::code::BAD_STREAM),
+        "{codes_seen:?}"
+    );
+}
+
+/// Format 3 (ARCH 8, `@batch`): its cases pinned in `golden/idl/v3/`. Format-1 and format-2 files are still read by
+/// the tests above.
+#[test]
+fn version_3_golden_files_read_to_their_model_or_error() {
+    let (ok, failed, codes_seen) = run(&version_dir(3));
+    assert!(
+        ok >= 1 && failed >= 4,
+        "{ok} valid and {failed} invalid files"
+    );
+    assert!(
+        codes_seen.contains(arch_idl::code::BAD_ANNOTATION),
         "{codes_seen:?}"
     );
 }

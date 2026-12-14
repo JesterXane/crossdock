@@ -44,6 +44,7 @@ YARP, gRPC libraries and Polly are not allowed; we build their equivalents.
 - Gitleaks
 - `Microsoft.NET.Test.Sdk`
 - `Microsoft.AspNetCore.Mvc.Testing`
+- `Microsoft.CodeAnalysis.CSharp` (the Roslyn compiler API), referenced only by `src/Crossdock.Rpc.Analyzers`, ARCH 8's chatty-interface analyzer, and its tests. The analyzer runs inside the compiler at build time and never ships in the app (approved by the user on 2026-12-13, JAM-675 decision 7). Its tests drive it through the same package's `CSharpCompilation`, with no other testing package.
 - `dotnet-ef`, the EF Core command-line tool that creates migrations (`.config/dotnet-tools.json`)
 - GitHub Actions, pinned to commit SHAs with the version in a comment: `actions/checkout`, `actions/setup-dotnet`, `actions/cache`, `actions/upload-artifact` and `actions/download-artifact`
 - `rustup-init`, which installs the pinned Rust toolchain. CI downloads a pinned copy and checks its SHA-256.

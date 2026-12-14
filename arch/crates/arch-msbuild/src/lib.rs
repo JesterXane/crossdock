@@ -14,11 +14,20 @@
 //!   a `Target` or a `Choose`);
 //! - a `Condition` on that `ItemGroup`, or a `Condition`, `Update`, `Remove` or `Exclude` on the `ProjectReference`;
 //! - an `Include` that is empty or contains `;`, `*`, `?`, `$(`, `@(` or `%` (several items, wildcards, property,
-//!   item or metadata expansion, and MSBuild escapes).
+//!   item or metadata expansion, and MSBuild escapes), except one exact prefix: `$(MSBuildThisFileDirectory)`, the
+//!   folder of the file that declares the item, with its trailing separator (MSBuild reserved properties,
+//!   <https://learn.microsoft.com/en-us/visualstudio/msbuild/msbuild-reserved-and-well-known-properties>). It is read
+//!   exactly (ARCH 8, JAM-675, decision 37): [`Reference::this_file_dir`] says the rest of the path is relative to the
+//!   declaring file's folder.
+//!
+//! A reference with `OutputItemType="Analyzer"` and `ReferenceOutputAssembly="false"` loads the referenced project's
+//! assembly into the compiler as an analyzer and does not reference it ([`Reference::analyzer`]; ARCH 8, decision 37;
+//! <https://learn.microsoft.com/en-us/visualstudio/msbuild/common-msbuild-project-items#projectreference>).
 //!
 //! Which files a project imports (`Directory.Build.props` and `.targets`) is the caller's business: see
 //! `arch-fitness`. An `Include` path is relative to the project file's folder even in an imported file (the MSBuild
-//! items page, above), so [`references`] returns it as written and the caller resolves it against the project.
+//! items page, above), so [`references`] returns it as written and the caller resolves it against the project, or,
+//! when [`Reference::this_file_dir`] is set, against the declaring file's folder.
 #![forbid(unsafe_code)]
 
 pub mod xml;
@@ -40,11 +49,19 @@ pub mod code {
     pub const UNSUPPORTED: &str = "unsupported";
 }
 
-/// One static `ProjectReference`: its `Include` as written (MSBuild accepts `\` and `/`) and where it is.
+/// The one property an `Include` may start with.
+pub const THIS_FILE_DIR: &str = "$(MSBuildThisFileDirectory)";
+
+/// One static `ProjectReference`: its `Include` as written (MSBuild accepts `\` and `/`), without a leading
+/// [`THIS_FILE_DIR`], and where it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reference {
     pub include: String,
     pub pos: Pos,
+    /// The `Include` started with [`THIS_FILE_DIR`]: `include` is relative to the declaring file's folder.
+    pub this_file_dir: bool,
+    /// `OutputItemType="Analyzer"` and `ReferenceOutputAssembly="false"`: a compiler analyzer, not a reference.
+    pub analyzer: bool,
 }
 
 impl Reference {
@@ -153,7 +170,10 @@ fn reference(el: &xml::Element) -> Result<Reference, Error> {
     let Some(include) = el.attr("Include") else {
         return Err(unsupported(el.pos, "a ProjectReference needs an Include"));
     };
-    let v = &include.value;
+    let (this_file_dir, v) = match include.value.trim_start().strip_prefix(THIS_FILE_DIR) {
+        Some(rest) => (true, rest),
+        None => (false, include.value.as_str()),
+    };
     if v.trim().is_empty() {
         return Err(unsupported(include.pos, "the Include is empty"));
     }
@@ -172,9 +192,15 @@ fn reference(el: &xml::Element) -> Result<Reference, Error> {
             ));
         }
     }
+    let is = |name: &str, want: &str| {
+        el.attr(name)
+            .is_some_and(|a| a.value.trim().eq_ignore_ascii_case(want))
+    };
     Ok(Reference {
         include: v.trim().to_string(),
         pos: include.pos,
+        this_file_dir,
+        analyzer: is("OutputItemType", "Analyzer") && is("ReferenceOutputAssembly", "false"),
     })
 }
 
@@ -210,6 +236,27 @@ mod tests {
             ]
         );
         assert_eq!(refs("<Project/>").unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn this_file_dir_and_analyzers() {
+        let r = references(b"<Project><ItemGroup>\n  <ProjectReference Include=\"$(MSBuildThisFileDirectory)src/A/A.csproj\" OutputItemType=\"Analyzer\" ReferenceOutputAssembly=\"false\" />\n  <ProjectReference Include=\"../B/B.csproj\" OutputItemType=\"Analyzer\" />\n</ItemGroup></Project>").unwrap();
+        assert_eq!(r[0].path(), "src/A/A.csproj");
+        assert!(r[0].this_file_dir && r[0].analyzer);
+        assert_eq!(r[1].path(), "../B/B.csproj");
+        assert!(
+            !r[1].this_file_dir && !r[1].analyzer,
+            "an analyzer that is also referenced is a reference"
+        );
+        // Any other property, or the prefix anywhere but the start, is still refused.
+        for c in [
+            "<Project><ItemGroup><ProjectReference Include='$(MSBuildProjectDirectory)a.csproj'/></ItemGroup></Project>",
+            "<Project><ItemGroup><ProjectReference Include='a/$(MSBuildThisFileDirectory)b.csproj'/></ItemGroup></Project>",
+            "<Project><ItemGroup><ProjectReference Include='$(MSBuildThisFileDirectory)$(X)b.csproj'/></ItemGroup></Project>",
+            "<Project><ItemGroup><ProjectReference Include='$(MSBuildThisFileDirectory)'/></ItemGroup></Project>",
+        ] {
+            assert_eq!(refs(c).unwrap_err().0, code::UNSUPPORTED, "{c}");
+        }
     }
 
     #[test]

@@ -1,0 +1,10 @@
+<Project>
+
+  <!-- The analyzer tests' build settings (ARCH 8, decision 37). MSBuild imports only the nearest Directory.Build.props,
+       so this file replaces the root one here: the same settings, without the root's analyzer reference: these tests
+       reference the analyzer as a library and run it themselves. Keep in step with the root Directory.Build.props. -->
+  <PropertyGroup>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+</Project>

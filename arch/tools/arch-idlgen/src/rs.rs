@@ -65,6 +65,11 @@ pub fn command_const(service: &str, method: &str) -> String {
     format!("{}_{}_IS_COMMAND", screaming(service), screaming(method))
 }
 
+/// The name of the batch flag of a method (`@batch`, format 3).
+pub fn batch_const(service: &str, method: &str) -> String {
+    format!("{}_{}_IS_BATCH", screaming(service), screaming(method))
+}
+
 /// A Rust string literal.
 fn rs_string(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
@@ -183,6 +188,21 @@ pub fn contract(model: &Model, file: &File, source: &str) -> String {
                         let _ = writeln!(
                             consts,
                             "\n/// [`{}::{}`] is a `@command`.\npub const {c}: bool = true;",
+                            d.name.text,
+                            rust_ident(&m.name.text)
+                        );
+                    }
+                    if m.is_batch() {
+                        let c = batch_const(&d.name.text, &m.name.text);
+                        if !doc.is_empty() {
+                            doc.push(String::new());
+                        }
+                        doc.push(format!(
+                            "Batch API (`@batch`): exempt from the chatty-interface check ([`{c}`])."
+                        ));
+                        let _ = writeln!(
+                            consts,
+                            "\n/// [`{}::{}`] is a `@batch` method.\npub const {c}: bool = true;",
                             d.name.text,
                             rust_ident(&m.name.text)
                         );

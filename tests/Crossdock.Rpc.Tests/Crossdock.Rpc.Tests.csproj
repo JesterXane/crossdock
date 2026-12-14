@@ -15,10 +15,14 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
   </ItemGroup>
 
-  <!-- Only Crossdock.Rpc: the rpc/v1 golden Kernel (kernel.cxi) differs from the real one, so the real Kernel is not
-       referenced. Its hand-written Result and contract attributes are compiled here with the golden contract C#. -->
+  <!-- Crossdock.Rpc, and not the real Kernel: the rpc/v1 golden Kernel (kernel.cxi) differs from the real one, so its
+       hand-written Result and contract attributes are compiled here with the golden contract C#. ARCH 8 (JAM-675,
+       decision 4): Crossdock.Infrastructure's change log and EF Core's SQLite provider, for rule 7 across a hop
+       (ChangeLogHop.cs); Infrastructure does not reference the Kernel. -->
   <ItemGroup>
     <ProjectReference Include="..\..\src\Crossdock.Rpc\Crossdock.Rpc.csproj" />
+    <ProjectReference Include="..\..\src\Crossdock.Infrastructure\Crossdock.Infrastructure.csproj" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.15" />
   </ItemGroup>
 
   <!-- The C# arch-idlgen generates from the rpc/v1 golden contracts (decision 53; snapshots under

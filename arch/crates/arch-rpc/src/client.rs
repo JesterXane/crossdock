@@ -14,9 +14,9 @@ use arch_http::local::{Either, race};
 use arch_http::{
     Body, BodyError, BodySender, Headers, Limits, LocalBoxFuture, Request, Response, Version,
 };
+use arch_wire::call::check_budget;
 use arch_wire::call::{Call, CallContext, CallStart, Channel};
 use arch_wire::frame::{Deframer, format_timeout, write_message};
-use arch_wire::meta::idempotency_key_text;
 use arch_wire::{Failure, Status};
 use crossdb_rt::{JoinHandle, Runtime};
 
@@ -140,28 +140,11 @@ impl<R: Runtime> Channel for RpcChannel<R> {
             let mut headers = Headers::new();
             headers.set("te", "trailers");
             headers.set("content-type", GRPC_CXW);
-            if let Some(d) = ctx.deadline() {
-                let left = d.saturating_sub(self.rt.now());
-                if left.is_zero() {
-                    return Err(Failure::new(
-                        Status::DEADLINE_EXCEEDED,
-                        "the deadline passed before the call started",
-                    ));
-                }
+            if let Some(left) = check_budget(ctx, self.rt.now(), self.options.min_budget)? {
                 headers.set("grpc-timeout", format_timeout(left));
             }
-            let m = ctx.metadata();
-            if let Some(t) = &m.traceparent {
-                headers.set("traceparent", t.text());
-            }
-            if let Some(id) = &m.identity {
-                headers.set("crossdock-identity", id.clone());
-            }
-            if let Some(key) = &start.idempotency_key {
-                headers.set("idempotency-key", idempotency_key_text(key));
-            }
-            if let Some(p) = m.priority.text() {
-                headers.set("priority", p);
+            for (name, value) in ctx.metadata().header_fields(start.idempotency_key.as_ref()) {
+                headers.set(name, value);
             }
             let (tx, body) = Body::channel();
             let req = Request {

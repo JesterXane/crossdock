@@ -13,6 +13,7 @@ use crate::project::cs_project;
 const FIELD_ATTR: &str = "global::Crossdock.Kernel.ContractField";
 const CACHE_ATTR: &str = "global::Crossdock.Kernel.CacheHint";
 const COMMAND_ATTR: &str = "global::Crossdock.Kernel.Command";
+const BATCH_ATTR: &str = "global::Crossdock.Kernel.BatchApi";
 const RESULT: &str = "global::Crossdock.Kernel.Result";
 /// On every generated type, so a test can tell generated types from hand-written ones by reflection.
 const GENERATED: &str = "[global::System.CodeDom.Compiler.GeneratedCode(\"arch-idlgen\", \"1\")]";
@@ -160,6 +161,9 @@ pub fn generate(model: &Model, file: &File, source: &str) -> String {
                     }
                     if m.is_command() {
                         let _ = writeln!(o, "    [{COMMAND_ATTR}]");
+                    }
+                    if m.is_batch() {
+                        let _ = writeln!(o, "    [{BATCH_ATTR}]");
                     }
                     let result = ty(model, file, &[], &m.result);
                     let result = if m.result_stream {

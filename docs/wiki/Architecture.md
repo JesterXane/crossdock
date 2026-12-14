@@ -97,7 +97,7 @@ Since ARCH 1 (JAM-668) every project under `src/` declares what it is in a `serv
 
 `arch-fitness` (`arch/tools/arch-fitness`, Rust, standard library only) reads the descriptors and the real references and checks that they agree:
 
-- the real references: `ProjectReference` items from each `.csproj` and from the nearest `Directory.Build.props` and `Directory.Build.targets` above it, read by `arch-msbuild`'s XML subset reader, which fails closed on anything it cannot evaluate exactly (`Condition`, `Import`, `Update`, `Remove`, wildcards, properties); and path dependencies from Cargo manifests, read with `crossdb-policy`'s TOML and workspace modules;
+- the real references: `ProjectReference` items from each `.csproj` and from the nearest `Directory.Build.props` and `Directory.Build.targets` above it, read by `arch-msbuild`'s XML subset reader, which fails closed on anything it cannot evaluate exactly (`Condition`, `Import`, `Update`, `Remove`, wildcards, properties other than a leading `$(MSBuildThisFileDirectory)`, which it resolves against the declaring file); a reference with `OutputItemType="Analyzer"` and `ReferenceOutputAssembly="false"` is a compiler analyzer, a build tool, and not counted as a dependency (ARCH 8, decision 37); and path dependencies from Cargo manifests, read with `crossdb-policy`'s TOML and workspace modules;
 - the checks: every project has one descriptor and every descriptor one project; names are unique and of the right kind; consumed contracts are published; declared equals actual; rule 1; no cycle between services through `consumes`; no `sync` consume from tier 1 to tier 3.
 
 Each finding is `file:line:column: code: message`, with a stable code, and a dependency finding names both contexts, for example `orders (Orders) references billing (Billing)`. `arch-fitness check` exits 1 on any finding. `arch-fitness pages` writes the Context Map and Services pages, and `pages --check` fails when they are out of date. CI runs both in the **ARCH** job (`.github/workflows/arch.yml`, on Linux and Windows), which **Build and test** needs. It replaces the .NET `ModuleBoundaryTests`, removed in ARCH 1.
@@ -121,7 +121,17 @@ Since ARCH 7 (JAM-674) one service can call another over our own RPC protocol, s
 - **Generated wire packages.** `arch-idlgen` writes, beside each contract package, its wire package: the Rust crate `arch/contracts/<package>-wire` and the C# project `Crossdock.<Ctx>.Contracts.Wire` (descriptor kind `wire`), with a codec per record and enum, a client and a dispatch per service. The Kernel's is `kernel-wire` (`Crossdock.Kernel.Wire`, kind `kernel-wire`). Today they exist for the Kernel and PIM.
 - **Methods** can be unary, server-streaming or client-streaming (`stream` in the IDL, format 2); bidirectional streaming is left for a later format. Every call carries an optional deadline (`grpc-timeout`), cancellation, a trace context, a caller identity and, for an `@command` method, its idempotency key.
 - **Tested both ways.** Both implementations read and write every golden file in `arch/crates/arch-wire/golden/rpc/v1/`, and the cross-language tests run the C# client against the Rust server and the Rust client against the C# server.
-- **Not yet used by the app.** No module calls another over RPC yet. Wiring cross-context calls through generated clients is ARCH 8 (CLAUDE.md rule 9).
+- **Not yet used by the app.** No module calls another over RPC yet. ARCH 8 builds the generated clients and bindings that such calls will use (below).
+
+## Location-transparent clients (ARCH 8)
+
+Since ARCH 8 (JAM-675) a caller asks only for a contract (`IItemCatalog` in C#, `ItemCatalogCaller` in Rust), and a per-host binding table decides what serves it:
+
+- **Local:** the generated in-process adapter (`ItemCatalogLocal`) calls the implementation directly, with the same deadline, minimum budget, call context and cancellation as a remote call. Strict mode, on in test hosts, also round-trips each message through cxw.
+- **Remote:** the generated client over `rpc/1`, for example to a service on loopback.
+- **Native (C# only):** a Rust service loaded into the .NET process as a library, called through the `rpc-ffi/1` C ABI ([ARCH RPC FFI Format](ARCH-RPC-FFI-Format)) by `src/Crossdock.Rpc.Native`.
+
+The call context now carries the caller's actor and correlation ID, W3C baggage, tenant and cell. In C#, `Crossdock.Infrastructure` links the actor and correlation ID to the change log's `ActorContext` both ways, so a change a callee makes records the original caller (rule 7 across hops). A call with less time left than the channel's minimum budget is refused before it is sent. A loop over a generated client method that is not `@batch` fails the build: the Roslyn analyzer `src/Crossdock.Rpc.Analyzers` (CXRPC001, added to every C# project by the root `Directory.Build.props`) and `arch/tools/arch-chatty` for Rust.
 
 ## Data
 

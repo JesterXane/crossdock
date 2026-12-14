@@ -14,7 +14,10 @@ namespace Crossdock.Rpc;
 /// <summary>What a client asks a channel to open.</summary>
 /// <param name="Path"><c>/&lt;package&gt;.&lt;Service&gt;/&lt;method&gt;</c>.</param>
 /// <param name="IdempotencyKey">For an <c>@command</c> method, its parameter 1, sent as <c>idempotency-key</c>.</param>
-public readonly record struct CallStart(string Path, Guid? IdempotencyKey = null);
+/// <param name="Batch">
+/// Whether the method is <c>@batch</c> (IDL format 3): strict mode's chatty-call counter allows it more than once.
+/// </param>
+public readonly record struct CallStart(string Path, Guid? IdempotencyKey = null, bool Batch = false);
 
 /// <summary>One open call, at either end. Messages are cxw records; the transport frames them.</summary>
 public interface IRpcCall : IAsyncDisposable
@@ -133,6 +136,7 @@ public static class RpcCalls
     private static async Task<IRpcCall> OpenAsync<Q>(
         IRpcChannel channel, CallStart start, IRecordCodec<Q> codec, Q request, CancellationToken ct)
     {
+        RpcScope.Current.CountCall(start.Path, start.Batch);
         var bytes = RequestBytes(codec, request);
         var call = await channel.StartAsync(start, ct).ConfigureAwait(false);
         try
@@ -230,6 +234,7 @@ public static class RpcCalls
         IRpcChannel channel, CallStart start, IAsyncEnumerable<T> items, IRecordCodec<T> itemCodec,
         IRecordCodec<R> replyCodec, CancellationToken cancellationToken)
     {
+        RpcScope.Current.CountCall(start.Path, start.Batch);
         var call = await channel.StartAsync(start, cancellationToken).ConfigureAwait(false);
         await using (call.ConfigureAwait(false))
         {

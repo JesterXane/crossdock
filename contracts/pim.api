@@ -1,7 +1,7 @@
 // Snapshot of contracts/pim.cxi, written by arch-idlgen snapshot. Do not edit.
 /// PIM's published contract: read access to the product catalog, mirroring the HTTP API under /api/pim/v1.
 @owner(team: "crossdock-core")
-package pim 1.0.0;
+package pim 1.1.0;
 
 use kernel.{Error, Page};
 
@@ -122,6 +122,7 @@ service ItemCatalog {
   /// Up to `max_page_size` SKUs in one call. More is `invalid_limit`. A SKU that matches no item is listed in
   /// `missing`, not an error.
   @cache(max_age: 60s)
+  @batch
   get_many_by_sku(1: skus: list<text>) -> ItemBatch ! Error<CatalogErrorCode>;
   /// Keyset paging in id order. Pass no cursor for the first page, then the previous page's `next_cursor`.
   list_items(1: cursor: text?, 2: limit: int32) -> Page<Item> ! Error<CatalogErrorCode>;

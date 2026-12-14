@@ -782,6 +782,37 @@ fn project_files_fail_closed_and_directory_build_files_count() {
     );
     let f = only(&s, code::PROJECT_FILE);
     assert!(f.message.contains("does not exist"), "{}", f.message);
+
+    // ARCH 8, decision 37: a reference that starts with $(MSBuildThisFileDirectory) resolves against the declaring
+    // file's folder; an analyzer reference is a build tool, not a dependency, so the clean repo stays clean.
+    let s = clean_repo();
+    s.write(
+        "src/Directory.Build.props",
+        "<Project><ItemGroup><ProjectReference Include=\"$(MSBuildThisFileDirectory)Crossdock.Eventing/Crossdock.Eventing.csproj\" OutputItemType=\"Analyzer\" ReferenceOutputAssembly=\"false\"/></ItemGroup></Project>",
+    );
+    assert_eq!(findings(&s), Vec::<Finding>::new());
+    // The same reference without the analyzer metadata is a dependency every project must declare.
+    s.write(
+        "src/Directory.Build.props",
+        "<Project><ItemGroup><ProjectReference Include=\"$(MSBuildThisFileDirectory)Crossdock.Eventing/Crossdock.Eventing.csproj\"/></ItemGroup></Project>",
+    );
+    let f = findings(&s);
+    assert!(!f.is_empty(), "{f:#?}");
+    assert!(
+        f.iter()
+            .all(|f| f.file == "src/Directory.Build.props" && f.code != code::PROJECT_FILE),
+        "{f:#?}"
+    );
+    // An analyzer reference must still point to a project that exists.
+    s.write(
+        "src/Directory.Build.props",
+        "<Project><ItemGroup><ProjectReference Include=\"$(MSBuildThisFileDirectory)Missing/Missing.csproj\" OutputItemType=\"Analyzer\" ReferenceOutputAssembly=\"false\"/></ItemGroup></Project>",
+    );
+    assert!(
+        findings(&s)
+            .iter()
+            .any(|f| f.code == code::PROJECT_FILE && f.message.contains("does not exist"))
+    );
 }
 
 /// A Cargo workspace `arch/` in the scratch repository, with layers `core` and `svc`.

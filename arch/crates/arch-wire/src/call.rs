@@ -116,6 +116,33 @@ pub struct CallContext {
     deadline: Option<Duration>,
     cancel: Cancel,
     metadata: Metadata,
+    /// Strict mode's call counter (ARCH 8, decisions 9, 21 and 25); `None` when strict mode is off.
+    scope: Option<Rc<CallScope>>,
+}
+
+/// Strict mode's count of the calls made within one call context (ARCH 8, decision 25): one inbound call, or a scope a
+/// test opens. Shared by the clones of the context the handler passes on.
+#[derive(Debug, Default)]
+pub struct CallScope {
+    calls: RefCell<Vec<&'static str>>,
+}
+
+impl CallScope {
+    /// Counts one call to `path`. A method that is not `@batch`, called a second time in the same scope, is a chatty
+    /// call: `FAILED_PRECONDITION` (decision 24), and the call is not made.
+    pub fn count(&self, path: &'static str, batch: bool) -> Result<(), Failure> {
+        let mut calls = self.calls.borrow_mut();
+        if !batch && calls.contains(&path) {
+            return Err(Failure::new(
+                Status::FAILED_PRECONDITION,
+                format!("chatty call: {path} called twice in one call context"),
+            ));
+        }
+        if !calls.contains(&path) {
+            calls.push(path);
+        }
+        Ok(())
+    }
 }
 
 impl CallContext {
@@ -151,6 +178,68 @@ impl CallContext {
     pub fn metadata(&self) -> &Metadata {
         &self.metadata
     }
+
+    /// Turns strict mode's call counter on, with a fresh count: what a strict server gives each handler, the strict
+    /// in-process adapter gives each callee, and a test opens (decision 25).
+    pub fn with_strict_scope(mut self) -> CallContext {
+        self.scope = Some(Rc::new(CallScope::default()));
+        self
+    }
+
+    /// The same context with strict mode's counter off.
+    pub fn without_strict_scope(mut self) -> CallContext {
+        self.scope = None;
+        self
+    }
+
+    /// Whether strict mode's call counter is on.
+    pub fn is_strict(&self) -> bool {
+        self.scope.is_some()
+    }
+
+    /// Counts a call made with this context, when strict mode is on ([`CallScope::count`]).
+    pub fn count_call(&self, path: &'static str, batch: bool) -> Result<(), Failure> {
+        match &self.scope {
+            Some(s) => s.count(path, batch),
+            None => Ok(()),
+        }
+    }
+}
+
+/// A monotonic clock: the time since the runtime started, the clock call deadlines are on (`Runtime::now`).
+pub trait Clock {
+    fn now(&self) -> Duration;
+}
+
+/// The minimum budget (wiki ARCH-RPC-Format, "Deadlines and cancellation", revision 1.1): a call whose deadline has
+/// passed, or whose time left is less than `min_budget`, fails with `DEADLINE_EXCEEDED` before anything is sent. A
+/// call with no deadline always passes. Returns the time left, when there is a deadline.
+pub fn check_budget(
+    ctx: &CallContext,
+    now: Duration,
+    min_budget: Duration,
+) -> Result<Option<Duration>, Failure> {
+    let Some(d) = ctx.deadline() else {
+        return Ok(None);
+    };
+    let left = d.saturating_sub(now);
+    if left.is_zero() {
+        return Err(Failure::new(
+            Status::DEADLINE_EXCEEDED,
+            "the deadline passed before the call started",
+        ));
+    }
+    if left < min_budget {
+        return Err(Failure::new(
+            Status::DEADLINE_EXCEEDED,
+            format!(
+                "{} ms left, less than the minimum budget of {} ms; the call was not sent",
+                left.as_millis(),
+                min_budget.as_millis()
+            ),
+        ));
+    }
+    Ok(Some(left))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -164,6 +253,8 @@ pub struct CallStart<'a> {
     pub ctx: &'a CallContext,
     /// For an `@command` method, its parameter 1, sent as `idempotency-key`; `None` otherwise.
     pub idempotency_key: Option<Uuid>,
+    /// Whether the method is `@batch` (IDL format 3): strict mode's chatty-call counter allows it more than once.
+    pub batch: bool,
 }
 
 /// One open call, at either end. Messages are cxw records; the transport frames them.
@@ -380,6 +471,7 @@ async fn open<'c, Q>(
     codec: &dyn RecordCodec<Q>,
     request: &Q,
 ) -> Result<Box<dyn Call + 'c>, Failure> {
+    start.ctx.count_call(start.path, start.batch)?;
     let bytes = request_bytes(codec, request)?;
     let mut call = channel.start(start).await?;
     call.send(bytes).await?;
@@ -451,6 +543,7 @@ pub async fn client_streaming<'c, T, R>(
     item_codec: &'c dyn RecordCodec<T>,
     reply_codec: &'c dyn RecordCodec<R>,
 ) -> Result<ClientStream<'c, T, R>, Failure> {
+    start.ctx.count_call(start.path, start.batch)?;
     let call = channel.start(start).await?;
     Ok(ClientStream {
         items: ItemSink::new(
@@ -701,7 +794,6 @@ pub mod mem {
     use std::collections::VecDeque;
 
     use super::*;
-    use crate::meta::Metadata;
 
     /// Routes each call to `service` by path.
     pub struct MemChannel<S> {
@@ -735,11 +827,13 @@ pub mod mem {
                         format!("no method {}", start.path),
                     ));
                 };
-                let metadata = Metadata {
-                    idempotency_key: start.idempotency_key,
-                    ..start.ctx.metadata().clone()
-                };
-                let ctx = start.ctx.clone().with_metadata(metadata);
+                // The handler sees what a remote server would read, and a strict caller's handler counts its own
+                // calls (decision 25).
+                let metadata = start.ctx.metadata().as_sent(start.idempotency_key.as_ref());
+                let mut ctx = start.ctx.clone().with_metadata(metadata);
+                if ctx.is_strict() {
+                    ctx = ctx.with_strict_scope();
+                }
                 let call: Box<dyn Call + 'a> = Box::new(ClientEnd {
                     service: &self.service,
                     index,
@@ -1004,6 +1098,7 @@ mod tests {
             path,
             ctx,
             idempotency_key: None,
+            batch: false,
         }
     }
 

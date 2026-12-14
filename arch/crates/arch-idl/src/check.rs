@@ -5,8 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::{
-    AnnoValue, Annotation, Base, Const, ConstValue, Decl, DeclKind, Field, File, Ident, Method,
-    NumLit, Record, Scalar, Type,
+    AnnoValue, Base, Const, ConstValue, Decl, DeclKind, Field, File, Ident, Method, NumLit, Record,
+    Scalar, Type,
 };
 use crate::names::{CS_RECORD_MEMBERS, RUST_NOT_RAW, camel, pascal, screaming};
 use crate::{Error, code};
@@ -253,7 +253,7 @@ impl Ctx<'_> {
                             );
                         }
                         self.not_raw(&m.name);
-                        self.method_annotations(&m.annotations);
+                        self.method_annotations(m);
                         self.streams(m);
                         if m.is_command() {
                             self.command(m);
@@ -346,10 +346,42 @@ impl Ctx<'_> {
         }
     }
 
-    fn method_annotations(&mut self, annos: &[Annotation]) {
+    fn method_annotations(&mut self, m: &Method) {
+        let annos = &m.annotations;
         let mut cache = false;
         let mut command = false;
+        let mut batch = false;
         for a in annos {
+            if a.name.text == "batch" {
+                // Format 3 (ARCH 8): a unary method with a list or map parameter.
+                if batch {
+                    self.err(code::BAD_ANNOTATION, a.pos, "`@batch` is given twice");
+                }
+                batch = true;
+                if !a.args.is_empty() {
+                    self.err(code::BAD_ANNOTATION, a.pos, "`@batch` takes no arguments");
+                } else if m.result_stream || m.client_streams() {
+                    self.err(
+                        code::BAD_ANNOTATION,
+                        a.pos,
+                        format!("`@batch` is for unary methods; `{}` streams", m.name.text),
+                    );
+                } else if !m
+                    .params
+                    .iter()
+                    .any(|p| matches!(p.ty.base, Base::List(_) | Base::Map(_, _)))
+                {
+                    self.err(
+                        code::BAD_ANNOTATION,
+                        a.pos,
+                        format!(
+                            "`@batch` method `{}` needs a `list<T>` or `map<K, V>` parameter",
+                            m.name.text
+                        ),
+                    );
+                }
+                continue;
+            }
             if a.name.text == "command" {
                 if command {
                     self.err(code::BAD_ANNOTATION, a.pos, "`@command` is given twice");
@@ -364,7 +396,7 @@ impl Ctx<'_> {
                 self.err(
                     code::BAD_ANNOTATION,
                     a.pos,
-                    format!("format 1 has no annotation `@{}` on a method", a.name.text),
+                    format!("there is no annotation `@{}` on a method", a.name.text),
                 );
                 continue;
             }
@@ -658,6 +690,9 @@ impl Ctx<'_> {
                     }
                     if m.is_command() {
                         rust_const(self, format!("{base}_IS_COMMAND"), m.name.pos);
+                    }
+                    if m.is_batch() {
+                        rust_const(self, format!("{base}_IS_BATCH"), m.name.pos);
                     }
                 }
             }

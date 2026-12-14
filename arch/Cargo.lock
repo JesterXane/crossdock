@@ -57,6 +57,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "arch-chatty"
+version = "0.1.0"
+dependencies = [
+ "crossdb-policy",
+]
+
+[[package]]
 name = "arch-contracts-demo"
 version = "0.1.0"
 dependencies = [
@@ -197,6 +204,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "arch-rpc-demo-native"
+version = "0.1.0"
+dependencies = [
+ "arch-rpc-demo",
+ "arch-rpc-ffi",
+ "contract-pim-wire",
+]
+
+[[package]]
+name = "arch-rpc-demo-sample-native"
+version = "0.1.0"
+dependencies = [
+ "arch-rpc-demo",
+ "arch-rpc-ffi",
+ "arch-wire-compile",
+]
+
+[[package]]
+name = "arch-rpc-ffi"
+version = "0.1.0"
+dependencies = [
+ "arch-http",
+ "arch-wire",
+ "crossdb-rt",
+ "crossdb-sys",
+ "crossdb-types",
+]
+
+[[package]]
 name = "arch-rulekit"
 version = "0.1.0"
 dependencies = [
@@ -268,11 +304,13 @@ dependencies = [
  "arch-idl",
  "arch-json",
  "arch-rpc",
+ "arch-rpc-ffi",
  "arch-wire",
  "arch-wire-compile-kernel",
  "arch-wire-compile-kernel-wire",
  "arch-wire-compile-sample",
  "arch-wire-ref",
+ "crossdb-abigen",
  "crossdb-rt",
  "crossdb-types",
 ]
@@ -374,6 +412,10 @@ version = "0.1.0"
 dependencies = [
  "crossdb-types",
 ]
+
+[[package]]
+name = "crossdb-abigen"
+version = "0.1.0"
 
 [[package]]
 name = "crossdb-bind"

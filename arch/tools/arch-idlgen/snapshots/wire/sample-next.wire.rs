@@ -1285,60 +1285,283 @@ impl<C: ::arch_wire::Channel> CatalogClient<C> {
     /// `-> T ! E` with a record error.
     pub async fn get(&self, ctx: &::arch_wire::CallContext, id: ::crossdb_types::uuid::Uuid) -> ::core::result::Result<::contract_kernel::Money, ::arch_wire::CallError<::contract_sample::CatalogError>> {
         let q = CatalogGetRequest { id };
-        let start = ::arch_wire::CallStart { path: "/sample.Catalog/get", ctx, idempotency_key: ::core::option::Option::None };
+        let start = ::arch_wire::CallStart { path: "/sample.Catalog/get", ctx, idempotency_key: ::core::option::Option::None, batch: false };
         aw::checked(aw::unary(&self.channel, start, &CatalogGetRequestCodec, &q, &wc::ResultReply(wc::Req(wc::Rec(::contract_kernel_wire::MoneyCodec)), wc::Rec(crate::CatalogErrorCodec))).await)
     }
 
     /// `-> T?`, with an optional parameter.
     pub async fn find(&self, ctx: &::arch_wire::CallContext, name: ::std::string::String, limit: ::core::option::Option<i32>, exact: ::core::option::Option<bool>) -> ::core::result::Result<::core::option::Option<::contract_kernel::Money>, ::arch_wire::Failure> {
         let q = CatalogFindRequest { name, limit, exact };
-        let start = ::arch_wire::CallStart { path: "/sample.Catalog/find", ctx, idempotency_key: ::core::option::Option::None };
+        let start = ::arch_wire::CallStart { path: "/sample.Catalog/find", ctx, idempotency_key: ::core::option::Option::None, batch: false };
         aw::unary(&self.channel, start, &CatalogFindRequestCodec, &q, &wc::ValueReply(wc::Opt(wc::Rec(::contract_kernel_wire::MoneyCodec)))).await
     }
 
     /// A list result with an enum error.
     pub async fn names(&self, ctx: &::arch_wire::CallContext) -> ::core::result::Result<::std::vec::Vec<::std::string::String>, ::arch_wire::CallError<::contract_sample::Kind>> {
         let q = CatalogNamesRequest {};
-        let start = ::arch_wire::CallStart { path: "/sample.Catalog/names", ctx, idempotency_key: ::core::option::Option::None };
+        let start = ::arch_wire::CallStart { path: "/sample.Catalog/names", ctx, idempotency_key: ::core::option::Option::None, batch: false };
         aw::checked(aw::unary(&self.channel, start, &CatalogNamesRequestCodec, &q, &wc::ResultReply(wc::List(wc::Text), wc::Enum::<crate::KindCodec>::new())).await)
     }
 
     /// A scalar result.
     pub async fn count(&self, ctx: &::arch_wire::CallContext, tags: ::std::vec::Vec<::std::string::String>) -> ::core::result::Result<i64, ::arch_wire::Failure> {
         let q = CatalogCountRequest { tags };
-        let start = ::arch_wire::CallStart { path: "/sample.Catalog/count", ctx, idempotency_key: ::core::option::Option::None };
+        let start = ::arch_wire::CallStart { path: "/sample.Catalog/count", ctx, idempotency_key: ::core::option::Option::None, batch: false };
         aw::unary(&self.channel, start, &CatalogCountRequestCodec, &q, &wc::ValueReply(wc::Req(wc::Int64))).await
     }
 
     pub async fn put(&self, ctx: &::arch_wire::CallContext, key: ::contract_kernel::IdempotencyKey, money: ::contract_kernel::Money) -> ::core::result::Result<::contract_kernel::Money, ::arch_wire::CallError<::contract_sample::CatalogError>> {
         let q = CatalogPutRequest { key, money };
-        let start = ::arch_wire::CallStart { path: "/sample.Catalog/put", ctx, idempotency_key: ::core::option::Option::Some(q.key.value) };
+        let start = ::arch_wire::CallStart { path: "/sample.Catalog/put", ctx, idempotency_key: ::core::option::Option::Some(q.key.value), batch: false };
         aw::checked(aw::unary(&self.channel, start, &CatalogPutRequestCodec, &q, &wc::ResultReply(wc::Req(wc::Rec(::contract_kernel_wire::MoneyCodec)), wc::Rec(crate::CatalogErrorCodec))).await)
     }
 
     /// Server streaming.
     pub async fn watch<'c>(&'c self, ctx: &'c ::arch_wire::CallContext, name: ::std::string::String) -> ::core::result::Result<::arch_wire::ItemStream<'c, ::contract_kernel::Money>, ::arch_wire::Failure> {
         let q = CatalogWatchRequest { name };
-        let start = ::arch_wire::CallStart { path: "/sample.Catalog/watch", ctx, idempotency_key: ::core::option::Option::None };
+        let start = ::arch_wire::CallStart { path: "/sample.Catalog/watch", ctx, idempotency_key: ::core::option::Option::None, batch: false };
         aw::server_streaming(&self.channel, start, &CatalogWatchRequestCodec, &q, const { &::contract_kernel_wire::MoneyCodec }).await
     }
 
     /// Server streaming that can fail before its items: a head message first (decision 36).
     pub async fn follow<'c>(&'c self, ctx: &'c ::arch_wire::CallContext, name: ::std::string::String) -> ::core::result::Result<::arch_wire::ItemStream<'c, ::contract_kernel::Money>, ::arch_wire::CallError<::contract_sample::CatalogError>> {
         let q = CatalogFollowRequest { name };
-        let start = ::arch_wire::CallStart { path: "/sample.Catalog/follow", ctx, idempotency_key: ::core::option::Option::None };
+        let start = ::arch_wire::CallStart { path: "/sample.Catalog/follow", ctx, idempotency_key: ::core::option::Option::None, batch: false };
         aw::server_streaming_checked(&self.channel, start, &CatalogFollowRequestCodec, &q, &wc::StreamHead(wc::Rec(crate::CatalogErrorCodec)), const { &::contract_kernel_wire::MoneyCodec }).await
     }
 
     /// Client streaming.
     pub async fn upload<'c>(&'c self, ctx: &'c ::arch_wire::CallContext) -> ::core::result::Result<::arch_wire::ClientStream<'c, ::contract_kernel::Money, i64>, ::arch_wire::Failure> {
-        let start = ::arch_wire::CallStart { path: "/sample.Catalog/upload", ctx, idempotency_key: ::core::option::Option::None };
+        let start = ::arch_wire::CallStart { path: "/sample.Catalog/upload", ctx, idempotency_key: ::core::option::Option::None, batch: false };
         aw::client_streaming(&self.channel, start, const { &::contract_kernel_wire::MoneyCodec }, const { &wc::ValueReply(wc::Req(wc::Int64)) }).await
     }
 
     pub async fn ping(&self, ctx: &::arch_wire::CallContext) -> ::core::result::Result<::contract_sample::Empty, ::arch_wire::Failure> {
         let q = CatalogPingRequest {};
-        let start = ::arch_wire::CallStart { path: "/sample.Catalog/ping", ctx, idempotency_key: ::core::option::Option::None };
+        let start = ::arch_wire::CallStart { path: "/sample.Catalog/ping", ctx, idempotency_key: ::core::option::Option::None, batch: false };
         aw::unary(&self.channel, start, &CatalogPingRequestCodec, &q, &wc::ValueReply(wc::Req(wc::Rec(crate::EmptyCodec)))).await
+    }
+}
+
+/// The in-process adapter of service `Catalog` (ARCH 8): the client's methods, served by an implementation in this
+/// process. A unary method calls it directly after the checks a remote call makes (cancellation, the minimum budget,
+/// strict mode's chatty-call count and the command key); in strict mode the request and the reply also go through
+/// cxw. A streaming method runs the client over a [`::arch_wire::LocalChannel`].
+pub struct CatalogLocal<S> {
+    channel: ::arch_wire::LocalChannel<CatalogService<S>>,
+}
+
+impl<S: CatalogServer> CatalogLocal<S> {
+    pub fn new(server: S, options: ::arch_wire::LocalOptions) -> CatalogLocal<S> {
+        CatalogLocal { channel: ::arch_wire::LocalChannel::new(CatalogService(server), options) }
+    }
+
+    /// The implementation.
+    pub fn server(&self) -> &S {
+        &self.channel.service().0
+    }
+
+    /// `-> T ! E` with a record error.
+    pub async fn get(&self, ctx: &::arch_wire::CallContext, id: ::crossdb_types::uuid::Uuid) -> ::core::result::Result<::contract_kernel::Money, ::arch_wire::CallError<::contract_sample::CatalogError>> {
+        let q = CatalogGetRequest { id };
+        let options = self.channel.options();
+        let callee = ::arch_wire::local::enter(ctx, options, "/sample.Catalog/get", false, ::core::option::Option::None.as_ref())?;
+        let q = if options.strict { ::arch_wire::local::strict_request(&CatalogGetRequestCodec, q)? } else { q };
+        let r = self.channel.service().0.get(&callee, q.id).await;
+        if options.strict {
+            aw::checked(aw::split(r).and_then(|v| ::arch_wire::local::strict_reply(&wc::ResultReply(wc::Req(wc::Rec(::contract_kernel_wire::MoneyCodec)), wc::Rec(crate::CatalogErrorCodec)), v)))
+        } else {
+            r
+        }
+    }
+
+    /// `-> T?`, with an optional parameter.
+    pub async fn find(&self, ctx: &::arch_wire::CallContext, name: ::std::string::String, limit: ::core::option::Option<i32>, exact: ::core::option::Option<bool>) -> ::core::result::Result<::core::option::Option<::contract_kernel::Money>, ::arch_wire::Failure> {
+        let q = CatalogFindRequest { name, limit, exact };
+        let options = self.channel.options();
+        let callee = ::arch_wire::local::enter(ctx, options, "/sample.Catalog/find", false, ::core::option::Option::None.as_ref())?;
+        let q = if options.strict { ::arch_wire::local::strict_request(&CatalogFindRequestCodec, q)? } else { q };
+        let r = self.channel.service().0.find(&callee, q.name, q.limit, q.exact).await;
+        if options.strict { ::arch_wire::local::strict_reply(&wc::ValueReply(wc::Opt(wc::Rec(::contract_kernel_wire::MoneyCodec))), r?) } else { r }
+    }
+
+    /// A list result with an enum error.
+    pub async fn names(&self, ctx: &::arch_wire::CallContext) -> ::core::result::Result<::std::vec::Vec<::std::string::String>, ::arch_wire::CallError<::contract_sample::Kind>> {
+        let q = CatalogNamesRequest {};
+        let options = self.channel.options();
+        let callee = ::arch_wire::local::enter(ctx, options, "/sample.Catalog/names", false, ::core::option::Option::None.as_ref())?;
+        if options.strict {
+            ::arch_wire::local::strict_request(&CatalogNamesRequestCodec, q)?;
+        }
+        let r = self.channel.service().0.names(&callee).await;
+        if options.strict {
+            aw::checked(aw::split(r).and_then(|v| ::arch_wire::local::strict_reply(&wc::ResultReply(wc::List(wc::Text), wc::Enum::<crate::KindCodec>::new()), v)))
+        } else {
+            r
+        }
+    }
+
+    /// A scalar result.
+    pub async fn count(&self, ctx: &::arch_wire::CallContext, tags: ::std::vec::Vec<::std::string::String>) -> ::core::result::Result<i64, ::arch_wire::Failure> {
+        let q = CatalogCountRequest { tags };
+        let options = self.channel.options();
+        let callee = ::arch_wire::local::enter(ctx, options, "/sample.Catalog/count", false, ::core::option::Option::None.as_ref())?;
+        let q = if options.strict { ::arch_wire::local::strict_request(&CatalogCountRequestCodec, q)? } else { q };
+        let r = self.channel.service().0.count(&callee, q.tags).await;
+        if options.strict { ::arch_wire::local::strict_reply(&wc::ValueReply(wc::Req(wc::Int64)), r?) } else { r }
+    }
+
+    pub async fn put(&self, ctx: &::arch_wire::CallContext, key: ::contract_kernel::IdempotencyKey, money: ::contract_kernel::Money) -> ::core::result::Result<::contract_kernel::Money, ::arch_wire::CallError<::contract_sample::CatalogError>> {
+        let q = CatalogPutRequest { key, money };
+        let options = self.channel.options();
+        let callee = ::arch_wire::local::enter(ctx, options, "/sample.Catalog/put", false, ::core::option::Option::Some(q.key.value).as_ref())?;
+        let q = if options.strict { ::arch_wire::local::strict_request(&CatalogPutRequestCodec, q)? } else { q };
+        let r = self.channel.service().0.put(&callee, q.key, q.money).await;
+        if options.strict {
+            aw::checked(aw::split(r).and_then(|v| ::arch_wire::local::strict_reply(&wc::ResultReply(wc::Req(wc::Rec(::contract_kernel_wire::MoneyCodec)), wc::Rec(crate::CatalogErrorCodec)), v)))
+        } else {
+            r
+        }
+    }
+
+    /// Server streaming.
+    pub async fn watch<'c>(&'c self, ctx: &'c ::arch_wire::CallContext, name: ::std::string::String) -> ::core::result::Result<::arch_wire::ItemStream<'c, ::contract_kernel::Money>, ::arch_wire::Failure> {
+        let q = CatalogWatchRequest { name };
+        let start = ::arch_wire::CallStart { path: "/sample.Catalog/watch", ctx, idempotency_key: ::core::option::Option::None, batch: false };
+        aw::server_streaming(&self.channel, start, &CatalogWatchRequestCodec, &q, const { &::contract_kernel_wire::MoneyCodec }).await
+    }
+
+    /// Server streaming that can fail before its items: a head message first (decision 36).
+    pub async fn follow<'c>(&'c self, ctx: &'c ::arch_wire::CallContext, name: ::std::string::String) -> ::core::result::Result<::arch_wire::ItemStream<'c, ::contract_kernel::Money>, ::arch_wire::CallError<::contract_sample::CatalogError>> {
+        let q = CatalogFollowRequest { name };
+        let start = ::arch_wire::CallStart { path: "/sample.Catalog/follow", ctx, idempotency_key: ::core::option::Option::None, batch: false };
+        aw::server_streaming_checked(&self.channel, start, &CatalogFollowRequestCodec, &q, &wc::StreamHead(wc::Rec(crate::CatalogErrorCodec)), const { &::contract_kernel_wire::MoneyCodec }).await
+    }
+
+    /// Client streaming.
+    pub async fn upload<'c>(&'c self, ctx: &'c ::arch_wire::CallContext) -> ::core::result::Result<::arch_wire::ClientStream<'c, ::contract_kernel::Money, i64>, ::arch_wire::Failure> {
+        let start = ::arch_wire::CallStart { path: "/sample.Catalog/upload", ctx, idempotency_key: ::core::option::Option::None, batch: false };
+        aw::client_streaming(&self.channel, start, const { &::contract_kernel_wire::MoneyCodec }, const { &wc::ValueReply(wc::Req(wc::Int64)) }).await
+    }
+
+    pub async fn ping(&self, ctx: &::arch_wire::CallContext) -> ::core::result::Result<::contract_sample::Empty, ::arch_wire::Failure> {
+        let q = CatalogPingRequest {};
+        let options = self.channel.options();
+        let callee = ::arch_wire::local::enter(ctx, options, "/sample.Catalog/ping", false, ::core::option::Option::None.as_ref())?;
+        if options.strict {
+            ::arch_wire::local::strict_request(&CatalogPingRequestCodec, q)?;
+        }
+        let r = self.channel.service().0.ping(&callee).await;
+        if options.strict { ::arch_wire::local::strict_reply(&wc::ValueReply(wc::Req(wc::Rec(crate::EmptyCodec))), r?) } else { r }
+    }
+}
+
+/// Service `Catalog` as calling code sees it (ARCH 8, decision 22): the generated client, or the in-process adapter,
+/// with the same methods, as the host's binding table says.
+pub enum CatalogCaller<C, S> {
+    Remote(CatalogClient<C>),
+    Local(CatalogLocal<S>),
+}
+
+impl<C: ::arch_wire::Channel, S: CatalogServer> CatalogCaller<C, S> {
+    /// `-> T ! E` with a record error.
+    pub async fn get(&self, ctx: &::arch_wire::CallContext, id: ::crossdb_types::uuid::Uuid) -> ::core::result::Result<::contract_kernel::Money, ::arch_wire::CallError<::contract_sample::CatalogError>> {
+        match self {
+            CatalogCaller::Remote(c) => c.get(ctx, id).await,
+            CatalogCaller::Local(l) => l.get(ctx, id).await,
+        }
+    }
+
+    /// `-> T?`, with an optional parameter.
+    pub async fn find(&self, ctx: &::arch_wire::CallContext, name: ::std::string::String, limit: ::core::option::Option<i32>, exact: ::core::option::Option<bool>) -> ::core::result::Result<::core::option::Option<::contract_kernel::Money>, ::arch_wire::Failure> {
+        match self {
+            CatalogCaller::Remote(c) => c.find(ctx, name, limit, exact).await,
+            CatalogCaller::Local(l) => l.find(ctx, name, limit, exact).await,
+        }
+    }
+
+    /// A list result with an enum error.
+    pub async fn names(&self, ctx: &::arch_wire::CallContext) -> ::core::result::Result<::std::vec::Vec<::std::string::String>, ::arch_wire::CallError<::contract_sample::Kind>> {
+        match self {
+            CatalogCaller::Remote(c) => c.names(ctx).await,
+            CatalogCaller::Local(l) => l.names(ctx).await,
+        }
+    }
+
+    /// A scalar result.
+    pub async fn count(&self, ctx: &::arch_wire::CallContext, tags: ::std::vec::Vec<::std::string::String>) -> ::core::result::Result<i64, ::arch_wire::Failure> {
+        match self {
+            CatalogCaller::Remote(c) => c.count(ctx, tags).await,
+            CatalogCaller::Local(l) => l.count(ctx, tags).await,
+        }
+    }
+
+    pub async fn put(&self, ctx: &::arch_wire::CallContext, key: ::contract_kernel::IdempotencyKey, money: ::contract_kernel::Money) -> ::core::result::Result<::contract_kernel::Money, ::arch_wire::CallError<::contract_sample::CatalogError>> {
+        match self {
+            CatalogCaller::Remote(c) => c.put(ctx, key, money).await,
+            CatalogCaller::Local(l) => l.put(ctx, key, money).await,
+        }
+    }
+
+    /// Server streaming.
+    pub async fn watch<'c>(&'c self, ctx: &'c ::arch_wire::CallContext, name: ::std::string::String) -> ::core::result::Result<::arch_wire::ItemStream<'c, ::contract_kernel::Money>, ::arch_wire::Failure> {
+        match self {
+            CatalogCaller::Remote(c) => c.watch(ctx, name).await,
+            CatalogCaller::Local(l) => l.watch(ctx, name).await,
+        }
+    }
+
+    /// Server streaming that can fail before its items: a head message first (decision 36).
+    pub async fn follow<'c>(&'c self, ctx: &'c ::arch_wire::CallContext, name: ::std::string::String) -> ::core::result::Result<::arch_wire::ItemStream<'c, ::contract_kernel::Money>, ::arch_wire::CallError<::contract_sample::CatalogError>> {
+        match self {
+            CatalogCaller::Remote(c) => c.follow(ctx, name).await,
+            CatalogCaller::Local(l) => l.follow(ctx, name).await,
+        }
+    }
+
+    /// Client streaming.
+    pub async fn upload<'c>(&'c self, ctx: &'c ::arch_wire::CallContext) -> ::core::result::Result<::arch_wire::ClientStream<'c, ::contract_kernel::Money, i64>, ::arch_wire::Failure> {
+        match self {
+            CatalogCaller::Remote(c) => c.upload(ctx).await,
+            CatalogCaller::Local(l) => l.upload(ctx).await,
+        }
+    }
+
+    pub async fn ping(&self, ctx: &::arch_wire::CallContext) -> ::core::result::Result<::contract_sample::Empty, ::arch_wire::Failure> {
+        match self {
+            CatalogCaller::Remote(c) => c.ping(ctx).await,
+            CatalogCaller::Local(l) => l.ping(ctx).await,
+        }
+    }
+}
+
+/// The service name of `Catalog` in a host's binding table.
+pub const CATALOG_SERVICE_NAME: &str = "sample.Catalog";
+
+/// Gives service `Catalog`'s caller from a host's binding table (ARCH 8, decision 11). A missing binding, or a
+/// remote address that can't be connected, is a startup error (decision 26).
+pub trait CatalogBinding {
+    /// `local` gives the implementation for a local binding; `connect` opens the channel to a remote binding's address.
+    fn catalog<C, S, F>(&self, local: impl ::core::ops::FnOnce() -> S, options: ::arch_wire::LocalOptions, connect: impl ::core::ops::FnOnce(::std::string::String) -> F) -> impl ::core::future::Future<Output = ::core::result::Result<CatalogCaller<C, S>, ::arch_wire::BindingError>>
+    where
+        C: ::arch_wire::Channel,
+        S: CatalogServer,
+        F: ::core::future::Future<Output = ::core::result::Result<C, ::arch_wire::Failure>>;
+}
+
+impl CatalogBinding for ::arch_wire::Bindings {
+    async fn catalog<C, S, F>(&self, local: impl ::core::ops::FnOnce() -> S, options: ::arch_wire::LocalOptions, connect: impl ::core::ops::FnOnce(::std::string::String) -> F) -> ::core::result::Result<CatalogCaller<C, S>, ::arch_wire::BindingError>
+    where
+        C: ::arch_wire::Channel,
+        S: CatalogServer,
+        F: ::core::future::Future<Output = ::core::result::Result<C, ::arch_wire::Failure>>,
+    {
+        match self.get("sample.Catalog")? {
+            ::arch_wire::Binding::Local => ::core::result::Result::Ok(CatalogCaller::Local(CatalogLocal::new(local(), options))),
+            ::arch_wire::Binding::Remote(address) => match connect(address.clone()).await {
+                ::core::result::Result::Ok(c) => ::core::result::Result::Ok(CatalogCaller::Remote(CatalogClient::new(c))),
+                ::core::result::Result::Err(f) => ::core::result::Result::Err(::arch_wire::BindingError::connect("sample.Catalog", address, f)),
+            },
+        }
     }
 }

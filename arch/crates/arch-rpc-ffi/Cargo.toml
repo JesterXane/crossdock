@@ -1,0 +1,23 @@
+[package]
+name = "arch-rpc-ffi"
+description = "ARCH's RPC FFI, rpc-ffi/1 (ARCH 8, JAM-675; wiki ARCH-RPC-FFI-Format): the C ABI through which a .NET process calls a Rust service loaded into it, generic over arch_wire::Service. A service's cdylib crate is one export! call."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+# Beside arch-rpc, the other transport of arch-wire's calls (JAM-675 decision 27).
+layer = "runtime"
+
+[dependencies]
+# The race of a handler against its deadline and its cancellation (ARCH 7). Foundation layer.
+arch-http = { path = "../arch-http" }
+# Calls, services, metadata and statuses (ARCH 7). Foundation layer.
+arch-wire = { path = "../arch-wire" }
+# The host's runtime and timers (DB 3); the OS signal behind archrpc_wait_handle (DB 27).
+crossdb-rt = { path = "../../../crossdb/crates/crossdb-rt" }
+crossdb-sys = { path = "../../../crossdb/crates/crossdb-sys" }
+# The idempotency key's UUID (DB 2). Platform layer.
+crossdb-types = { path = "../../../crossdb/crates/crossdb-types" }

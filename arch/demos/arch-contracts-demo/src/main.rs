@@ -303,25 +303,25 @@ fn bump() -> bool {
         "  5: pack_levels: list<PackLevel>;\n  /// The item's brand, when known.\n  6: brand: text?;\n}",
     );
     note(
-        "Added `6: brand: text?;` to record Item in contracts/pim.cxi. The package is still pim 1.0.0.",
+        "Added `6: brand: text?;` to record Item in contracts/pim.cxi. The package is still pim 1.1.0.",
     );
     idlgen_quiet("generate", &c);
     let unbumped = idlgen("check", &c) == 1;
 
-    note("\nA patch bump is too small: package pim 1.0.1;");
+    note("\nA patch bump is too small: package pim 1.1.1;");
     c.replace(
         "contracts/pim.cxi",
-        "package pim 1.0.0;",
-        "package pim 1.0.1;",
+        "package pim 1.1.0;",
+        "package pim 1.1.1;",
     );
     idlgen_quiet("generate", &c);
     let patch = idlgen("snapshot", &c) == 1;
 
-    note("\nThe minor bump an added optional field needs: package pim 1.1.0;");
+    note("\nThe minor bump an added optional field needs: package pim 1.2.0;");
     c.replace(
         "contracts/pim.cxi",
-        "package pim 1.0.1;",
-        "package pim 1.1.0;",
+        "package pim 1.1.1;",
+        "package pim 1.2.0;",
     );
     let regenerated = idlgen_quiet("generate", &c) == 0;
     let snapshot = idlgen("snapshot", &c) == 0;

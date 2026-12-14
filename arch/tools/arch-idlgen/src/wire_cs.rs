@@ -585,29 +585,9 @@ impl Gen<'_> {
             let path = format!("/{pkg}.{name}/{}", m.name.text);
             let mut ps: Vec<&Field> = m.params.iter().collect();
             ps.sort_by_key(|p| p.number());
-            let decl: Vec<String> = ps
-                .iter()
-                .map(|q| {
-                    let t = self.ty(&[], &q.ty);
-                    let t = if q.stream {
-                        format!("global::System.Collections.Generic.IAsyncEnumerable<{t}>")
-                    } else {
-                        t
-                    };
-                    format!("{t} {}", cs_ident(&camel(&q.name.text)))
-                })
-                .chain([format!("{CT} cancellationToken = default")])
-                .collect();
+            let decl = self.decl(m);
             let args: Vec<String> = ps.iter().map(|q| cs_ident(&camel(&q.name.text))).collect();
-            // From the request record, built first, so a null key fails as the request's missing field.
-            let start = if m.is_command() {
-                format!(
-                    "new {RPC}.CallStart(\"{path}\", q.{}?.Value)",
-                    pascal(&m.params[0].name.text)
-                )
-            } else {
-                format!("new {RPC}.CallStart(\"{path}\")")
-            };
+            let start = Self::start(m, &path);
             let req = format!("global::{ns}.{name}{p}Request");
             let result = self.ty(&[], &m.result);
             let replies = format!("{name}Replies");
@@ -649,6 +629,8 @@ impl Gen<'_> {
             self.client_tail(&mut o, m, &p, &decl, &result, &pre, &call);
         }
         o.push_str("}\n\n");
+
+        self.local(&mut o, name, methods);
 
         // The dispatch.
         let _ = writeln!(
@@ -819,7 +801,163 @@ impl Gen<'_> {
             o,
             "    public static global::Microsoft.AspNetCore.Builder.IEndpointConventionBuilder Map{name}(this global::Microsoft.AspNetCore.Routing.IEndpointRouteBuilder endpoints, {RPC}.RpcServerOptions? options = null) =>\n        {RPC}.RpcEndpoints.Map(endpoints, {name}Dispatch.Instance, options);\n}}"
         );
+        self.registration(&mut o, name);
         self.o.push_str(&o);
+    }
+
+    /// The `CallStart` of `m`: a command's key from the request record, built first, so a null key fails as the
+    /// request's missing field; and `Batch` for an `@batch` method (ARCH 8).
+    fn start(m: &Method, path: &str) -> String {
+        match (m.is_command(), m.is_batch()) {
+            (true, false) => format!(
+                "new {RPC}.CallStart(\"{path}\", q.{}?.Value)",
+                pascal(&m.params[0].name.text)
+            ),
+            (true, true) => format!(
+                "new {RPC}.CallStart(\"{path}\", q.{}?.Value, Batch: true)",
+                pascal(&m.params[0].name.text)
+            ),
+            (false, true) => format!("new {RPC}.CallStart(\"{path}\", Batch: true)"),
+            (false, false) => format!("new {RPC}.CallStart(\"{path}\")"),
+        }
+    }
+
+    /// The C# parameters of `m`, in field-number order, then the cancellation token.
+    fn decl(&self, m: &Method) -> Vec<String> {
+        let mut ps: Vec<&Field> = m.params.iter().collect();
+        ps.sort_by_key(|p| p.number());
+        ps.iter()
+            .map(|q| {
+                let t = self.ty(&[], &q.ty);
+                let t = if q.stream {
+                    format!("global::System.Collections.Generic.IAsyncEnumerable<{t}>")
+                } else {
+                    t
+                };
+                format!("{t} {}", cs_ident(&camel(&q.name.text)))
+            })
+            .chain([format!("{CT} cancellationToken = default")])
+            .collect()
+    }
+
+    /// The in-process adapter `<Service>Local` (ARCH 8, decision 2; wiki ARCH-Contract-IDL-Format, "Location
+    /// transparency"): a unary method calls the implementation through `RpcLocal.UnaryAsync`; a streaming method runs
+    /// the generated client over an `RpcLocalChannel`, so its items are cxw messages on every path.
+    fn local(&self, o: &mut String, name: &str, methods: &[Method]) {
+        let pkg = self.file.name.text.clone();
+        let ns = wire_project(&pkg);
+        let iface = format!("global::{}.I{name}", cs_project(&pkg));
+        let target = format!("{RPC}.RpcLocalTarget<{iface}>");
+        let streams = methods
+            .iter()
+            .any(|m| m.result_stream || m.client_streams());
+        let _ = writeln!(
+            o,
+            "/// <summary>The in-process adapter of service <c>{name}</c> (ARCH 8): calls the implementation directly, and runs what a remote call runs around it: the cancellation and minimum budget checks, strict mode's call count and cxw round trip, the metadata a remote server would read and the deadline.</summary>\n{GENERATED}\npublic sealed class {name}Local : {iface}\n{{"
+        );
+        let _ = writeln!(
+            o,
+            "    private readonly {target} _target;\n\n    private readonly {RPC}.RpcLocalOptions _options;\n"
+        );
+        if streams {
+            let _ = writeln!(o, "    private readonly {name}Client _streams;\n");
+        }
+        let _ = writeln!(
+            o,
+            "    /// <summary>An adapter that calls <paramref name=\"implementation\"/>.</summary>\n    public {name}Local({iface} implementation, {RPC}.RpcLocalOptions options)\n        : this({target}.Of(implementation), options)\n    {{\n    }}\n"
+        );
+        let streams_init = if streams {
+            format!(
+                "\n        _streams = new {name}Client(new {RPC}.RpcLocalChannel<{iface}>(target, {name}Dispatch.Instance, options));"
+            )
+        } else {
+            String::new()
+        };
+        let _ = writeln!(
+            o,
+            "    /// <summary>An adapter that calls the implementation <paramref name=\"target\"/> gives for each call.</summary>\n    public {name}Local({target} target, {RPC}.RpcLocalOptions options)\n    {{\n        _target = target;\n        _options = options;{streams_init}\n    }}"
+        );
+        for m in methods {
+            o.push('\n');
+            let p = pascal(&m.name.text);
+            let path = format!("/{pkg}.{name}/{}", m.name.text);
+            let decl = self.decl(m);
+            let mut ps: Vec<&Field> = m.params.iter().collect();
+            ps.sort_by_key(|p| p.number());
+            let args: Vec<String> = ps.iter().map(|q| cs_ident(&camel(&q.name.text))).collect();
+            let result = self.ty(&[], &m.result);
+            if m.result_stream || m.client_streams() {
+                let ret = if m.result_stream {
+                    let items =
+                        format!("global::System.Collections.Generic.IAsyncEnumerable<{result}>");
+                    match &m.error {
+                        None => items,
+                        Some(e) => format!("{TASK}<{RESULT}<{items}, {}>>", self.ty(&[], e)),
+                    }
+                } else {
+                    format!("{TASK}<{result}>")
+                };
+                let call_args: Vec<String> = args
+                    .iter()
+                    .cloned()
+                    .chain(["cancellationToken".to_string()])
+                    .collect();
+                let _ = writeln!(
+                    o,
+                    "    public {ret} {p}Async({}) =>\n        _streams.{p}Async({});",
+                    decl.join(", "),
+                    call_args.join(", ")
+                );
+                continue;
+            }
+            let req = format!("global::{ns}.{name}{p}Request");
+            let replies = format!("{name}Replies");
+            let start = Self::start(m, &path);
+            let mut inner: Vec<String> = ps
+                .iter()
+                .map(|q| format!("rq.{}", pascal(&q.name.text)))
+                .collect();
+            inner.push("ct".to_string());
+            let inner = inner.join(", ");
+            let pre = format!("        var q = new {req}({});\n", args.join(", "));
+            let handler = match &m.error {
+                None => format!("static (s, rq, ct) => s.{p}Async({inner})"),
+                Some(e) => {
+                    let et = self.ty(&[], e);
+                    format!(
+                        "static async (s, rq, ct) =>\n            {{\n                var r = await s.{p}Async({inner}).ConfigureAwait(false);\n                return r.IsSuccess ? {RPC}.Reply<{result}, {et}>.Ok(r.Value) : {RPC}.Reply<{result}, {et}>.Fail(r.Error);\n            }}"
+                    )
+                }
+            };
+            let call = format!(
+                "{RPC}.RpcLocal.UnaryAsync(_target, _options, {start}, global::{ns}.{name}{p}RequestCodec.Instance, q, {replies}.{p}Reply, {handler}, cancellationToken)"
+            );
+            self.client_tail(o, m, &p, &decl, &result, &pre, &call);
+        }
+        o.push_str("}\n\n");
+    }
+
+    /// `Add<Service>` and `Add<Service>Implementation` (ARCH 8, decision 11).
+    fn registration(&self, o: &mut String, name: &str) {
+        let pkg = self.file.name.text.clone();
+        let iface = format!("global::{}.I{name}", cs_project(&pkg));
+        let sc = "global::Microsoft.Extensions.DependencyInjection.IServiceCollection";
+        let _ = writeln!(
+            o,
+            "\n/// <summary>Registers service <c>{name}</c> as the host's binding table says (ARCH 8, decision 11).</summary>\n{GENERATED}\npublic static class {name}Registration\n{{"
+        );
+        let _ = writeln!(
+            o,
+            "    /// <summary>The service's name in the binding table.</summary>\n    public const string ServiceName = \"{pkg}.{name}\";\n"
+        );
+        let _ = writeln!(
+            o,
+            "    /// <summary>Registers <see cref=\"{iface}\"/>, scoped: the in-process adapter for a local binding, the generated client for a remote or native one. A service with no binding throws <see cref=\"{RPC}.RpcBindingException\"/> here, at startup.</summary>\n    public static {sc} Add{name}(this {sc} services, {RPC}.RpcBindings bindings) =>\n        {RPC}.RpcRegistration.Add<{iface}>(services, bindings, ServiceName, static (target, options) => new {name}Local(target, options), static channel => new {name}Client(channel));\n"
+        );
+        let _ = writeln!(
+            o,
+            "    /// <summary>Registers <typeparamref name=\"TImplementation\"/> as the implementation a local binding calls, one per call scope.</summary>\n    public static {sc} Add{name}Implementation<TImplementation>(this {sc} services)\n        where TImplementation : class, {iface} =>\n        {RPC}.RpcRegistration.AddImplementation<{iface}, TImplementation>(services);\n}}"
+        );
     }
 
     /// The client method of a unary or client-streaming method, around the call expression `call`.

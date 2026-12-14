@@ -1,0 +1,11 @@
+@owner(team: "crossdock-core")
+package bad 1.0.0;
+
+record R {
+  1: a: text;
+}
+
+service S {
+  @batch
+  m(1: a: list<text>) -> stream R;
+}

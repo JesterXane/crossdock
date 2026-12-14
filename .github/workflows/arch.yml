@@ -141,6 +141,11 @@ jobs:
       - name: Generated contract packages are up to date
         run: cargo run -q -p arch-idlgen --locked -- check --root .. --github
 
+      # ARCH 8 (JAM-675, decisions 9, 15, 35 and 36; wiki ARCH-Contract-IDL-Format, "Chatty-interface checks at build
+      # time"): no crate that uses a generated wire crate calls a non-@batch client method inside a loop.
+      - name: Chatty-interface check (arch-chatty)
+        run: cargo run -q -p arch-chatty --locked -- check --root .. --github
+
       # ARCH 2's visual demo (JAM-669, decisions 23 and 45): scenes 1 to 4, on Linux only. Scene 3 runs the Kernel's
       # .NET stability test on a temporary copy, so this job installs the SDK pinned in global.json, as ci.yml does.
       # Scene 5 is a .NET test that ci.yml's .NET job already runs. Windows runs the Rust parts through cargo test.
@@ -162,8 +167,9 @@ jobs:
 
       # ARCH 7 (JAM-674, decisions 16, 53 and 56): the RPC demo's six scenes, the last of which runs the C# demo
       # against the Rust one both ways, then the C# tests that need the Rust demo binary (trait Toolchain=Rust; the .NET
-      # job in ci.yml leaves them out). `cargo build` above built target/debug/arch-rpc-demo; a missing binary fails
-      # the tests instead of skipping them.
+      # job in ci.yml leaves them out). `cargo build` above built target/debug/arch-rpc-demo and, for ARCH 8's native
+      # transport (JAM-675), the rpc-ffi/1 libraries of arch-rpc-demo-native and arch-rpc-demo-sample-native; a missing
+      # binary or library fails the tests instead of skipping them.
       - name: ARCH 7 RPC demo and cross-language tests (Linux)
         if: runner.os == 'Linux'
         env:
@@ -172,7 +178,11 @@ jobs:
         run: |
           dotnet build ../demos/Crossdock.Rpc.Demo -v quiet
           target/debug/arch-rpc-demo --scene all
+          # ARCH 8 (JAM-675, decision 12): the location demo: one test through every binding, the 5 ms refusal, and a
+          # loop over GetBySkuAsync failing `dotnet build` (CXRPC001) and arch-chatty.
+          dotnet run --no-build --project ../demos/Crossdock.Rpc.Demo -- location --scene all
           dotnet test ../tests/Crossdock.Rpc.Tests --filter "Toolchain=Rust" --logger GitHubActions
+          dotnet test ../tests/Crossdock.Rpc.Native.Tests --filter "Toolchain=Rust" --logger GitHubActions
           dotnet test ../tests/Crossdock.Rpc.Demo.Tests --filter "Toolchain=Rust" --logger GitHubActions
 
       # ARCH 5 (JAM-672, decision 9): the golden path works end to end. `arch-scaffold new foo` runs on a clean worktree of

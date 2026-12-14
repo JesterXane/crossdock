@@ -1,0 +1,154 @@
+abi 1.0
+
+# ARCH's RPC FFI, rpc-ffi/1 (ARCH 8, JAM-675). Specified on the wiki page ARCH-RPC-FFI-Format; the syntax is DB 27's,
+# in the section "ABI declaration file" of the wiki page CrossDB-C-ABI. crossdb-abigen (profile archrpc) generates
+# include/archrpc.h, the Rust structs and signature checks (src/abi.rs) and the C# declarations
+# (src/Crossdock.Rpc.Native/ArchRpcNative.g.cs) from this file.
+
+# Versions.
+const ARCHRPC_ABI_MAJOR: u16 = 1
+const ARCHRPC_ABI_MINOR: u16 = 0
+
+# Status codes (archrpc_status).
+const ARCHRPC_OK: i32 = 0
+const ARCHRPC_TIMEOUT: i32 = 2
+const ARCHRPC_ERROR: i32 = -1
+const ARCHRPC_MISUSE: i32 = -2
+const ARCHRPC_INVALID_ARGUMENT: i32 = -3
+const ARCHRPC_PANIC: i32 = -4
+const ARCHRPC_POISONED: i32 = -5
+const ARCHRPC_VERSION_MISMATCH: i32 = -7
+const ARCHRPC_QUEUE_FULL: i32 = -8
+
+# Call start flags.
+const ARCHRPC_HAS_DEADLINE: u32 = 1
+const ARCHRPC_HAS_IDEMPOTENCY_KEY: u32 = 2
+
+# Completion kinds.
+const ARCHRPC_MESSAGE: u32 = 1
+const ARCHRPC_END: u32 = 2
+
+# Method kinds.
+const ARCHRPC_UNARY: u32 = 1
+const ARCHRPC_SERVER_STREAMING: u32 = 2
+const ARCHRPC_CLIENT_STREAMING: u32 = 3
+
+# Limits.
+const ARCHRPC_MAX_IN_FLIGHT: u32 = 1024
+const ARCHRPC_MAX_MESSAGE_BYTES: u64 = 4194304
+const ARCHRPC_QUEUE_BYTES: u64 = 67108864
+const ARCHRPC_WAIT_FOREVER: u32 = 4294967295
+
+handle archrpc_host
+handle archrpc_call
+
+struct archrpc_error_info size 24 since 1.0
+  size: u32
+  status: i32
+  message: str
+
+struct archrpc_open_options size 16 since 1.0
+  size: u32
+  abi_major: u16
+  abi_minor: u16
+  threads: u32
+  reserved: u32
+
+struct archrpc_method_info size 32 since 1.0
+  size: u32
+  kind: u32
+  path: str
+  command: u32
+  reserved: u32
+
+struct archrpc_call_options size 160 since 1.0
+  size: u32
+  flags: u32
+  tag: u64
+  deadline_ns: u64
+  idempotency_key: u8[16]
+  priority_urgency: u8
+  priority_incremental: u8
+  reserved: u8[6]
+  traceparent: str
+  identity: str
+  baggage: str
+  actor: str
+  correlation_id: str
+  tenant: str
+  cell: str
+
+struct archrpc_completion size 64 since 1.0
+  size: u32
+  kind: u32
+  tag: u64
+  call: *mut archrpc_call
+  message: str
+  grpc_status: i32
+  reserved: u32
+  detail: str
+
+export archrpc_abi_version since 1.0
+  returns u32
+
+export archrpc_open since 1.0
+  in options: *const archrpc_open_options
+  out out_host: *mut *mut archrpc_host
+  returns archrpc_status
+
+export archrpc_close since 1.0
+  in host: *mut archrpc_host
+  returns archrpc_status
+
+export archrpc_host_error since 1.0
+  in host: *mut archrpc_host
+  out out_info: *mut archrpc_error_info
+  returns archrpc_status
+
+export archrpc_methods since 1.0
+  in host: *mut archrpc_host
+  out methods: *mut archrpc_method_info
+  in capacity: u32
+  out out_count: *mut u32
+  returns archrpc_status
+
+export archrpc_call_start since 1.0
+  in host: *mut archrpc_host
+  in path: utf8
+  in options: *const archrpc_call_options
+  out out_call: *mut *mut archrpc_call
+  returns archrpc_status
+
+export archrpc_call_send since 1.0
+  in call: *mut archrpc_call
+  in message: bytes
+  returns archrpc_status
+
+export archrpc_call_close since 1.0
+  in call: *mut archrpc_call
+  returns archrpc_status
+
+export archrpc_call_cancel since 1.0
+  in call: *mut archrpc_call
+  returns archrpc_status
+
+export archrpc_call_release since 1.0
+  in call: *mut archrpc_call
+  returns archrpc_status
+
+export archrpc_poll since 1.0
+  in host: *mut archrpc_host
+  out completions: *mut archrpc_completion
+  in capacity: u32
+  out out_count: *mut u32
+  returns archrpc_status
+
+export archrpc_wait since 1.0
+  in host: *mut archrpc_host
+  in timeout_ms: u32
+  returns archrpc_status
+
+export archrpc_wait_handle since 1.0
+  in host: *mut archrpc_host
+  out out_handle: *mut u64
+  returns archrpc_status

@@ -8,6 +8,9 @@
 //!   mounts one (`Setup::rpc`, decision 42) and renders its problems.
 //! - [`RpcChannel`] is an [`arch_wire::Channel`] over `arch_http::h2::Client`: it sends a call's metadata, enforces
 //!   the context's deadline and cancellation itself (RST_STREAM CANCEL), and reads the status from the trailers.
+//!   Since revision 1.1 (ARCH 8) it also refuses, unsent, a call with less time left than its minimum budget.
+//! - [`Bindings`] (re-exported from `arch-wire`) is a host's binding table (ARCH 8): local or remote, per service.
+//!   [`RuntimeClock`] gives a generated `<Service>Local` the runtime's clock.
 //!
 //! Rule 19 covers the framing and header readers here (untrusted input). Their fuzz targets, conformance work and
 //! independent review are ARCH 7m (JAM-1078), deferred until the MVP ships (rule 22).
@@ -16,10 +19,14 @@
 mod client;
 mod server;
 
+use std::time::Duration;
+
 use arch_json::Value;
 use arch_wire::frame::DEFAULT_MAX_MESSAGE_BYTES;
-use arch_wire::{Failure, Status};
+use arch_wire::{Clock, Failure, Status};
+use crossdb_rt::Runtime;
 
+pub use arch_wire::bindings::{Binding, BindingError, BindingProblem, Bindings};
 pub use client::RpcChannel;
 pub use server::RpcServer;
 
@@ -34,13 +41,32 @@ pub struct Options {
     /// The largest message, in bytes (wiki ARCH-RPC-Format, "Framing"): 4 MiB by default. A longer one is refused with
     /// `RESOURCE_EXHAUSTED` before its bytes are read.
     pub max_message_bytes: usize,
+    /// The channel's minimum remaining budget (revision 1.1, ARCH 8 decisions 6 and 20): a call with less time left
+    /// fails with `DEADLINE_EXCEEDED` before it is sent. 0 by default. The server ignores it.
+    pub min_budget: Duration,
+    /// Strict mode (ARCH 8, decision 21): the server gives each handler a fresh chatty-call count, so a handler that
+    /// calls a method that is not `@batch` twice fails with `FAILED_PRECONDITION`. Off by default; test hosts turn it
+    /// on. The channel ignores it.
+    pub strict: bool,
 }
 
 impl Default for Options {
     fn default() -> Options {
         Options {
             max_message_bytes: DEFAULT_MAX_MESSAGE_BYTES,
+            min_budget: Duration::ZERO,
+            strict: false,
         }
+    }
+}
+
+/// A runtime's monotonic clock, as the call model's [`Clock`]: what a host passes to a generated `<Service>Local`.
+#[derive(Debug, Clone)]
+pub struct RuntimeClock<R: Runtime>(pub R);
+
+impl<R: Runtime> Clock for RuntimeClock<R> {
+    fn now(&self) -> Duration {
+        self.0.now()
     }
 }
 

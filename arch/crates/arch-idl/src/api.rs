@@ -448,6 +448,11 @@ pub fn grade(old: &File, new: &File) -> Grade {
                             format!("`@command` was added to or removed from {what}")
                         });
                     }
+                    if m.is_batch() != n.is_batch() {
+                        g.note(Bump::Minor, || {
+                            format!("`@batch` was added to or removed from {what}")
+                        });
+                    }
                     if m.cache_max_age_seconds() != n.cache_max_age_seconds() {
                         g.note(Bump::Minor, || {
                             format!("the `@cache` hint of {what} changed")

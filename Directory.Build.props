@@ -5,4 +5,13 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
 
+  <!-- ARCH 8 (JAM-675, decisions 34 and 37; wiki ARCH-Contract-IDL-Format, "Chatty-interface checks at build time"):
+       the chatty-interface analyzer (CXRPC001, CXRPC002), loaded into the compiler and not referenced. arch-fitness
+       reads this exact form and does not count it as a dependency. src/Crossdock.Rpc.Analyzers and
+       tests/Crossdock.Rpc.Analyzers.Tests have their own Directory.Build.props without it. -->
+  <ItemGroup>
+    <ProjectReference Include="$(MSBuildThisFileDirectory)src/Crossdock.Rpc.Analyzers/Crossdock.Rpc.Analyzers.csproj"
+                      OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
 </Project>

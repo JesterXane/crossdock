@@ -1,0 +1,22 @@
+package batch 1.0.0
+owner crossdock-core
+  doc "`@batch` (format 3): a unary method with a list or map parameter, exempt from the chatty-interface check."
+use kernel IdempotencyKey
+record Item
+  field 1 sku text
+  field 2 name text
+service Catalog
+  method get_many -> list<Item>
+    batch
+    param 1 skus list<text>
+  method names -> map<text, Item>
+    cache-max-age-seconds 60
+    batch
+    param 1 by_sku map<text, text>
+  method put_many -> int64
+    command
+    batch
+    param 1 key kernel.IdempotencyKey
+    param 2 items list<Item>
+  method get -> Item
+    param 1 sku text

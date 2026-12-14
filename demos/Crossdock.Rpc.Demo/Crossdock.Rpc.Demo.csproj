@@ -10,6 +10,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Crossdock.Pim.Contracts.Wire\Crossdock.Pim.Contracts.Wire.csproj" />
+    <!-- ARCH 8 (JAM-675): the native binding, for the location demo's third path. -->
+    <ProjectReference Include="..\..\src\Crossdock.Rpc.Native\Crossdock.Rpc.Native.csproj" />
   </ItemGroup>
 
 </Project>

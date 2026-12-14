@@ -1,6 +1,6 @@
 # ARCH RPC Format
 
-_Last updated: 2026-12-13, during JAM-674 (ARCH 7). Approved by the user in ARCH 7 and built there, in Rust (`arch/crates/arch-wire`, `arch/crates/arch-rpc`) and C# (`src/Crossdock.Rpc`)._
+_Last updated: 2026-12-13, during JAM-675 (ARCH 8). Approved by the user in ARCH 7 and built there, in Rust (`arch/crates/arch-wire`, `arch/crates/arch-rpc`) and C# (`src/Crossdock.Rpc`). Revision 1.1 (ARCH 8, approved by the user on 2026-12-13) adds five optional metadata fields and the client's minimum budget._
 
 This page specifies how one service calls another (ARCH 7): format `rpc`, version 1. It has three layers:
 
@@ -33,6 +33,11 @@ The headers, in this order:
 | `grpc-timeout` | Optional: the call's deadline ([Deadlines](#deadlines-and-cancellation)) |
 | `traceparent` | Optional: [W3C Trace Context](https://www.w3.org/TR/trace-context/) level 1, version `00` |
 | `crossdock-identity` | Optional: the caller's identity, opaque bytes until ARCH 19 and ARCH 20 define them |
+| `baggage` | Optional, revision 1.1: [W3C Baggage](https://www.w3.org/TR/baggage/) |
+| `crossdock-actor` | Optional, revision 1.1: who the change is made for ([Metadata](#metadata)) |
+| `crossdock-correlation-id` | Optional, revision 1.1: the correlation ID that groups the changes of one request |
+| `crossdock-tenant` | Optional, revision 1.1: the tenant, unused until a later ticket defines tenants |
+| `crossdock-cell` | Optional, revision 1.1: the cell, unused until a later ticket defines cells |
 | `idempotency-key` | The idempotency key of an `@command` method, and only there ([Commands](#commands)) |
 | `priority` | Optional: [RFC 9218](https://www.rfc-editor.org/rfc/rfc9218) urgency and incremental parameters |
 
@@ -103,17 +108,26 @@ A client reports any other received code by number and name. A client that gets 
 
 - **The deadline.** `grpc-timeout` is gRPC's `TimeoutValue TimeoutUnit`: at most 8 ASCII digits, then `H`, `M`, `S`, `m`, `u` or `n`. A value that is not of that form is status 3 (`INVALID_ARGUMENT`). The server's deadline is the time it read the request headers plus the timeout, on its monotonic clock, so no wall clock is compared across machines. With no `grpc-timeout` the call has no deadline. The client sends the time it has left, rounded up to the coarsest unit that keeps 8 digits.
 - **At the deadline,** the server cancels the handler ([Handlers](#handlers)) and ends the stream with status 4 (`DEADLINE_EXCEEDED`). The client, at its own deadline, sends RST_STREAM `CANCEL` (8) and reports `DEADLINE_EXCEEDED` without waiting for the server.
+- **Minimum budget** (revision 1.1). Each client channel has a minimum remaining budget, 0 by default. A call whose time left is less than the budget, or whose deadline has already passed, fails at once with `DEADLINE_EXCEEDED`, before any byte is sent. A call with no deadline is always sent. The in-process adapter (`Local`, [ARCH Contract IDL Format](ARCH-Contract-IDL-Format)) applies the same rule. The budget is local to the client and is not sent.
+- **Each hop subtracts the time it used.** A handler passes its own `CallContext` to the calls it makes, so their deadline is the handler's: the time left when a nested call starts is the caller's deadline minus everything spent so far.
 - **Cancellation.** A client that cancels a call sends RST_STREAM `CANCEL`. The server then cancels the handler and sends nothing more on that stream.
 - **Handlers.** The handler's `CallContext` has the deadline, a cancellation signal and the metadata. When the call is cancelled or its deadline passes, the signal fires and the handler's future is dropped at its next await. Work a handler started elsewhere stops only if the handler checks the signal.
 
 ### Metadata
 
-Every field below is passed to the handler in its `CallContext`. ARCH 7 enforces only the deadline. The others are for later tickets.
+Every field below is passed to the handler in its `CallContext`. Only the deadline is enforced. ARCH 8 uses the actor and correlation ID for rule 7's change log (below); the other fields are for later tickets.
 
 - **`traceparent`:** read as W3C version `00` (`00-<32 hex>-<16 hex>-<2 hex>`, lowercase, the trace and parent IDs not all zero). A malformed value is dropped, as if absent, so a bad trace header never fails a call. OBS 3 uses it.
 - **`crossdock-identity`:** at most 4 KiB. Its meaning is ARCH 19's and ARCH 20's.
 - **`priority`:** read as RFC 9218's dictionary: urgency `u` is 0 to 7, default 3; incremental `i` is a boolean, default false. Unknown parameters are ignored, as RFC 9218 requires, and a malformed field reads as the defaults.
 - **`idempotency-key`:** see below.
+
+Revision 1.1 (ARCH 8) adds:
+
+- **`baggage`:** the [W3C Baggage](https://www.w3.org/TR/baggage/) header (a W3C Candidate Recommendation Snapshot, 30 May 2024), carried as its text. A reader checks the value against the specification's `baggage-string` grammar (section 3.3.1) and its limits (section 3.3.2: at most 64 list-members and 8192 bytes); a value that fails either is dropped, as if absent, as the specification allows. A valid value is passed on unchanged to the calls the handler makes. Its members are not interpreted here; OBS 3 reads them.
+- **`crossdock-actor`, `crossdock-correlation-id`, `crossdock-tenant` and `crossdock-cell`:** each an [RFC 9651](https://www.rfc-editor.org/rfc/rfc9651) String (section 3.3.3: printable ASCII in double quotes, with `\"` and `\\` as the only escapes) whose value is at most 1024 bytes and is not empty or only spaces (C#'s `ActorContext.Set` refuses those). A field that is not one such String, or is longer, is dropped, as if absent, so a bad header never fails a call.
+- **The actor and correlation ID carry rule 7 across hops.** A C# client copies them from the caller's `IActorContext`; the C# server binding opens a DI scope for each call and sets its `ActorContext` from them, so the callee's change log records the original caller. A call without `crossdock-actor` leaves the callee's actor unset, as a request with no actor does today. Rust services have no change log yet (ORM 10).
+- A client that has no value for a field does not send it. An ARCH 7 peer ignores all five, since a reader ignores header fields it does not know.
 
 ### Commands
 
@@ -330,6 +344,7 @@ A reader refuses an unknown member, a repeated member, a missing required field,
 | `<name>.value`, `<name>.cxw`, `<name>.json` | A value in the notation below, its cxw bytes and its JSON. A writer must produce both byte for byte, and a reader must read both back to the value. A value that JSON can't hold has no `.json`: a NaN payload, and an error reply, which the JSON debug mode sends as problem details ([JSON debug mode](#json-debug-mode)). |
 | `<name>.cxw` and `<name>.skip` | A record written by `sample-next.cxi`, with fields `sample.cxi` doesn't know. `.skip` is the value, in the notation below, that a `sample.cxi` reader must see. |
 | `bad-<name>.cxw` or `bad-<name>.json`, `bad-<name>.type`, and `bad-<name>.error` | A refused input; the type it is read as, in the notation's head form: `sample.Scalars` for a record, `sample.Catalog.find()` for a request and `sample.Catalog.get ->` for a reply; and the code a reader must report ([Reader errors](#reader-errors)), on one line. Every code has at least one case. |
+| `meta-<name>.headers` and `meta-<name>.context` (revision 1.1) | A request's metadata header fields, one `name: value` line each, in the order a client writes them; and the call context a reader must build from them, one `field: value` line per present field, named by its header field and in the order of the [Request](#request) table (`grpc-timeout` is left out), with absent fields left out. A value is what the reader holds: `crossdock-identity` as lowercase hex, the four context strings without their quotes and escapes, `idempotency-key` as a lowercase hyphenated UUID, `priority` as the text a writer sends (left out at its defaults), and `traceparent` and `baggage` as their text. A dropped case's `.context` file is empty. The cases cover every field, a malformed and an oversized value of each, which are dropped, and baggage at and over its limits. A writer given the context must write the `.headers` file byte for byte, except for the dropped cases, whose names start with `meta-drop-`. |
 | `<name>.frames` and `<name>.status` | A message body: a sequence of length-prefixed messages, read with the default 4 MiB limit and ending where the file ends, as at `END_STREAM`. `.status` is the status a reader must report, as `<code> <NAME>` (`13 INTERNAL`); for 0, then the number of messages (`0 OK 3`). The cases cover good streams, an empty body, a cut-off prefix, a cut-off message, the compressed flag, a flag of 2 and a length over the limit. |
 
 Every text file is UTF-8 with LF line endings and ends with one LF.
@@ -364,3 +379,8 @@ Pending: ARCH 7m (JAM-1078, Machinery, deferred until the MVP ships by rule 22) 
 ## Versioning
 
 This is format 1 of `rpc`. A later format must read every golden file of `v1` to the same value and refuse every `bad-` file with the same error. A change to the encoding of any type is a new format version. Adding a status the server sends, or a metadata field, is a new minor format revision written on this page.
+
+| Revision | Ticket | Change |
+| -- | -- | -- |
+| 1.0 | ARCH 7 (JAM-674) | The format |
+| 1.1 | ARCH 8 (JAM-675) | The optional metadata fields `baggage`, `crossdock-actor`, `crossdock-correlation-id`, `crossdock-tenant` and `crossdock-cell`, and the client's minimum budget. Its golden cases (`meta-*`) were added to `v1/`, which is append-only. |

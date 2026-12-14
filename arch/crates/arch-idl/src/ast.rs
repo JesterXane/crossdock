@@ -90,14 +90,19 @@ impl File {
     /// The lowest format that reads this file: 2 if a method streams, else 1. Generated headers name it, so a
     /// format-1 file's generated code is unchanged.
     pub fn format(&self) -> u32 {
-        let streams = self.decls.iter().any(|d| match &d.kind {
-            DeclKind::Service(s) => s
-                .methods
-                .iter()
-                .any(|m| m.result_stream || m.client_streams()),
-            _ => false,
-        });
-        if streams { 2 } else { 1 }
+        let any = |f: &dyn Fn(&Method) -> bool| {
+            self.decls.iter().any(|d| match &d.kind {
+                DeclKind::Service(s) => s.methods.iter().any(f),
+                _ => false,
+            })
+        };
+        if any(&|m| m.is_batch()) {
+            3
+        } else if any(&|m| m.result_stream || m.client_streams()) {
+            2
+        } else {
+            1
+        }
     }
 
     /// The declaration called `name` in this file.
@@ -246,6 +251,12 @@ impl Method {
     /// Whether the method has `@command`.
     pub fn is_command(&self) -> bool {
         self.annotations.iter().any(|a| a.name.text == "command")
+    }
+
+    /// Whether the method has `@batch` (format 3, ARCH 8): it takes many inputs in one call, so the chatty-interface
+    /// checks exempt it.
+    pub fn is_batch(&self) -> bool {
+        self.annotations.iter().any(|a| a.name.text == "batch")
     }
 
     /// The `@cache(max_age: ...)` hint in seconds. Only for a checked file.
