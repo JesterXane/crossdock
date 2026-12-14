@@ -1,8 +1,8 @@
 //! [`ResilientChannel`] around a real `arch-rpc` channel to a chassis-served module, on the simulated runtime
 //! (ARCH 13, JAM-680): retries on UNAVAILABLE, the server's retry pushback, the attempt timeout, the breaker's
 //! rejections without a request, a client stream sent again on a retry, a caller's mistake that is never retried,
-//! and the tagged counters. The engine's every rule is pinned by the shared vectors (`tests/vectors.rs`); these
-//! tests pin what the channel does with the engine's lines.
+//! and the tagged counters. The pipeline's every rule is pinned by the shared vectors (`tests/vectors.rs`); these
+//! tests pin what the channel does with the pipeline's lines.
 #![forbid(unsafe_code)]
 
 use std::cell::RefCell;
@@ -353,7 +353,7 @@ fn the_attempt_timeout_ends_a_slow_attempt_and_the_overall_deadline_wins() {
             .await
             .unwrap_err();
         assert_eq!(f.status, Status::DEADLINE_EXCEEDED);
-        // The engine counts whole milliseconds from the runtime's clock, floored, so the timeout ends within a
+        // The pipeline counts whole milliseconds from the runtime's clock, floored, so the timeout ends within a
         // millisecond of 500 ms.
         let took = rt.now() - t0;
         assert!(

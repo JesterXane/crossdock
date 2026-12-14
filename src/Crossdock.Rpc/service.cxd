@@ -3,3 +3,6 @@ format: 1
 kind: library
 name: rpc
 owner: crossdock-core
+
+libraries:
+  - resilience

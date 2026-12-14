@@ -2,10 +2,10 @@
 //! semantics"): a clock in milliseconds that the caller supplies, calls that start, attempts that end, and the lines
 //! the pipeline emits. [`crate::ResilientChannel`] drives it with real time and a real channel; the shared vectors
 //! (`golden/resilience-vectors/v1/`) drive it with a simulated clock, and so does the C# twin
-//! (`src/Crossdock.Resilience/Engine.cs`), which must emit the same lines.
+//! (`src/Crossdock.Resilience/Pipeline.cs`), which must emit the same lines.
 //!
 //! Every method first handles what falls due at or before its `now`, in time order (ties in the order they were
-//! scheduled), then its own event. What each one emits is read with [`Engine::take`].
+//! scheduled), then its own event. What each one emits is read with [`Pipeline::take`].
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -208,7 +208,7 @@ struct BudgetCore {
 }
 
 /// The pipeline state of one dependency.
-pub struct Engine {
+pub struct Pipeline {
     policy: Policy,
     rng: Xoshiro256StarStar,
     calls: BTreeMap<CallId, CallState>,
@@ -234,10 +234,10 @@ pub fn is_failure(status: Status) -> bool {
     )
 }
 
-impl Engine {
+impl Pipeline {
     /// A dependency's pipeline, its jitter generator seeded with `seed` (SplitMix64, then Xoshiro256**).
-    pub fn new(policy: Policy, seed: u64) -> Engine {
-        Engine {
+    pub fn new(policy: Policy, seed: u64) -> Pipeline {
+        Pipeline {
             policy,
             rng: Xoshiro256StarStar::seed_from_u64(seed),
             calls: BTreeMap::new(),

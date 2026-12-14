@@ -3,8 +3,10 @@
 //! nothing reads the catalog at runtime.
 //!
 //! - `generate --root <repo>` writes `src/Crossdock.Resilience/Policies.g.cs` and
-//!   `arch/crates/arch-resilience/src/policies.rs`.
-//! - `check --root <repo>` fails (exit 1) if either file differs from what `generate` would write, or the catalog
+//!   `arch/crates/arch-resilience/src/policies.rs`, and, from the shared vectors' frozen catalog
+//!   (`arch/crates/arch-resilience/golden/resilience-vectors/v1/policies.cxr`), the C# tests' copy
+//!   `tests/Crossdock.Resilience.Tests/VectorPolicies.g.cs`.
+//! - `check --root <repo>` fails (exit 1) if any of them differs from what `generate` would write, or the catalog
 //!   does not parse. CI runs it.
 //!
 //! Exit codes: 0 done, 1 a check failed or the catalog has an error (`path:line:column: code: message`), 2 usage or
@@ -18,6 +20,11 @@ use std::path::{Path, PathBuf};
 pub const CSHARP_PATH: &str = "src/Crossdock.Resilience/Policies.g.cs";
 /// The Rust file, relative to the repository root.
 pub const RUST_PATH: &str = "arch/crates/arch-resilience/src/policies.rs";
+/// The shared vectors' frozen catalog, relative to the repository root.
+pub const VECTORS_CATALOG: &str =
+    "arch/crates/arch-resilience/golden/resilience-vectors/v1/policies.cxr";
+/// Its C# copy for the C# vector tests, relative to the repository root.
+pub const VECTORS_CSHARP_PATH: &str = "tests/Crossdock.Resilience.Tests/VectorPolicies.g.cs";
 
 const USAGE: &str = "usage: arch-policygen generate|check [--root <repo>]";
 
@@ -27,9 +34,22 @@ pub fn outputs(root: &Path) -> Result<Vec<(&'static str, String)>, String> {
     let bytes = std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let catalog =
         arch_policy::parse(&bytes).map_err(|e| format!("{}:{e}", arch_policy::CATALOG_PATH))?;
+    let vpath = root.join(VECTORS_CATALOG);
+    let vbytes =
+        std::fs::read(&vpath).map_err(|e| format!("cannot read {}: {e}", vpath.display()))?;
+    let vectors = arch_policy::parse(&vbytes).map_err(|e| format!("{VECTORS_CATALOG}:{e}"))?;
     Ok(vec![
         (CSHARP_PATH, arch_policy::generate_csharp(&catalog)),
         (RUST_PATH, arch_policy::generate_rust(&catalog)),
+        (
+            VECTORS_CSHARP_PATH,
+            arch_policy::generate_csharp_as(
+                &vectors,
+                VECTORS_CATALOG,
+                "Crossdock.Resilience.Tests",
+                "VectorPolicies",
+            ),
+        ),
     ])
 }
 

@@ -233,6 +233,11 @@ public static class RpcEndpoints
         response.ContentType = GrpcCxw;
         response.Headers["grpc-status"] = ((uint)f.Status).ToString(System.Globalization.CultureInfo.InvariantCulture);
         response.Headers["grpc-message"] = StatusText.PercentEncode(f.Detail);
+        if (f.PushbackMs is { } pushback)
+        {
+            response.Headers[RetryPushback.Field] = RetryPushback.Write(pushback);
+        }
+
         await response.CompleteAsync().ConfigureAwait(false);
     }
 
@@ -367,6 +372,10 @@ public static class RpcEndpoints
                 if (failure is not null)
                 {
                     response.AppendTrailer("grpc-message", StatusText.PercentEncode(failure.Detail));
+                    if (failure.PushbackMs is { } pushback)
+                    {
+                        response.AppendTrailer(RetryPushback.Field, RetryPushback.Write(pushback));
+                    }
                 }
 
                 await response.CompleteAsync().ConfigureAwait(false);

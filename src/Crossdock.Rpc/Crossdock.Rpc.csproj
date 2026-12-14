@@ -13,4 +13,9 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 
+  <!-- ARCH 13 (JAM-680, decisions 9 and 30): the resilience pipeline that ResilientRpcChannel runs calls through. -->
+  <ItemGroup>
+    <ProjectReference Include="..\Crossdock.Resilience\Crossdock.Resilience.csproj" />
+  </ItemGroup>
+
 </Project>

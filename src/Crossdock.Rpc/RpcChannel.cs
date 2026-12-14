@@ -128,7 +128,8 @@ public sealed class RpcChannel : IRpcChannel, IDisposable
         }
 
         var message = h.NonValidated.TryGetValues("grpc-message", out var mv) ? StatusText.PercentDecode(mv.ToString()) : "";
-        return new RpcException((RpcStatus)code, message);
+        int? pushback = h.NonValidated.TryGetValues(RetryPushback.Field, out var pv) ? RetryPushback.Read(pv.ToString()) : null;
+        return new RpcException((RpcStatus)code, message) { PushbackMs = pushback };
     }
 
     /// <summary>A string as Rust's <c>{:?}</c> writes it, so messages match the Rust client's.</summary>

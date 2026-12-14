@@ -5939,7 +5939,7 @@ pub struct SubscriptionRetryPolicies {
     topic_id: _rt::types::Uuid,
     max_attempts: i32,
     initial_backoff_ms: i64,
-    backoff_multiplier: f64,
+    backoff_multiplier: i32,
     max_backoff_ms: i64,
     _state: _rt::State,
     _dirty: _rt::Bits<1>,
@@ -5951,7 +5951,7 @@ pub struct SubscriptionRetryPolicies {
 pub struct SubscriptionRetryPoliciesOriginals {
     max_attempts: Option<i32>,
     initial_backoff_ms: Option<i64>,
-    backoff_multiplier: Option<f64>,
+    backoff_multiplier: Option<i32>,
     max_backoff_ms: Option<i64>,
 }
 
@@ -6001,7 +6001,7 @@ impl SubscriptionRetryPolicies {
         topic_id: _rt::types::Uuid,
         max_attempts: i32,
         initial_backoff_ms: i64,
-        backoff_multiplier: f64,
+        backoff_multiplier: i32,
         max_backoff_ms: i64,
     ) -> SubscriptionRetryPolicies {
         SubscriptionRetryPolicies {
@@ -6112,12 +6112,12 @@ impl SubscriptionRetryPolicies {
         o.initial_backoff_ms
     }
 
-    pub fn backoff_multiplier(&self) -> f64 {
+    pub fn backoff_multiplier(&self) -> i32 {
         self.backoff_multiplier
     }
 
     /// Sets `backoff_multiplier`. On a loaded row, records the change.
-    pub fn set_backoff_multiplier(&mut self, value: f64) {
+    pub fn set_backoff_multiplier(&mut self, value: i32) {
         let old = std::mem::replace(&mut self.backoff_multiplier, value);
         if self._state == _rt::State::Loaded {
             let originals = self._originals.get_or_insert_with(Box::default);
@@ -6135,7 +6135,7 @@ impl SubscriptionRetryPolicies {
     }
 
     /// `backoff_multiplier` as loaded, when it has changed since; `None` when it hasn't.
-    pub fn original_backoff_multiplier(&self) -> Option<f64> {
+    pub fn original_backoff_multiplier(&self) -> Option<i32> {
         let o = self._originals.as_ref()?;
         o.backoff_multiplier
     }
@@ -6182,7 +6182,7 @@ impl _rt::RowKind for SubscriptionRetryPoliciesView<'static> {
         _rt::Kind::Uuid,
         _rt::Kind::Int32,
         _rt::Kind::Int64,
-        _rt::Kind::Float64,
+        _rt::Kind::Int32,
         _rt::Kind::Int64,
     ];
     type Row<'b> = SubscriptionRetryPoliciesView<'b>;
@@ -6209,8 +6209,8 @@ impl<'b> SubscriptionRetryPoliciesView<'b> {
         self.batch.i64_at(3, self.row)
     }
 
-    pub fn backoff_multiplier(&self) -> f64 {
-        self.batch.f64_at(4, self.row)
+    pub fn backoff_multiplier(&self) -> i32 {
+        self.batch.i32_at(4, self.row)
     }
 
     pub fn max_backoff_ms(&self) -> i64 {
@@ -6255,12 +6255,12 @@ pub mod subscription_retry_policies {
             _rt::Kind::Int64,
             false,
         );
-    pub const BACKOFF_MULTIPLIER: _rt::Column<super::SubscriptionRetryPolicies, f64> =
+    pub const BACKOFF_MULTIPLIER: _rt::Column<super::SubscriptionRetryPolicies, i32> =
         _rt::Column::new(
             "subscription_retry_policies",
             "backoff_multiplier",
             4,
-            _rt::Kind::Float64,
+            _rt::Kind::Int32,
             false,
         );
     pub const MAX_BACKOFF_MS: _rt::Column<super::SubscriptionRetryPolicies, i64> = _rt::Column::new(

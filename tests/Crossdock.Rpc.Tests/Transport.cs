@@ -38,6 +38,13 @@ internal sealed class Seen
     public List<RpcActor> Applied { get; } = [];
 
     public void Cancel() => Interlocked.Increment(ref _cancelled);
+
+    private int _flaky;
+
+    /// <summary>Counts the calls to <c>find("flaky")</c> and <c>find("down")</c> (ARCH 13); returns the new count.</summary>
+    public int Flaky() => Interlocked.Increment(ref _flaky);
+
+    public int FlakyCalls => Volatile.Read(ref _flaky);
 }
 
 /// <summary>The <c>Catalog</c> service of <c>sample.cxi</c>, as Rust's <c>tests/rpc.rs</c> serves it.</summary>
@@ -74,6 +81,15 @@ internal sealed class Shop(Seen seen) : ICatalog
                 return null;
             case "fail":
                 throw new RpcException(RpcStatus.NotFound, "no 100% match: é");
+            case "busy":
+                throw new RpcException(RpcStatus.Unavailable, "busy") { PushbackMs = 250 };
+            case "stop":
+                throw new RpcException(RpcStatus.Unavailable, "stop") { PushbackMs = -1 };
+            case "flaky" when seen.Flaky() <= 2:
+                throw new RpcException(RpcStatus.Unavailable, "not yet");
+            case "down":
+                seen.Flaky();
+                throw new RpcException(RpcStatus.Unavailable, "down");
             default:
                 return new Money(limit ?? 0, "USD");
         }

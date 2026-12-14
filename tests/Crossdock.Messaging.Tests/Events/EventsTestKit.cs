@@ -274,7 +274,7 @@ internal sealed class EventsHostOptions
 
     public TestHandlerBehaviour Behaviour { get; init; } = new();
 
-    public IRetryJitter Jitter { get; init; } = FixedJitter.None;
+    public Crossdock.Resilience.IJitterSource Jitter { get; init; } = FixedJitter.None;
 
     public IReadOnlyDictionary<string, string?> Settings { get; init; } = new Dictionary<string, string?>();
 

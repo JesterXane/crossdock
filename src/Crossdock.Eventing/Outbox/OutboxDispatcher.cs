@@ -1,4 +1,5 @@
 using Crossdock.Kernel;
+using Crossdock.Resilience;
 using Crossdock.Wire.Events;
 using Crossdock.Wire.Requests;
 using Crossdock.Infrastructure.ChangeLog;
@@ -31,6 +32,13 @@ namespace Crossdock.Eventing.Outbox;
 /// A hold whose aggregate has no events left is dropped at the end of the pass.
 /// </para>
 /// <para>
+/// <b>Resilience.</b> Each publish runs through the process's resilience pipeline for the broker (dependency
+/// <c>messaging</c>, policy <c>outbox-publish</c>; ARCH 13, wiki ARCH-Resilience-Policy-Format): a bulkhead, a breaker and
+/// an attempt timeout, with no retry, since the outbox already tries again. Only outages count against the breaker
+/// (decision 33): <see cref="EventPublishErrorCode.Unavailable"/> and a thrown exception. A call the pipeline rejects
+/// (breaker open, bulkhead full) is held like an unavailable broker, and its event stays in the outbox.
+/// </para>
+/// <para>
 /// <b>Versions.</b> Each row is published as the version it was written as (its own tables, <c>outbox_event_&lt;name&gt;_v&lt;N&gt;</c>);
 /// consumers read older versions through the MSG 8 upgraders.
 /// </para>
@@ -41,6 +49,7 @@ namespace Crossdock.Eventing.Outbox;
 /// </remarks>
 public sealed partial class OutboxDispatcher<TContext>(
     IServiceScopeFactory scopes, OutboxSignal<TContext> signal, OutboxDispatcherSettings<TContext> settings, IEventPublisher publisher, IEventingProbe probe,
+    [FromKeyedServices(EventingServiceCollectionExtensions.BrokerDependency)] ResilienceDependency pipeline,
     TimeProvider time, ILogger<OutboxDispatcher<TContext>> logger) : BackgroundService
     where TContext : ChangeLoggedDbContext
 {
@@ -186,7 +195,7 @@ public sealed partial class OutboxDispatcher<TContext>(
             else
             {
                 await probe.BeforePublishAsync(_options.Module, outgoing!, cancellationToken);
-                result = await publisher.PublishAsync(outgoing!, cancellationToken);
+                result = await PublishAsync(outgoing!, cancellationToken);
             }
 
             if (result.IsFailure)
@@ -205,6 +214,44 @@ public sealed partial class OutboxDispatcher<TContext>(
 
         return waiting.Count == _options.BatchSize;
     }
+
+    /// <summary>
+    /// One publish through the broker's pipeline. A publish error comes back as it was; a call the pipeline ended (rejected,
+    /// or its attempt timed out) comes back as <see cref="EventPublishErrorCode.Unavailable"/>; an exception the publisher
+    /// threw is rethrown.
+    /// </summary>
+    private async Task<Result<EventPublished, EventPublishError>> PublishAsync(OutgoingEvent outgoing, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return Result<EventPublished, EventPublishError>.Success(await pipeline.ExecuteAsync(
+                async ct =>
+                {
+                    var result = await publisher.PublishAsync(outgoing, ct);
+                    return result.IsFailure ? throw new PublishFailedException(result.Error) : result.Value;
+                },
+                e => (StatusOf(e), null),
+                cancellationToken: cancellationToken));
+        }
+        catch (PublishFailedException e)
+        {
+            return Result<EventPublished, EventPublishError>.Failure(e.Error);
+        }
+        catch (ResilienceException e)
+        {
+            return Result<EventPublished, EventPublishError>.Failure(new EventPublishError(EventPublishErrorCode.Unavailable, e.Message));
+        }
+    }
+
+    /// <summary>Decision 33: the gRPC status a publish outcome counts as. Only an outage is a breaker failure.</summary>
+    internal static uint StatusOf(Exception e) => e is PublishFailedException f
+        ? f.Error.Code switch
+        {
+            EventPublishErrorCode.Unavailable => GrpcCode.Unavailable,
+            EventPublishErrorCode.Invalid => GrpcCode.InvalidArgument,
+            _ => GrpcCode.FailedPrecondition,
+        }
+        : GrpcCode.Unknown;
 
     /// <summary>Deletes published events with their rows, in one transaction; on failure the aggregate is held and they are published again later.</summary>
     private async Task<int> DeleteAsync(TContext db, Guid aggregate, List<(OutboxMessage Message, List<Dictionary<string, object>> Rows)> done)
@@ -352,3 +399,9 @@ public sealed partial class OutboxDispatcher<TContext>(
 /// <summary>The dispatcher's options for one module DbContext (registered by <c>AddOutbox</c>).</summary>
 public sealed record OutboxDispatcherSettings<TContext>(OutboxOptions Options)
     where TContext : ChangeLoggedDbContext;
+
+/// <summary>A publish error carried through the resilience pipeline as an attempt's outcome.</summary>
+internal sealed class PublishFailedException(EventPublishError error) : Exception(error.Message)
+{
+    public EventPublishError Error { get; } = error;
+}

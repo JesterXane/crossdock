@@ -1,3 +1,4 @@
+using Crossdock.Resilience;
 using Crossdock.Wire.Events;
 using Crossdock.Wire.Requests;
 using Crossdock.Eventing.Inbox;
@@ -58,9 +59,14 @@ public static class EventingServiceCollectionExtensions
         return services;
     }
 
+    /// <summary>The dependency name of the broker's resilience pipeline, which every outbox of the process shares (ARCH 13).</summary>
+    internal const string BrokerDependency = "messaging";
+
     private static void AddShared(IServiceCollection services)
     {
         services.AddChangeLog();
+        services.TryAddKeyedSingleton(BrokerDependency, (sp, _) =>
+            new ResilienceDependency(BrokerDependency, Policies.OutboxPublish, sp.GetService<TimeProvider>() ?? TimeProvider.System));
         services.TryAddSingleton<IEventingProbe, NoEventingProbe>();
     }
 }

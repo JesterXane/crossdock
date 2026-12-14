@@ -1,6 +1,6 @@
 # ARCH Resilience Policy Format
 
-_Last updated: 2026-12-14, during JAM-680 (ARCH 13). Formats `resilience-policy/1` and `resilience-vectors/1` were drafted from the user's ARCH 13 design decisions 1–27 (2026-12-14, recorded on JAM-680). The catalog's reader is `arch/crates/arch-policy`, its generator `arch/tools/arch-policygen`; the pipeline is `arch/crates/arch-resilience` (Rust) and `src/Crossdock.Resilience` (C#)._
+_Last updated: 2026-12-14, during JAM-680 (ARCH 13). Formats `resilience-policy/1` and `resilience-vectors/1` were drafted from the user's ARCH 13 design decisions 1–34 (2026-12-14, recorded on JAM-680). The catalog's reader is `arch/crates/arch-policy`, its generator `arch/tools/arch-policygen`; the pipeline is `arch/crates/arch-resilience` (Rust) and `src/Crossdock.Resilience` (C#)._
 
 ARCH 13 gives every remote call one **resilience pipeline**: a deadline, a bulkhead, a circuit breaker, retries under a retry budget, and a per-attempt timeout (CLAUDE.md rule 10). This page specifies three things:
 
@@ -15,12 +15,38 @@ Rule 14 applies to both formats: this page is written before the code, the forma
 | Caller | Pipeline | Policy |
 | -- | -- | -- |
 | A Rust generated RPC client | `arch_resilience::ResilientChannel`, which wraps any `arch_wire::Channel` | the one its consumer names |
-| A C# generated RPC client | `Crossdock.Resilience.ResilientRpcChannel`, which wraps any `Crossdock.Rpc.IRpcChannel` | the one its consumer names |
-| The Eventing outbox's publish (`OutboxDispatcher` → `IEventPublisher.PublishAsync`) | `ResiliencePipeline` around each publish | `outbox-publish` |
+| A C# generated RPC client | `Crossdock.Rpc.ResilientRpcChannel`, which wraps any `Crossdock.Rpc.IRpcChannel` (decision 30) | the one its consumer names |
+| The Eventing outbox's publish (`OutboxDispatcher` → `IEventPublisher.PublishAsync`) | `ResilienceDependency.ExecuteAsync` around each publish, dependency `messaging` | `outbox-publish` |
 
 A pipeline is per **dependency**: one bulkhead, one breaker and one budget for each dependency a process calls, named by the dependency's service name. Two dependencies never share state, so a slow one fills only its own bulkhead (decision 10). Caches and databases adopt the pipeline in later tickets.
 
-MSG 5's retry backoff (`src/Modules/Crossdock.Messaging/Groups/Retries/RetryPolicy.cs`) uses the pipeline's backoff and jitter primitives ([Backoff and jitter](#backoff-and-jitter)) but not the pipeline, since a broker redelivery is not a remote call (decision 3).
+MSG 5's retry backoff (`src/Modules/Crossdock.Messaging/Groups/Retries/RetryPolicy.cs`) uses the pipeline's backoff and jitter primitives ([Backoff and jitter](#backoff-and-jitter)) but not the pipeline, since a broker redelivery is not a remote call (decision 3). Its multiplier is stored in integer hundredths, like the catalog's (`backoff_multiplier`, 100 to 1,000; decision 31).
+
+### The layers
+
+The pipeline itself is sans-IO: it takes the time and each attempt's outcome, and says what to do next. Each language has a driver that runs it on real time:
+
+| | Rust | C# |
+| -- | -- | -- |
+| Sans-IO pipeline | `arch_resilience::Pipeline` | `Crossdock.Resilience.ResiliencePipeline` |
+| Driver, one per dependency | `arch_resilience::ResilientChannel` | `Crossdock.Resilience.ResilienceDependency` (decision 32): `ExecuteAsync` for one-shot calls, `BeginCall` for streaming ones |
+| RPC channel | `arch_resilience::ResilientChannel` | `Crossdock.Rpc.ResilientRpcChannel` |
+
+`Crossdock.Resilience` is transport-neutral: statuses are gRPC code numbers, and it references no other project. `Crossdock.Rpc`, `Crossdock.Eventing` and `Crossdock.Messaging` reference it (decision 30).
+
+### The outbox publish's statuses
+
+A publish returns a result, not a gRPC status, so the outbox maps each outcome to the status the breaker records (decision 33). Only an outage is a failure:
+
+| Publish outcome | Status | Breaker |
+| -- | -- | -- |
+| published | `OK` | success |
+| `EventPublishErrorCode.Unavailable` | `UNAVAILABLE` | failure |
+| the publisher threw | `UNKNOWN` | failure |
+| `EventPublishErrorCode.Invalid` | `INVALID_ARGUMENT` | success |
+| `EventPublishErrorCode.NoRoute`, `Refused` | `FAILED_PRECONDITION` | success |
+
+Every failed outcome holds the aggregate, as before ARCH 13. A publish the pipeline ends itself (breaker open, bulkhead full, attempt timeout) holds it as `Unavailable`, and its event stays in the outbox. Every outbox of a process shares the one `messaging` pipeline.
 
 ## The policy catalog, format 1
 
@@ -272,9 +298,10 @@ Four counters, the same names in Rust (the `arch-chassis` telemetry registration
 `arch-policygen generate --root ..` (decisions 13 and 18) reads `contracts/policies.cxr` through `arch-policy` and writes:
 
 - `src/Crossdock.Resilience/Policies.g.cs`: `public static partial class Policies`, one `public static ResiliencePolicy <Name> { get; }` per policy, named in PascalCase from its name (`outbox-publish` is `OutboxPublish`), and `public static ResiliencePolicy? Find(string name)`;
-- `arch/crates/arch-resilience/src/policies.rs`: one `pub const <NAME>: Policy` per policy, named in upper case with `-` as `_`, and `pub fn by_name(name: &str) -> Option<&'static Policy>`.
+- `arch/crates/arch-resilience/src/policies.rs`: one `pub const <NAME>: Policy` per policy, named in upper case with `-` as `_`, and `pub fn by_name(name: &str) -> Option<&'static Policy>`;
+- `tests/Crossdock.Resilience.Tests/VectorPolicies.g.cs`: the same C# for the vectors' own catalog (`arch/crates/arch-resilience/golden/resilience-vectors/v1/policies.cxr`), as `public static partial class VectorPolicies` in namespace `Crossdock.Resilience.Tests`, so the C# tests replay the vectors with policies generated the same way.
 
-Both files start with a header naming the format and the source, and are the same for the same catalog, byte for byte. Nothing reads the catalog at runtime. `arch-policygen check --root ..` fails if either file differs from what `generate` would write; CI runs it.
+All three files start with a header naming the format and the source, and each is the same for the same catalog, byte for byte. Nothing reads the catalog at runtime. `arch-policygen check --root ..` fails if any of them differs from what `generate` would write; CI runs it.
 
 `arch-fitness check` also fails a `service.cxd` whose sync consume names a `policy` that is not in the catalog (decision 5). ARCH 33 later overrides policy values at runtime.
 

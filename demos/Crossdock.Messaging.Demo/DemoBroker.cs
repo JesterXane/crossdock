@@ -38,7 +38,7 @@ internal sealed class DemoBroker : IAsyncDisposable
     /// <paramref name="services"/> adds the scenario's own services (MSG 9: demo modules with an outbox or event handlers).
     /// </remarks>
     public static async Task<DemoBroker> StartAsync(
-        string directory, TimeProvider? clock = null, Groups.Retries.IRetryJitter? jitter = null, Action<IServiceCollection>? services = null)
+        string directory, TimeProvider? clock = null, Crossdock.Resilience.IJitterSource? jitter = null, Action<IServiceCollection>? services = null)
     {
         var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { ContentRootPath = directory });
         builder.Logging.ClearProviders();

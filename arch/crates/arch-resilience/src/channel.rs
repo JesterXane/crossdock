@@ -1,4 +1,4 @@
-//! [`ResilientChannel`]: an [`arch_wire::Channel`] that runs every call through one dependency's [`Engine`] (wiki
+//! [`ResilientChannel`]: an [`arch_wire::Channel`] that runs every call through one dependency's [`Pipeline`] (wiki
 //! ARCH-Resilience-Policy-Format, "Where the pipeline runs"). A generated client takes it like any channel:
 //!
 //! ```text
@@ -6,7 +6,7 @@
 //! let pim = ResilientChannel::new(&rt, rpc, "pim", &policies::STANDARD, Metrics::register(setup.telemetry(), "pim"));
 //! ```
 //!
-//! The engine decides; this file only does what it says. Every call is treated as a possible stream: its first
+//! The sans-IO pipeline decides; this file only does what it says. Every call is treated as a possible stream: its first
 //! received message ends the pipeline's part (the breaker records a success, the attempt timeout stops) and the
 //! permit is held until the call ends. The messages a call sends are kept, up to the rpc/1 message size limit in
 //! all, and sent again on a retry; a call that sent more is not retried. An attempt that the attempt timeout ends is
@@ -26,7 +26,7 @@ use arch_wire::frame::DEFAULT_MAX_MESSAGE_BYTES;
 use arch_wire::{Failure, LocalBoxFuture, Status};
 use crossdb_rt::Runtime;
 
-use crate::engine::{BreakerState, CallId, Counts, Emit, Engine, Pushback, Reason};
+use crate::pipeline::{BreakerState, CallId, Counts, Emit, Pipeline, Pushback, Reason};
 use crate::policy::Policy;
 
 /// The four counters of one dependency (wiki "Telemetry"), tagged `dependency`.
@@ -73,7 +73,7 @@ impl Metrics {
 }
 
 struct Shared {
-    engine: Engine,
+    pipeline: Pipeline,
     next_id: CallId,
     inbox: BTreeMap<CallId, Vec<Emit>>,
     wakers: BTreeMap<CallId, Waker>,
@@ -82,9 +82,9 @@ struct Shared {
 }
 
 impl Shared {
-    /// Routes what the engine emitted to each call's inbox, wakes the calls, and updates the metrics.
+    /// Routes what the pipeline emitted to each call's inbox, wakes the calls, and updates the metrics.
     fn route(&mut self) {
-        for e in self.engine.take() {
+        for e in self.pipeline.take() {
             if let Some(call) = e.call() {
                 self.inbox.entry(call).or_default().push(e);
                 if let Some(w) = self.wakers.remove(&call) {
@@ -92,7 +92,7 @@ impl Shared {
                 }
             }
         }
-        let now = self.engine.counts().clone();
+        let now = self.pipeline.counts().clone();
         self.metrics.add(&now, &self.reported);
         self.reported = now;
     }
@@ -135,7 +135,7 @@ impl<R: Runtime, C: Channel> ResilientChannel<R, C> {
             inner,
             dependency: dependency.to_string(),
             shared: Rc::new(RefCell::new(Shared {
-                engine: Engine::new(*policy, seed),
+                pipeline: Pipeline::new(*policy, seed),
                 next_id: 0,
                 inbox: BTreeMap::new(),
                 wakers: BTreeMap::new(),
@@ -153,24 +153,24 @@ impl<R: Runtime, C: Channel> ResilientChannel<R, C> {
     pub fn breaker_state(&self) -> BreakerState {
         let mut s = self.shared.borrow_mut();
         let now = ms(self.rt.now());
-        s.engine.advance(now);
+        s.pipeline.advance(now);
         s.route();
-        s.engine.breaker_state()
+        s.pipeline.breaker_state()
     }
 
     /// The counts behind the metrics so far.
     pub fn counts(&self) -> Counts {
-        self.shared.borrow().engine.counts().clone()
+        self.shared.borrow().pipeline.counts().clone()
     }
 
     fn now(&self) -> u64 {
         ms(self.rt.now())
     }
 
-    fn with<T>(&self, f: impl FnOnce(&mut Engine, u64) -> T) -> T {
+    fn with<T>(&self, f: impl FnOnce(&mut Pipeline, u64) -> T) -> T {
         let now = self.now();
         let mut s = self.shared.borrow_mut();
-        let out = f(&mut s.engine, now);
+        let out = f(&mut s.pipeline, now);
         s.route();
         out
     }
@@ -336,7 +336,7 @@ impl<R: Runtime, C: Channel> ResilientCall<'_, R, C> {
 
     /// Waits for whatever comes first: this call's next scheduled item, a line for it, or the caller's cancel.
     async fn wait(&self) {
-        let due = self.ch.shared.borrow().engine.next_due_of(self.id);
+        let due = self.ch.shared.borrow().pipeline.next_due_of(self.id);
         let sleep = async {
             match due {
                 Some(d) => {
@@ -376,7 +376,7 @@ impl<R: Runtime, C: Channel> Drop for ResilientCall<'_, R, C> {
             let id = self.id;
             if let Ok(mut s) = self.ch.shared.try_borrow_mut() {
                 let now = ms(self.ch.rt.now());
-                s.engine.cancel(id, now);
+                s.pipeline.cancel(id, now);
                 s.route();
                 s.inbox.remove(&id);
                 s.wakers.remove(&id);
@@ -440,7 +440,7 @@ impl<R: Runtime, C: Channel> Call for ResilientCall<'_, R, C> {
                     self.after_wait();
                     continue;
                 }
-                let due = self.ch.shared.borrow().engine.next_due_of(self.id);
+                let due = self.ch.shared.borrow().pipeline.next_due_of(self.id);
                 let rt = &self.ch.rt;
                 let timer = async {
                     match due {

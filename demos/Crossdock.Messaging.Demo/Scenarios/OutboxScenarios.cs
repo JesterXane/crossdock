@@ -181,7 +181,7 @@ internal static class OutboxDemo
 
     public static Task<DemoBroker> StartAsync(
         string directory, DemoEventingProbe probe, DemoWarehouseRules? rules = null, bool orders = true, bool warehouse = true, TimeProvider? clock = null,
-        Groups.Retries.IRetryJitter? jitter = null) =>
+        Crossdock.Resilience.IJitterSource? jitter = null) =>
         DemoBroker.StartAsync(directory, clock, jitter, services =>
         {
             services.AddSingleton<IEventingProbe>(probe);

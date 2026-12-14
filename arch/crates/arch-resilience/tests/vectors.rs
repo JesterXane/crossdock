@@ -1,9 +1,9 @@
 //! Rule 14: the shared vectors in `golden/resilience-vectors/v1/` (wiki ARCH-Resilience-Policy-Format, "Shared
-//! vectors, format 1"). Every `*.vectors` file is replayed through [`arch_resilience::Engine`], and every expected
+//! vectors, format 1"). Every `*.vectors` file is replayed through [`arch_resilience::Pipeline`], and every expected
 //! line must be emitted, in order. The C# twin replays the same files (`tests/Crossdock.Resilience.Tests`).
 //!
 //! Drafting: `ARCH_VECTORS_DRAFT=<dir> cargo test -p arch-resilience --test vectors` reads each `<dir>/<name>.steps`
-//! (a vector file without expected lines) and writes `<name>.vectors` with the lines the engine emits, unless that
+//! (a vector file without expected lines) and writes `<name>.vectors` with the lines the pipeline emits, unless that
 //! file exists. A human reviews every line before committing; committed files are frozen by `crossdb-policy formats`.
 #![forbid(unsafe_code)]
 
@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use arch_resilience::engine::{Emit, Engine, Pushback};
+use arch_resilience::pipeline::{Emit, Pipeline, Pushback};
 use arch_resilience::policy::{Breaker, Budget, Bulkhead, Jitter, Policy, Retry, Window};
 use arch_wire::{RetryPushback, Status};
 
@@ -142,12 +142,12 @@ fn line(e: &Emit, names: &BTreeMap<u64, String>) -> String {
     }
 }
 
-/// Replays the steps; returns, for each step, the lines the engine emitted.
+/// Replays the steps; returns, for each step, the lines the pipeline emitted.
 fn replay(name: &str, v: &Vectors, policies: &BTreeMap<String, Policy>) -> Vec<Vec<String>> {
     let policy = policies
         .get(&v.policy)
         .unwrap_or_else(|| panic!("{name}: no policy {} in policies.cxr", v.policy));
-    let mut engine = Engine::new(*policy, v.seed);
+    let mut pipeline = Pipeline::new(*policy, v.seed);
     let mut ids: BTreeMap<String, u64> = BTreeMap::new();
     let mut names: BTreeMap<u64, String> = BTreeMap::new();
     let mut last = 0u64;
@@ -191,7 +191,7 @@ fn replay(name: &str, v: &Vectors, policies: &BTreeMap<String, Policy>) -> Vec<V
                         _ => panic!("{}", at("unknown start option")),
                     }
                 }
-                engine.start(id, t, deadline, stream);
+                pipeline.start(id, t, deadline, stream);
             }
             Some("end") => {
                 let id = id_of(&ids, words[2]);
@@ -205,23 +205,23 @@ fn replay(name: &str, v: &Vectors, policies: &BTreeMap<String, Policy>) -> Vec<V
                     _ => panic!("{}", at("pushback")),
                 };
                 let pushback: Option<Pushback> = pushback;
-                engine.end(id, n, status, pushback, t);
+                pipeline.end(id, n, status, pushback, t);
             }
             Some("message") => {
                 let id = id_of(&ids, words[2]);
                 let n: u32 = words[3]
                     .parse()
                     .unwrap_or_else(|_| panic!("{}", at("attempt")));
-                engine.message(id, n, t);
+                pipeline.message(id, n, t);
             }
             Some("cancel") => {
                 let id = id_of(&ids, words[2]);
-                engine.cancel(id, t);
+                pipeline.cancel(id, t);
             }
-            Some("tick") => engine.advance(t),
+            Some("tick") => pipeline.advance(t),
             _ => panic!("{}", at("unknown event")),
         }
-        out.push(engine.take().iter().map(|e| line(e, &names)).collect());
+        out.push(pipeline.take().iter().map(|e| line(e, &names)).collect());
     }
     out
 }
