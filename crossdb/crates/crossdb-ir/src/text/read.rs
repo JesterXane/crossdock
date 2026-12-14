@@ -1505,6 +1505,14 @@ impl Reader {
                     if_not_exists: f.flag("if-not-exists"),
                 }
             }
+            "CreateJsonSchema" => Op::CreateJsonSchema {
+                text: self.string(f.req("text")?)?,
+                if_not_exists: f.flag("if-not-exists"),
+            },
+            "DropJsonSchema" => Op::DropJsonSchema {
+                id: self.string(f.req("id")?)?,
+                if_exists: f.flag("if-exists"),
+            },
             "Transaction" => {
                 let action =
                     self.word_of(f.req("action")?, TxnAction::from_word, "transaction action")?;

@@ -422,6 +422,14 @@ impl<'a> Printer<'a> {
                 self.if_not_exists(*if_not_exists);
                 self.path(path);
             }
+            StatementBody::CreateJsonSchema {
+                if_not_exists,
+                text,
+            } => {
+                self.kws(&[Kw::Create, Kw::Json, Kw::Schema]);
+                self.if_not_exists(*if_not_exists);
+                self.literal(text);
+            }
             StatementBody::AlterTable { name, actions } => {
                 self.kws(&[Kw::Alter, Kw::Table]);
                 self.name(name);
@@ -781,6 +789,10 @@ impl<'a> Printer<'a> {
                             self.expr(*e);
                             self.w(")");
                         }
+                        ColumnConstraint::JsonSchema(id) => {
+                            self.kws(&[Kw::Json, Kw::Schema]);
+                            self.literal(id);
+                        }
                     }
                 }
             }
@@ -995,6 +1007,11 @@ impl<'a> Printer<'a> {
                 self.kw(Kw::Schema);
                 self.if_exists(*if_exists);
                 self.path(path);
+            }
+            Drop::JsonSchema { if_exists, id } => {
+                self.kws(&[Kw::Json, Kw::Schema]);
+                self.if_exists(*if_exists);
+                self.literal(id);
             }
         }
     }

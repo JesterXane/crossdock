@@ -317,7 +317,7 @@ A negative `MAX DEPTH` is `CQ-HIER-0002`, and an operand that isn't a `HIERARCHY
 
 ## Schema definition
 
-`CREATE`, `ALTER` and `DROP` cover tables, indexes, property graphs and schemas. A table is created with `CREATE TABLE name (elements)`, where the elements are columns (with `DEFAULT`, `GENERATED`, `COLLATE` and constraints) and table constraints (`PRIMARY KEY`, `UNIQUE`, `FOREIGN KEY`, `CHECK`).
+`CREATE`, `ALTER` and `DROP` cover tables, indexes, property graphs, schemas and [JSON Schemas](#json-schemas). A table is created with `CREATE TABLE name (elements)`, where the elements are columns (with `DEFAULT`, `GENERATED`, `COLLATE` and constraints) and table constraints (`PRIMARY KEY`, `UNIQUE`, `FOREIGN KEY`, `CHECK`).
 
 ### Temporary tables
 
@@ -351,6 +351,15 @@ A table carries rule 5's declarations as table constraints and column options, s
 - `PATH` is already reserved (a type name), so a table element starting with `PATH` is never a column. `QUERY PATH` was considered and refused, because `query PATH` already reads as a column named `query` of type `PATH`.
 - `ALLOW SCAN` (DB 46, JAM-773) added the non-reserved words `ALLOW` and `SCAN`. The reason is a character string literal; an empty one is accepted by the grammar, and DB 57 decides whether to refuse it.
 - What the engine does with each declaration (storing it, the DDL-time BCNF check and its errors, `VERIFY DEPENDENCIES`) is specified by DB 57. Until then, the grammar accepts the clauses and nothing checks them.
+
+### JSON Schemas
+
+DB 18 (JAM-745) adds JSON Schema Draft 2020-12 ([Core](https://json-schema.org/draft/2020-12/json-schema-core), [Validation](https://json-schema.org/draft/2020-12/json-schema-validation)) to CrossQL 1 as a minor revision. `JSON` and `SCHEMA` were already keywords, so every statement that was valid before still is.
+
+- `CREATE JSON SCHEMA [IF NOT EXISTS] 'text'` registers a schema in the catalog (decisions 217 and 226). The text is the schema's JSON. Its `$id`, without an empty fragment, is its name and must be an absolute URI. The catalog checks the schema against its meta-schema, with `$ref`s resolved against the bundled 2020-12 meta-schemas and the schemas already registered; nothing is fetched over a network. An invalid schema is `CQ-DDL-0006`; a `$id` that is already registered is `CQ-DDL-0007`, unless `IF NOT EXISTS` is given.
+- `JSON SCHEMA '<$id>'` is a column constraint for a `DOCUMENT` or `JSON` column (decisions 210 and 227). On any other type it is `CQ-DDL-0009`, and a `$id` that isn't registered is `CQ-NAME-0006`. Every `INSERT` and `UPDATE` checks each non-NULL value of the column against the schema; a value that doesn't match fails the statement with `CQ-DML-0009` (23514), and the statement changes nothing. NULL is not checked, as for `CHECK`.
+- `DROP JSON SCHEMA [IF EXISTS] '<$id>'` removes a schema. An unknown `$id` is `CQ-NAME-0006`, unless `IF EXISTS` is given. A schema that a column declares can't be dropped: `CQ-DDL-0008`.
+- `JSON_SCHEMA_VALID(s, v)` returns whether the `DOCUMENT` or `JSON` value `v` matches the schema `s` (decision 228): true or false, or NULL when either argument is NULL. When `s` starts with `{` (after white space), it is the schema's JSON text; otherwise it is a registered `$id`. An invalid or unknown schema is `CQ-DDL-0006`. A stored filter can't use it until its rule 19 conditions are met.
 
 ### The pipe CREATE TABLE
 
@@ -593,6 +602,9 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-DDL-0004` | `42P16` | bind | relational | ON COMMIT is only for a TEMPORARY table |
 | `CQ-DDL-0005` | `42P16` | bind | relational | a column of the pipe's CREATE TABLE list isn't a column of its input |
 | `CQ-DDL-0006` | `42P17` | run | document | a JSON Schema isn't valid: it fails its meta-schema, names an unknown $schema or reference, or loops while evaluating |
+| `CQ-DDL-0007` | `42710` | run | document | a JSON Schema with this $id already exists |
+| `CQ-DDL-0008` | `2BP01` | run | document | a column declares the JSON Schema: DROP JSON SCHEMA refuses |
+| `CQ-DDL-0009` | `42804` | bind | document | JSON SCHEMA is only for a DOCUMENT or JSON column |
 | `CQ-DIAL-0001` | `0A000` | bind | - | this CrossQL version doesn't exist; DIALECT CROSSQL 1 is the only version |
 | `CQ-DIAL-0002` | `0A000` | bind | - | the T-SQL dialect isn't available yet (DB 50) |
 | `CQ-DML-0001` | `42601` | bind | relational | INSERT has a different number of values than target columns |
@@ -641,6 +653,7 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-NAME-0003` | `42702` | bind | - | the column name matches more than one column |
 | `CQ-NAME-0004` | `42883` | bind | - | no function has this name and these argument types |
 | `CQ-NAME-0005` | `42704` | bind | - | no index has this name |
+| `CQ-NAME-0006` | `42704` | bind | document | no JSON Schema has this $id |
 | `CQ-PARAM-0001` | `42601` | bind | - | a statement can't mix named ($name, $1) and positional (?) parameters |
 | `CQ-PARAM-0002` | `42P02` | run | - | the parameter has no value |
 | `CQ-PIPE-0001` | `42803` | bind | relational | AGGREGATE: the expression is neither aggregated nor grouped |
@@ -749,6 +762,8 @@ CrossQL 1's built-in functions are listed in `crossdb/crates/crossdb-crossql/gra
 | `FIRST_VALUE` | window | `(T)` | `T` | pg-win |
 | `FLOOR` | scalar | `(numeric)` | `T` | pg-math |
 | `GREATEST` | scalar | `(T, …)` | `T` | pg-cond |
+| `JSON_SCHEMA_VALID` | scalar | `(TEXT, DOCUMENT)` | `BOOLEAN` | jschema |
+| `JSON_SCHEMA_VALID` | scalar | `(TEXT, JSON)` | `BOOLEAN` | jschema |
 | `LABELS` | scalar | `(element)` | `TEXT ARRAY` | gql |
 | `LAG` | window | `(T)` | `T` | pg-win |
 | `LAG` | window | `(T, INT64)` | `T` | pg-win |
@@ -1147,6 +1162,8 @@ TruncateStatement ::= 'TRUNCATE' 'TABLE'? Name
 ### Grammar: Schema definition
 
 Tables, indexes and graphs, and rule 5's declarations (ORM 3, JAM-960). Rule 6's policies come with their own tickets.
+A JSON Schema (DB 18, JAM-745) is registered by its text and named by its own $id; a DOCUMENT or JSON column's
+JSON SCHEMA constraint names a registered $id, and DROP JSON SCHEMA names one too.
 
 ```ebnf
 CreateStatement ::= 'CREATE' ( TemporaryWord? 'TABLE' IfNotExists? Name '(' TableElement (',' TableElement)* ')' OnCommit?
@@ -1156,7 +1173,8 @@ CreateStatement ::= 'CREATE' ( TemporaryWord? 'TABLE' IfNotExists? Name '(' Tabl
                              | 'GRAPH' ('TYPE' GraphTypeRest | (IfNotExists CatalogName | NewGraphName) GqlGraphSpecification)
                              | 'OR' 'REPLACE' ( TemporaryWord? 'TABLE' Name '(' TableElement (',' TableElement)* ')' OnCommit?
                                               | 'PROPERTY'? 'GRAPH' ('TYPE' CatalogName GraphTypeSource | NewGraphName GqlGraphSpecification) )
-                             | 'SCHEMA' IfNotExists? SchemaPath )
+                             | 'SCHEMA' IfNotExists? SchemaPath
+                             | 'JSON' 'SCHEMA' IfNotExists? CHARACTER_STRING )
 IfNotExists ::= 'IF' 'NOT' 'EXISTS'
 /* CREATE [OR REPLACE] [TEMPORARY] TABLE. OR REPLACE and IF NOT EXISTS contradict each other, so they never meet; ON
    COMMIT is only for a temporary table (the binder checks it, since the pipe form shares this head). */
@@ -1186,6 +1204,7 @@ DefaultValue ::= Literal | ('+' | '-') (EXACT_NUMBER | APPROXIMATE_NUMBER)
 ColumnConstraint ::= 'NOT' 'NULL' | 'NULL' | 'PRIMARY' 'KEY' | 'UNIQUE'
                    | 'REFERENCES' Name ('(' IdentifierList ')')? ReferentialAction*
                    | 'CHECK' '(' Expr ')'
+                   | 'JSON' 'SCHEMA' CHARACTER_STRING
 TableConstraint ::= ('CONSTRAINT' Identifier)? ( 'PRIMARY' 'KEY' '(' IdentifierList ')'
                                               | 'UNIQUE' '(' IdentifierList ')'
                                               | 'FOREIGN' 'KEY' '(' IdentifierList ')' 'REFERENCES' Name ('(' IdentifierList ')')? ReferentialAction*
@@ -1215,7 +1234,8 @@ DropStatement ::= 'DROP' ( 'TABLE' IfExists? Name DropBehavior?
                          | 'INDEX' IfExists? Name
                          | 'PROPERTY' 'GRAPH' ('TYPE' IfExists? CatalogName | IfExists? CatalogName DropBehavior?)
                          | 'GRAPH' ('TYPE' IfExists? CatalogName | IfExists? CatalogName)
-                         | 'SCHEMA' IfExists? SchemaPath )
+                         | 'SCHEMA' IfExists? SchemaPath
+                         | 'JSON' 'SCHEMA' IfExists? CHARACTER_STRING )
 
 /* SQL/PGQ property graphs: a graph is a mapping over tables (ISO/IEC 9075-16; not verified against the ISO text). */
 PropertyGraphTables ::= ('VERTEX' | 'NODE') 'TABLES' '(' VertexTable (',' VertexTable)* ')'
@@ -1833,3 +1853,4 @@ DB 36 (JAM-763) built CrossQL 1's semantic analysis, in `crossdb/crates/crossdb-
 | CrossQL 1 | DB 35 (JAM-762) | The parser: [Lex and parse errors](#lex-and-parse-errors), [Parser](#parser), `check-parser`, and `CQ-SYN-0007` for statements nested more than 256 levels deep. |
 | CrossQL 1, minor revision | ORM 3 (JAM-960) | [Rule 5 declarations](#rule-5-declarations): `BUSINESS KEY`, `FUNCTIONAL DEPENDENCY`, `MULTIVALUED DEPENDENCY`, `JOIN DEPENDENCY` and `PATH` table constraints, and the `NULLABLE REASON` and `ATOMIC REASON` column options. New non-reserved words: `ATOMIC`, `BUSINESS`, `DEPENDENCY`, `FUNCTIONAL`, `MULTIVALUED`, `NULLABLE`, `REASON`. Corpus file `ddl-02.cqc`. |
 | CrossQL 1, minor revision | DB 46 (JAM-773) | [Plans and EXPLAIN](#plans-and-explain): `EXPLAIN [ANALYZE]`, `SET SESSION SCAN POLICY FORBID \| ALLOW`, `PATH … ALLOW SCAN '…'`, the `plan` stage and `CQ-PLAN-0001` to `CQ-PLAN-0004`. New non-reserved words: `ALLOW`, `ANALYZE`, `EXPLAIN`, `FORBID`, `POLICY`, `SCAN`. Corpus file `plan-01.cqc`. |
+| CrossQL 1, minor revision | DB 18 (JAM-745) | [JSON Schemas](#json-schemas): `CREATE JSON SCHEMA`, `DROP JSON SCHEMA`, the `JSON SCHEMA` column constraint and `JSON_SCHEMA_VALID`; codes `CQ-DDL-0006` to `CQ-DDL-0009`, `CQ-DML-0009` and `CQ-NAME-0006`. No new words. |

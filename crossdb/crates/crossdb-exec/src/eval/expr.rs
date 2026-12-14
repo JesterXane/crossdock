@@ -66,6 +66,8 @@ pub struct Env {
     pub now: i64,
     pub zone: TimeZone,
     pub graph: Arc<dyn GraphInfo>,
+    /// The registered JSON Schemas `JSON_SCHEMA_VALID` resolves a `$id` and `$ref`s against (DB 18 decision 228).
+    pub json_schemas: Arc<[Arc<crossdb_catalog::JsonSchema>]>,
 }
 
 impl Default for Env {
@@ -75,6 +77,7 @@ impl Default for Env {
             now: 0,
             zone: TimeZone::default(),
             graph: Arc::new(NoGraph),
+            json_schemas: Arc::from(Vec::new()),
         }
     }
 }
@@ -1658,6 +1661,39 @@ pub fn label_match(expr: &str, labels: &[String]) -> Result<bool> {
     Ok(v)
 }
 
+/// `JSON_SCHEMA_VALID(s, v)` (DB 18 decision 228): whether `v` matches the JSON Schema `s`. `s` is the schema's JSON
+/// text when it starts with `{` (after white space), else the `$id` of a registered schema; references resolve
+/// against the bundled meta-schemas and the registered schemas. An invalid or unknown schema is `CQ-DDL-0006`.
+fn json_schema_valid(s: &Value, v: &Value, env: &Env) -> Result<Option<Value>> {
+    use crate::jsonschema::{Schema, registry_of};
+    use crossdb_types::document::Document;
+    let s = text_arg(s);
+    let registry = registry_of(&env.json_schemas)?;
+    let schema = if s.trim_start().starts_with('{') {
+        Schema::compile(&Document::parse(&s)?, &registry)?
+    } else {
+        let found = env
+            .json_schemas
+            .iter()
+            .find(|x| x.id == *s)
+            .ok_or_else(|| {
+                ExecError::invalid_json_schema(format!("no JSON Schema has $id '{s}'"))
+            })?;
+        Schema::compile(&Document::parse(&found.text)?, &registry)?
+    };
+    let doc = match v {
+        Value::Document(d) => schema.validate(d)?,
+        Value::Json(t) => schema.validate(&Document::parse(t)?)?,
+        other => {
+            return Err(ExecError::internal(format!(
+                "JSON_SCHEMA_VALID checks DOCUMENT and JSON values, not {}",
+                other.kind()
+            )));
+        }
+    };
+    Ok(Some(Value::Boolean(doc.is_none())))
+}
+
 /// The scalar functions of `functions-1.txt` (their NULL arguments already gave NULL).
 fn named(
     name: &str,
@@ -1763,6 +1799,7 @@ fn named(
         }
         "atan" => float(libm::atan(f(0)?)),
         "atan2" => float(libm::atan2(f(0)?, f(1)?)),
+        "json_schema_valid" => json_schema_valid(&a[0], &a[1], env),
         "char_length" | "character_length" => {
             Ok(Some(Value::Int64(text_arg(&a[0]).chars().count() as i64)))
         }

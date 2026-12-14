@@ -57,3 +57,5 @@ txn-03.cxir len=81 xxh64=9404fcb28e7761b2
 txn-04.cxir len=98 xxh64=ce112ff79f1a8f6a
 txn-05.cxir len=96 xxh64=0cde03ad179aad3f
 txn-06.cxir len=90 xxh64=b07dd05f08176f7b
+ddl-15.cxir len=153 xxh64=5cb5c4e97ae933b2
+ddl-16.cxir len=95 xxh64=5f6920a5228626a1

@@ -107,6 +107,11 @@ pub struct Changes {
 pub trait TableSink: Send + Sync {
     /// The table's catalog definition: its columns, defaults, checks and keys.
     fn definition(&self, table: &QName) -> Option<Arc<crossdb_catalog::Table>>;
+    /// The registered JSON Schemas, which a column's `JSON SCHEMA` names and its `$ref`s reach (DB 18). A column
+    /// naming a schema that isn't here fails the statement.
+    fn json_schemas(&self) -> Vec<Arc<crossdb_catalog::JsonSchema>> {
+        Vec::new()
+    }
     /// The current rows with these ids, in the same order.
     fn rows(&self, table: &QName, ids: &[RowId]) -> Result<Vec<Row>>;
     /// The next value of the identity column at table position `col` (1, 2, 3, …).
@@ -155,11 +160,17 @@ pub trait TableSink: Send + Sync {
 #[derive(Default)]
 pub struct MemTables {
     tables: RwLock<HashMap<QName, Arc<MemTable>>>,
+    json_schemas: RwLock<Vec<Arc<crossdb_catalog::JsonSchema>>>,
 }
 
 impl MemTables {
     pub fn new() -> MemTables {
         MemTables::default()
+    }
+
+    /// Sets the registered JSON Schemas, as the catalog holds them.
+    pub fn set_json_schemas(&self, schemas: Vec<Arc<crossdb_catalog::JsonSchema>>) {
+        *self.json_schemas.write().unwrap_or_else(|p| p.into_inner()) = schemas;
     }
 
     pub fn insert(&self, name: QName, table: Arc<MemTable>) {
@@ -782,6 +793,13 @@ impl MemTables {
 impl TableSink for MemTables {
     fn definition(&self, table: &QName) -> Option<Arc<crossdb_catalog::Table>> {
         self.get(table)?.def.clone()
+    }
+
+    fn json_schemas(&self) -> Vec<Arc<crossdb_catalog::JsonSchema>> {
+        self.json_schemas
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     fn rows(&self, table: &QName, ids: &[RowId]) -> Result<Vec<Row>> {

@@ -36,7 +36,7 @@ use crate::error::{ExecError, Result};
 use crate::regex::ecma::EcmaRegex;
 use uri::{UriRef, percent_decode};
 
-pub use check::SchemaCheck;
+pub use check::{CatalogCompiler, SchemaCheck, registry_of};
 
 /// The 2020-12 dialect's meta-schema.
 pub const DIALECT: &str = "https://json-schema.org/draft/2020-12/schema";
@@ -135,18 +135,36 @@ impl Registry {
         Registry { docs }
     }
 
+    /// Whether a schema is held under `uri` (a bundled meta-schema or one added).
+    pub fn contains(&self, uri: &str) -> bool {
+        self.docs.iter().any(|(u, _)| u == uri)
+    }
+
+    /// The `$id` a schema registers under: its `$id` without an empty fragment, when it is an absolute URI without
+    /// a fragment.
+    pub fn id_of(schema: &Document) -> Result<String> {
+        let id = match schema {
+            Document::Object(m) => match m.iter().find(|(k, _)| k == "$id") {
+                Some((_, Document::String(id))) => id.trim_end_matches('#').to_string(),
+                _ => return Err(invalid("a registered schema needs an absolute $id")),
+            },
+            _ => return Err(invalid("a registered schema needs an absolute $id")),
+        };
+        let parsed = UriRef::parse(&id);
+        if !parsed.is_absolute() || parsed.fragment.is_some() {
+            return Err(invalid(format!(
+                "'{id}' is not an absolute URI without a fragment"
+            )));
+        }
+        Ok(id)
+    }
+
     /// Adds a schema under `uri`, an absolute URI without a fragment; with `None`, under its own `$id`, which must then
     /// be absolute. The schema isn't compiled or checked here.
     pub fn add(&mut self, uri: Option<&str>, schema: Document) -> Result<()> {
         let uri = match uri {
             Some(u) => u.to_string(),
-            None => match &schema {
-                Document::Object(m) => match m.iter().find(|(k, _)| k == "$id") {
-                    Some((_, Document::String(id))) => id.trim_end_matches('#').to_string(),
-                    _ => return Err(invalid("a registered schema needs an absolute $id")),
-                },
-                _ => return Err(invalid("a registered schema needs an absolute $id")),
-            },
+            None => Registry::id_of(&schema)?,
         };
         let parsed = UriRef::parse(&uri);
         if !parsed.is_absolute() || parsed.fragment.is_some() {

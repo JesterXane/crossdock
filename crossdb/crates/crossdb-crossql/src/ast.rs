@@ -263,6 +263,12 @@ pub enum StatementBody {
         if_not_exists: bool,
         path: Vec<Ident>,
     },
+    /// `CREATE JSON SCHEMA [IF NOT EXISTS] 'text'` (DB 18, JAM-745): the schema is named by its own `$id`.
+    CreateJsonSchema {
+        if_not_exists: bool,
+        /// One `CHARACTER_STRING`: the schema's JSON text.
+        text: Literal,
+    },
     AlterTable {
         name: Name,
         actions: Vec<AlterTableAction>,
@@ -1250,6 +1256,8 @@ pub enum ColumnConstraint {
     Unique,
     References(References),
     Check(Id<Expr>),
+    /// `JSON SCHEMA '<$id>'` (DB 18, JAM-745): one `CHARACTER_STRING`, the registered schema's `$id`.
+    JsonSchema(Literal),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1435,6 +1443,12 @@ pub enum Drop {
     Schema {
         if_exists: bool,
         path: Vec<Ident>,
+    },
+    /// `DROP JSON SCHEMA [IF EXISTS] '<$id>'` (DB 18, JAM-745).
+    JsonSchema {
+        if_exists: bool,
+        /// One `CHARACTER_STRING`: the schema's `$id`.
+        id: Literal,
     },
 }
 

@@ -324,7 +324,7 @@ fn check_func(ir: &Ir, func: &Func, ty: &Type, vals: &[ExprId]) -> Result<(), Fi
                 Refusal::Rule19,
             ))
         }
-        Func::Named(n) if TEXT_FUNCTIONS.contains(&n.as_str()) => {
+        Func::Named(n) if TEXT_FUNCTIONS.contains(&n.as_str()) || n == "json_schema_valid" => {
             Err(refuse(func.name(), Refusal::Rule19))
         }
         _ => Ok(()),

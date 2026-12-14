@@ -351,6 +351,8 @@ Every statement lowers into the IR (DB 37 decision 10).
 | `CreatePropertyGraph` | 0 | `name(g)`, `if-not-exists`, `nodes('…', …)`, `edges('…', …)` |
 | `AlterPropertyGraph` | 0 | `name(g)`, `actions('…', …)` (DB 37 decision 56) |
 | `CreateSchema` | 0 | `name(s)`, `if-not-exists` |
+| `CreateJsonSchema` | 0 | `text('…')` (the schema's JSON text; the catalog names it by its `$id`), `if-not-exists` (DB 18, JAM-745) |
+| `DropJsonSchema` | 0 | `id('…')` (the schema's `$id`), `if-exists` (DB 18, JAM-745) |
 | `Transaction` | 0 | `action(start|commit|rollback|savepoint|release|set)`, `name(n)?`, `isolation('…')?`, `access(read-only|read-write)?`, `chain` |
 | `Session` | 0, or 1 for `SESSION SET TABLE` (its rows are the parameter's value, DB 37 decision 57) | `action(set|reset|close)`, `item('…')?`, `value(e)?` |
 

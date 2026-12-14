@@ -32,6 +32,11 @@ pub(crate) fn string_value(src: &str, l: &ast::Literal) -> String {
     out
 }
 
+/// The span of a literal's strings.
+fn literal_span(l: &ast::Literal) -> Span {
+    l.parts.iter().copied().reduce(Span::to).unwrap_or_default()
+}
+
 impl Binder<'_> {
     fn table_named(&self, n: &ast::Name) -> Result<Arc<Table>> {
         let nm = name(n);
@@ -554,6 +559,9 @@ impl Binder<'_> {
                         name: cn.as_ref().map(ident),
                         columns: vec![k],
                     }),
+                    ColumnConstraint::JsonSchema(l) => {
+                        c.json_schema = Some(self.column_json_schema(&ty, l)?);
+                    }
                     other => pending.push(other.clone()),
                 },
             }
@@ -1501,7 +1509,49 @@ impl Binder<'_> {
                 if_exists: *if_exists,
                 cascade: false,
             },
+            ast::Drop::JsonSchema { if_exists, id: l } => {
+                let id = string_value(self.src, l);
+                if self.catalog.json_schema(&id).is_none() && !*if_exists {
+                    return Err(self.err(
+                        Code::Name0006,
+                        literal_span(l),
+                        format!("no JSON Schema has $id '{id}'"),
+                    ));
+                }
+                self.need(
+                    ObjectRef::JsonSchema(id.clone()),
+                    Action::Drop,
+                    vec![],
+                    literal_span(l),
+                );
+                Ddl::DropJsonSchema {
+                    id,
+                    if_exists: *if_exists,
+                }
+            }
         })
+    }
+
+    /// A column's `JSON SCHEMA '<$id>'` (DB 18 decision 227): only on a `DOCUMENT` or `JSON` column, and naming a
+    /// registered schema.
+    fn column_json_schema(&mut self, ty: &Type, l: &ast::Literal) -> Result<String> {
+        let span = literal_span(l);
+        if !matches!(ty, Type::Document | Type::Json) {
+            return Err(self.err(
+                Code::Ddl0009,
+                span,
+                format!("JSON SCHEMA is only for a DOCUMENT or JSON column, not {ty}"),
+            ));
+        }
+        let id = string_value(self.src, l);
+        if self.catalog.json_schema(&id).is_none() {
+            return Err(self.err(
+                Code::Name0006,
+                span,
+                format!("no JSON Schema has $id '{id}'"),
+            ));
+        }
+        Ok(id)
     }
 
     fn drop_graph(&mut self, if_exists: bool, r: &ast::CatalogRef, cascade: bool) -> Result<Ddl> {

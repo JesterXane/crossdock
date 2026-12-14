@@ -680,7 +680,10 @@ impl<'a> Exec<'a> {
         let def = sink.definition(table).ok_or_else(|| {
             ExecError::internal(format!("the table {} has no definition", table.0.join(".")))
         })?;
-        Ok((sink, TableRules::compile(table, &def)?))
+        Ok((
+            sink,
+            TableRules::compile(table, &def, &sink.json_schemas())?,
+        ))
     }
 
     /// A data change's input rows, with their layout and types.

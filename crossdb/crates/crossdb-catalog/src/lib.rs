@@ -16,11 +16,11 @@ pub mod object;
 
 use std::sync::Arc;
 
-pub use memory::{CatalogError, MemoryCatalog};
+pub use memory::{CatalogError, JsonSchemaCompiler, MemoryCatalog};
 pub use name::{Ident, Name};
 pub use object::{
-    Check, Column, ElementTable, Endpoint, ForeignKey, Generated, Index, Key, Label, Property,
-    PropertyGraph, QueryPath, Rule5, Table,
+    Check, Column, ElementTable, Endpoint, ForeignKey, Generated, Index, JsonSchema, Key, Label,
+    Property, PropertyGraph, QueryPath, Rule5, Table,
 };
 
 /// What the binder reads from a catalog. Every method is a lookup by name; nothing changes the catalog.
@@ -36,4 +36,6 @@ pub trait Catalog {
     fn graph(&self, name: &Name) -> Option<Arc<PropertyGraph>>;
     /// The indexes on the table with this name, in the order they were created.
     fn indexes_on(&self, table: &Name) -> Vec<Arc<Index>>;
+    /// The JSON Schema registered with this `$id` (compared exactly, as a URI).
+    fn json_schema(&self, id: &str) -> Option<Arc<JsonSchema>>;
 }

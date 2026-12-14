@@ -11,8 +11,8 @@ pub const CLASSES: [&str; 5] = ["any", "T", "numeric", "integer", "element"];
 /// The result rules.
 pub const RULES: [&str; 2] = ["sum", "avg"];
 /// The source ids the file's header lists.
-pub const SOURCES: [&str; 8] = [
-    "pg-agg", "pg-win", "pg-math", "pg-str", "pg-cond", "rpr", "gql", "crossdb",
+pub const SOURCES: [&str; 9] = [
+    "pg-agg", "pg-win", "pg-math", "pg-str", "pg-cond", "rpr", "gql", "crossdb", "jschema",
 ];
 
 /// One overload, as written.

@@ -26,6 +26,9 @@
 #            https://docs.oracle.com/en/database/oracle/oracle-database/23/dwhsg/sql-pattern-matching-data-warehouses.html
 #   gql      GQL (ISO/IEC 39075): the names and meanings are not verified against the ISO text
 #   crossdb  CrossDB's own result rule (user decisions 14, 15 and 25)
+#   jschema  JSON Schema Draft 2020-12, Core and Validation: https://json-schema.org/draft/2020-12/json-schema-core
+#            and https://json-schema.org/draft/2020-12/json-schema-validation (DB 18 decision 228: the first argument
+#            is a registered $id, or the schema's JSON text when it starts with '{')
 # Lines starting with '#' and empty lines are ignored. Lines are sorted by name, then in overload order.
 
 ABS scalar (numeric) -> T pg-math
@@ -58,6 +61,8 @@ FIRST rowpattern (T) -> T rpr
 FIRST_VALUE window (T) -> T pg-win
 FLOOR scalar (numeric) -> T pg-math
 GREATEST scalar (T...) -> T pg-cond
+JSON_SCHEMA_VALID scalar (TEXT, DOCUMENT) -> BOOLEAN jschema
+JSON_SCHEMA_VALID scalar (TEXT, JSON) -> BOOLEAN jschema
 LABELS scalar (element) -> TEXT ARRAY gql
 LAG window (T) -> T pg-win
 LAG window (T, INT64) -> T pg-win

@@ -303,6 +303,15 @@ impl Parser<'_> {
                     path,
                 })
             }
+            Tok::Kw(Kw::Json) => {
+                self.bump();
+                self.expect_kw(Kw::Schema)?;
+                let if_not_exists = self.if_not_exists_opt()?;
+                Ok(StatementBody::CreateJsonSchema {
+                    if_not_exists,
+                    text: self.character_string()?,
+                })
+            }
             _ => {
                 for k in [
                     Kw::Table,
@@ -314,6 +323,7 @@ impl Parser<'_> {
                     Kw::Graph,
                     Kw::Or,
                     Kw::Schema,
+                    Kw::Json,
                 ] {
                     self.note(Exp::Kw(k));
                 }
@@ -507,6 +517,11 @@ impl Parser<'_> {
                 self.bump();
                 ColumnConstraint::Check(self.paren_expr()?)
             }
+            Tok::Kw(Kw::Json) => {
+                self.bump();
+                self.expect_kw(Kw::Schema)?;
+                ColumnConstraint::JsonSchema(self.character_string()?)
+            }
             _ => {
                 for k in [
                     Kw::Default,
@@ -521,6 +536,7 @@ impl Parser<'_> {
                     Kw::Unique,
                     Kw::References,
                     Kw::Check,
+                    Kw::Json,
                 ] {
                     self.note(Exp::Kw(k));
                 }
@@ -1092,6 +1108,7 @@ impl Parser<'_> {
             Kw::Property,
             Kw::Graph,
             Kw::Schema,
+            Kw::Json,
         ])? {
             Kw::Table => {
                 let if_exists = self.if_exists()?;
@@ -1133,6 +1150,14 @@ impl Parser<'_> {
                     } else {
                         Drop::Graph { if_exists, name }
                     }
+                }
+            }
+            Kw::Json => {
+                self.expect_kw(Kw::Schema)?;
+                let if_exists = self.if_exists()?;
+                Drop::JsonSchema {
+                    if_exists,
+                    id: self.character_string()?,
                 }
             }
             _ => {

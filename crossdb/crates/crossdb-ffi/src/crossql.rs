@@ -102,9 +102,10 @@ pub fn execute(
     match &bound.kind {
         Kind::Ddl(ddl) => {
             crossdb_bind::apply::apply(catalog, ddl).map_err(|e| {
+                let code = crossdb_bind::apply::code_of(&e);
                 Failure::crossql(
-                    crossdb_bind::error::Code::Ddl0001.as_str(),
-                    crossdb_bind::error::Code::Ddl0001.sqlstate(),
+                    code.as_str(),
+                    code.sqlstate(),
                     format!("the catalog refused the change: {e}"),
                     &p.text,
                     bound.span,

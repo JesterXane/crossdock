@@ -3,7 +3,9 @@
 //! changes nothing. The table layer knows it only through `crossdb_table::ColumnCheck`.
 
 use std::fmt;
+use std::sync::Arc;
 
+use crossdb_catalog::{JsonSchema, JsonSchemaCompiler};
 use crossdb_diag::{Code, Diagnostic, Field};
 use crossdb_table::ColumnCheck;
 use crossdb_types::document::Document;
@@ -80,5 +82,51 @@ impl Diagnostic for CheckError {
         if self.0.code != "XX000" {
             out.push(Field::new("cq", self.0.code));
         }
+    }
+}
+
+/// The catalog's JSON Schema compiler (DB 18 decision 229): `CREATE JSON SCHEMA` parses the text, takes its absolute
+/// `$id` (without an empty fragment) as its name, and compiles it against its meta-schema with `$ref`s resolved
+/// against the bundled meta-schemas and the schemas already registered. A schema can't take a bundled meta-schema's
+/// URI. Every refusal is `CQ-DDL-0006`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct CatalogCompiler;
+
+impl CatalogCompiler {
+    /// The compiler as the catalog takes it.
+    pub fn shared() -> Arc<dyn JsonSchemaCompiler> {
+        Arc::new(CatalogCompiler)
+    }
+}
+
+/// A registry with the bundled meta-schemas and every schema in `registered`.
+pub fn registry_of(registered: &[Arc<JsonSchema>]) -> Result<Registry> {
+    let mut r = Registry::new();
+    for s in registered {
+        r.add(Some(&s.id), Document::parse(&s.text)?)?;
+    }
+    Ok(r)
+}
+
+impl JsonSchemaCompiler for CatalogCompiler {
+    fn compile(
+        &self,
+        text: &str,
+        registered: &[Arc<JsonSchema>],
+    ) -> std::result::Result<JsonSchema, String> {
+        let doc =
+            Document::parse(text).map_err(|e| format!("the JSON Schema isn't valid JSON: {e}"))?;
+        let id = Registry::id_of(&doc).map_err(|e| e.message)?;
+        let registry = registry_of(registered).map_err(|e| e.message)?;
+        if Registry::new().contains(&id) {
+            return Err(format!(
+                "invalid JSON Schema: '{id}' is a bundled meta-schema's URI"
+            ));
+        }
+        Schema::compile(&doc, &registry).map_err(|e| e.message)?;
+        Ok(JsonSchema {
+            id,
+            text: text.to_owned(),
+        })
     }
 }

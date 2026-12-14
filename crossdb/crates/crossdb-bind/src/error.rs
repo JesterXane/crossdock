@@ -34,6 +34,10 @@ codes! {
     Ddl0002 "CQ-DDL-0002" "42710" "-" "an index or graph with this name already exists";
     Ddl0004 "CQ-DDL-0004" "42P16" "relational" "ON COMMIT is only for a TEMPORARY table";
     Ddl0005 "CQ-DDL-0005" "42P16" "relational" "a column of the pipe's CREATE TABLE list isn't a column of its input";
+    Ddl0006 "CQ-DDL-0006" "42P17" "document" "a JSON Schema isn't valid: it fails its meta-schema, names an unknown $schema or reference, or loops while evaluating";
+    Ddl0007 "CQ-DDL-0007" "42710" "document" "a JSON Schema with this $id already exists";
+    Ddl0008 "CQ-DDL-0008" "2BP01" "document" "a column declares the JSON Schema: DROP JSON SCHEMA refuses";
+    Ddl0009 "CQ-DDL-0009" "42804" "document" "JSON SCHEMA is only for a DOCUMENT or JSON column";
     Dial0001 "CQ-DIAL-0001" "0A000" "-" "this CrossQL version doesn't exist; DIALECT CROSSQL 1 is the only version";
     Dial0002 "CQ-DIAL-0002" "0A000" "-" "the T-SQL dialect isn't available yet (DB 50)";
     Dml0001 "CQ-DML-0001" "42601" "relational" "INSERT has a different number of values than target columns";
@@ -53,6 +57,7 @@ codes! {
     Name0003 "CQ-NAME-0003" "42702" "-" "the column name matches more than one column";
     Name0004 "CQ-NAME-0004" "42883" "-" "no function has this name and these argument types";
     Name0005 "CQ-NAME-0005" "42704" "-" "no index has this name";
+    Name0006 "CQ-NAME-0006" "42704" "document" "no JSON Schema has this $id";
     Param0001 "CQ-PARAM-0001" "42601" "-" "a statement can't mix named ($name, $1) and positional (?) parameters";
     Pipe0001 "CQ-PIPE-0001" "42803" "relational" "AGGREGATE: the expression is neither aggregated nor grouped";
     Pipe0002 "CQ-PIPE-0002" "42703" "relational" "the pipe step names a column its input doesn't have";
@@ -191,10 +196,11 @@ mod tests {
                 );
             }
         }
+        // CQ-DDL-0006 to 0008 are the catalog's refusals when a script applies JSON Schema DDL (DB 18).
         assert_eq!(
-            bind_lines + 1,
+            bind_lines + 4,
             Code::ALL.len(),
-            "the bind codes and CQ-RUN-0002"
+            "the bind codes, CQ-RUN-0002 and CQ-DDL-0006 to 0008"
         );
     }
 

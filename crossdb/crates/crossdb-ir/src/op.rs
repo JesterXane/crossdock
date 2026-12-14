@@ -888,6 +888,16 @@ pub enum Op {
         name: QName,
         if_not_exists: bool,
     },
+    /// `CREATE JSON SCHEMA` (DB 18): the schema's JSON text; the catalog names it by its `$id`.
+    CreateJsonSchema {
+        text: String,
+        if_not_exists: bool,
+    },
+    /// `DROP JSON SCHEMA '<$id>'` (DB 18).
+    DropJsonSchema {
+        id: String,
+        if_exists: bool,
+    },
     Transaction {
         action: TxnAction,
         name: Option<String>,
@@ -959,13 +969,15 @@ impl Op {
             Op::CreatePropertyGraph { .. } => "CreatePropertyGraph",
             Op::AlterPropertyGraph { .. } => "AlterPropertyGraph",
             Op::CreateSchema { .. } => "CreateSchema",
+            Op::CreateJsonSchema { .. } => "CreateJsonSchema",
+            Op::DropJsonSchema { .. } => "DropJsonSchema",
             Op::Transaction { .. } => "Transaction",
             Op::Session { .. } => "Session",
         }
     }
 
     /// Every operator name, in catalogue order.
-    pub const NAMES: [&'static str; 52] = [
+    pub const NAMES: [&'static str; 54] = [
         "Scan",
         "Values",
         "Filter",
@@ -1016,6 +1028,8 @@ impl Op {
         "CreatePropertyGraph",
         "AlterPropertyGraph",
         "CreateSchema",
+        "CreateJsonSchema",
+        "DropJsonSchema",
         "Transaction",
         "Session",
     ];
@@ -1037,6 +1051,8 @@ impl Op {
             | Op::CreatePropertyGraph { .. }
             | Op::AlterPropertyGraph { .. }
             | Op::CreateSchema { .. }
+            | Op::CreateJsonSchema { .. }
+            | Op::DropJsonSchema { .. }
             | Op::Transaction { .. } => (0, Some(0)),
             Op::Join { .. } | Op::Apply { .. } | Op::RecursiveUnion { .. } | Op::Merge { .. } => {
                 (2, Some(2))

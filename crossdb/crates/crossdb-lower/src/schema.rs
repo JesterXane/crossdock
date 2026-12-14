@@ -145,6 +145,23 @@ impl Lowerer<'_> {
                 },
                 vec![],
             ),
+            Ddl::CreateJsonSchema {
+                text,
+                if_not_exists,
+            } => (
+                Op::CreateJsonSchema {
+                    text: text.clone(),
+                    if_not_exists: *if_not_exists,
+                },
+                vec![],
+            ),
+            Ddl::DropJsonSchema { id, if_exists } => (
+                Op::DropJsonSchema {
+                    id: id.clone(),
+                    if_exists: *if_exists,
+                },
+                vec![],
+            ),
         };
         self.node(op, inputs, span)
     }

@@ -18,6 +18,9 @@ CQ-DDL-0003 2BP01 run relational other objects depend on the table: DROP ... RES
 CQ-DDL-0004 42P16 bind relational ON COMMIT is only for a TEMPORARY table
 CQ-DDL-0005 42P16 bind relational a column of the pipe's CREATE TABLE list isn't a column of its input
 CQ-DDL-0006 42P17 run document a JSON Schema isn't valid: it fails its meta-schema, names an unknown $schema or reference, or loops while evaluating
+CQ-DDL-0007 42710 run document a JSON Schema with this $id already exists
+CQ-DDL-0008 2BP01 run document a column declares the JSON Schema: DROP JSON SCHEMA refuses
+CQ-DDL-0009 42804 bind document JSON SCHEMA is only for a DOCUMENT or JSON column
 CQ-DIAL-0001 0A000 bind - this CrossQL version doesn't exist; DIALECT CROSSQL 1 is the only version
 CQ-DIAL-0002 0A000 bind - the T-SQL dialect isn't available yet (DB 50)
 CQ-DML-0001 42601 bind relational INSERT has a different number of values than target columns
@@ -66,6 +69,7 @@ CQ-NAME-0002 42703 bind - no column has this name
 CQ-NAME-0003 42702 bind - the column name matches more than one column
 CQ-NAME-0004 42883 bind - no function has this name and these argument types
 CQ-NAME-0005 42704 bind - no index has this name
+CQ-NAME-0006 42704 bind document no JSON Schema has this $id
 CQ-PARAM-0001 42601 bind - a statement can't mix named ($name, $1) and positional (?) parameters
 CQ-PARAM-0002 42P02 run - the parameter has no value
 CQ-PIPE-0001 42803 bind relational AGGREGATE: the expression is neither aggregated nor grouped

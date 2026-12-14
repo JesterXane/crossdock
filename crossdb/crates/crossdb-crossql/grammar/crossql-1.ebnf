@@ -295,7 +295,9 @@ MergeAction ::= 'UPDATE' 'SET' SetClause (',' SetClause)*
 TruncateStatement ::= 'TRUNCATE' 'TABLE'? Name
 
 /* == Schema definition ==
-   Tables, indexes and graphs, and rule 5's declarations (ORM 3, JAM-960). Rule 6's policies come with their own tickets. */
+   Tables, indexes and graphs, and rule 5's declarations (ORM 3, JAM-960). Rule 6's policies come with their own tickets.
+   A JSON Schema (DB 18, JAM-745) is registered by its text and named by its own $id; a DOCUMENT or JSON column's
+   JSON SCHEMA constraint names a registered $id, and DROP JSON SCHEMA names one too. */
 
 CreateStatement ::= 'CREATE' ( TemporaryWord? 'TABLE' IfNotExists? Name '(' TableElement (',' TableElement)* ')' OnCommit?
                              | 'UNIQUE' 'INDEX' IndexRest
@@ -304,7 +306,8 @@ CreateStatement ::= 'CREATE' ( TemporaryWord? 'TABLE' IfNotExists? Name '(' Tabl
                              | 'GRAPH' ('TYPE' GraphTypeRest | (IfNotExists CatalogName | NewGraphName) GqlGraphSpecification)
                              | 'OR' 'REPLACE' ( TemporaryWord? 'TABLE' Name '(' TableElement (',' TableElement)* ')' OnCommit?
                                               | 'PROPERTY'? 'GRAPH' ('TYPE' CatalogName GraphTypeSource | NewGraphName GqlGraphSpecification) )
-                             | 'SCHEMA' IfNotExists? SchemaPath )
+                             | 'SCHEMA' IfNotExists? SchemaPath
+                             | 'JSON' 'SCHEMA' IfNotExists? CHARACTER_STRING )
 IfNotExists ::= 'IF' 'NOT' 'EXISTS'
 /* CREATE [OR REPLACE] [TEMPORARY] TABLE. OR REPLACE and IF NOT EXISTS contradict each other, so they never meet; ON
    COMMIT is only for a temporary table (the binder checks it, since the pipe form shares this head). */
@@ -334,6 +337,7 @@ DefaultValue ::= Literal | ('+' | '-') (EXACT_NUMBER | APPROXIMATE_NUMBER)
 ColumnConstraint ::= 'NOT' 'NULL' | 'NULL' | 'PRIMARY' 'KEY' | 'UNIQUE'
                    | 'REFERENCES' Name ('(' IdentifierList ')')? ReferentialAction*
                    | 'CHECK' '(' Expr ')'
+                   | 'JSON' 'SCHEMA' CHARACTER_STRING
 TableConstraint ::= ('CONSTRAINT' Identifier)? ( 'PRIMARY' 'KEY' '(' IdentifierList ')'
                                               | 'UNIQUE' '(' IdentifierList ')'
                                               | 'FOREIGN' 'KEY' '(' IdentifierList ')' 'REFERENCES' Name ('(' IdentifierList ')')? ReferentialAction*
@@ -363,7 +367,8 @@ DropStatement ::= 'DROP' ( 'TABLE' IfExists? Name DropBehavior?
                          | 'INDEX' IfExists? Name
                          | 'PROPERTY' 'GRAPH' ('TYPE' IfExists? CatalogName | IfExists? CatalogName DropBehavior?)
                          | 'GRAPH' ('TYPE' IfExists? CatalogName | IfExists? CatalogName)
-                         | 'SCHEMA' IfExists? SchemaPath )
+                         | 'SCHEMA' IfExists? SchemaPath
+                         | 'JSON' 'SCHEMA' IfExists? CHARACTER_STRING )
 
 /* SQL/PGQ property graphs: a graph is a mapping over tables (ISO/IEC 9075-16; not verified against the ISO text). */
 PropertyGraphTables ::= ('VERTEX' | 'NODE') 'TABLES' '(' VertexTable (',' VertexTable)* ')'

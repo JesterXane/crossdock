@@ -29,6 +29,9 @@ pub struct Column {
     pub nullable_reason: Option<String>,
     /// `ATOMIC REASON '...'`: rule 5's written reason for a value kept whole.
     pub atomic_reason: Option<String>,
+    /// `JSON SCHEMA '<$id>'`: the registered JSON Schema every non-NULL value of this `DOCUMENT` or `JSON` column
+    /// must match (DB 18 decisions 210 and 227).
+    pub json_schema: Option<String>,
 }
 
 impl Column {
@@ -43,8 +46,19 @@ impl Column {
             generated: Generated::No,
             nullable_reason: None,
             atomic_reason: None,
+            json_schema: None,
         }
     }
+}
+
+/// A JSON Schema registered with `CREATE JSON SCHEMA` (DB 18 decisions 217 and 226): named by its own absolute
+/// `$id`, and checked against its meta-schema when created.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JsonSchema {
+    /// The schema's `$id`, an absolute URI.
+    pub id: String,
+    /// The schema's JSON text, as written.
+    pub text: String,
 }
 
 /// A key: a primary key, a unique constraint or a business key.
