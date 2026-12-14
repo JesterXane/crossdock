@@ -21,12 +21,13 @@ mod rel;
 mod schema;
 mod steps;
 
+use std::collections::HashMap;
 use std::fmt;
 
 use crossdb_bind::bound::{self, Kind, RelId, Statement};
 use crossdb_crossql::span::Span;
 use crossdb_ir::op::QName;
-use crossdb_ir::{ColId, Column, Ir, IrError, NodeId, ParamId};
+use crossdb_ir::{ColId, Column, ExprId, Ir, IrError, NodeId, ParamId};
 use crossdb_types::ty::Type;
 
 /// Why a statement can't be lowered.
@@ -49,8 +50,54 @@ impl std::error::Error for LowerError {}
 
 pub type Result<T> = std::result::Result<T, LowerError>;
 
+/// Where in the statement's text each IR item came from (JAM-1057 decision 25dc). It stays in memory beside the
+/// IR and is not part of the IR text format, so an IR read from a file has none.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Spans {
+    /// Each expression's span; an expression the IR shares between places keeps the first.
+    pub exprs: HashMap<ExprId, Span>,
+    /// Each node's span: the step or clause it came from.
+    pub nodes: HashMap<NodeId, Span>,
+    /// Each `Values` row's span, by node and row.
+    pub rows: HashMap<(NodeId, usize), Span>,
+}
+
+impl Spans {
+    /// The span of a run-time error's IR item, if this map has one. A cell is its expression's span.
+    pub fn of(&self, ir: &Ir, at: Item) -> Option<Span> {
+        match at {
+            Item::Expr(e) => self.exprs.get(&e).copied(),
+            Item::Node(n) => self.nodes.get(&n).copied(),
+            Item::Row(n, r) => self.rows.get(&(n, r)).copied(),
+            Item::Cell(n, r, c) => match &ir.node(n).op {
+                crossdb_ir::Op::Values { rows, .. } => rows
+                    .get(r)
+                    .and_then(|row| row.get(c))
+                    .and_then(|e| self.exprs.get(e).copied()),
+                _ => None,
+            },
+        }
+    }
+}
+
+/// An IR item a span can be asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Item {
+    Expr(ExprId),
+    Node(NodeId),
+    /// A `Values` node's row.
+    Row(NodeId, usize),
+    /// A `Values` node's cell: row, then column.
+    Cell(NodeId, usize, usize),
+}
+
 /// Lowers `st`.
 pub fn lower(st: &Statement) -> Result<Ir> {
+    lower_located(st).map(|(ir, _)| ir)
+}
+
+/// Lowers `st`, with the span map its run-time errors are located through (decision 25dc).
+pub fn lower_located(st: &Statement) -> Result<(Ir, Spans)> {
     let mut l = Lowerer {
         st,
         ir: Ir::new(),
@@ -62,6 +109,7 @@ pub fn lower(st: &Statement) -> Result<Ir> {
         in_pattern: false,
         locals: Vec::new(),
         rowids: Vec::new(),
+        spans: Spans::default(),
     };
     l.params()?;
     let roots = match &st.kind {
@@ -82,7 +130,7 @@ pub fn lower(st: &Statement) -> Result<Ir> {
         Kind::Session(items) => l.session(items)?,
     };
     l.ir.set_return(roots).map_err(|e| l.ir_err(e, st.span))?;
-    Ok(l.ir)
+    Ok((l.ir, l.spans))
 }
 
 pub(crate) struct Lowerer<'a> {
@@ -104,6 +152,8 @@ pub(crate) struct Lowerer<'a> {
     pub locals: Vec<(RelId, Vec<ColId>)>,
     /// The row id columns of change targets' scans: projections over a target pass them through.
     pub rowids: Vec<ColId>,
+    /// Where each IR item came from (decision 25dc).
+    pub spans: Spans,
 }
 
 impl<'a> Lowerer<'a> {
@@ -127,9 +177,12 @@ impl<'a> Lowerer<'a> {
 
     /// Adds a node.
     pub fn node(&mut self, op: crossdb_ir::Op, inputs: Vec<NodeId>, span: Span) -> Result<NodeId> {
-        self.ir
+        let n = self
+            .ir
             .add_node(op, inputs)
-            .map_err(|e| self.ir_err(e, span))
+            .map_err(|e| self.ir_err(e, span))?;
+        self.spans.nodes.entry(n).or_insert(span);
+        Ok(n)
     }
 
     /// Adds a column.

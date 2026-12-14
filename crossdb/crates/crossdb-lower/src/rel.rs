@@ -52,7 +52,7 @@ impl Lowerer<'_> {
                 )?;
                 Ok((n, vec![]))
             }
-            RelOp::Values { rows } => self.values(rel, *rows),
+            RelOp::Values { rows, spans } => self.values(rel, *rows, spans),
             RelOp::Filter => {
                 let mut input = self.rel(rel.inputs[0])?;
                 let cols = self.cols_of(rel.inputs[0]);
@@ -406,7 +406,12 @@ impl Lowerer<'_> {
         Ok((n, cols))
     }
 
-    fn values(&mut self, rel: &bound::Rel, rows: usize) -> Result<(NodeId, Vec<ColId>)> {
+    fn values(
+        &mut self,
+        rel: &bound::Rel,
+        rows: usize,
+        spans: &[crate::Span],
+    ) -> Result<(NodeId, Vec<ColId>)> {
         let span = rel.span;
         let width = rel.columns.len();
         if rel.exprs.iter().any(|e| self.has_subquery(*e)) {
@@ -432,6 +437,9 @@ impl Lowerer<'_> {
             vec![],
             span,
         )?;
+        for (r, s) in spans.iter().enumerate() {
+            self.spans.rows.insert((n, r), *s);
+        }
         Ok((n, cols))
     }
 
@@ -1086,7 +1094,9 @@ impl Lowerer<'_> {
 
     /// Adds an IR expression that has no bound expression.
     pub fn ir_expr(&mut self, e: Expr, span: crate::Span) -> Result<ExprId> {
-        self.ir.add_expr(e).map_err(|x| self.ir_err(x, span))
+        let id = self.ir.add_expr(e).map_err(|x| self.ir_err(x, span))?;
+        self.spans.exprs.entry(id).or_insert(span);
+        Ok(id)
     }
 
     fn unnest(

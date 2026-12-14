@@ -25,7 +25,7 @@ use crossdb_types::value::Value;
 use crate::agg::AggDef;
 use crate::cancel::CancelToken;
 use crate::dml::{TableRules, rows_of};
-use crate::error::{ExecError, Result};
+use crate::error::{At, ExecError, Result};
 use crate::eval::expr::{self, Env, Program, collation_of, column_collation};
 use crate::grant::QueryMemory;
 use crate::hashagg::{AggInput, AggSource, AggSpec, hash_aggregate};
@@ -110,6 +110,7 @@ pub async fn execute(
             code: e.code,
             sqlstate: e.sqlstate,
             message: e.message,
+            at: None,
         });
     }
     let shared = Shared {
@@ -826,7 +827,7 @@ impl<'a> Exec<'a> {
                     }
                     words.join(" ")
                 };
-                return Err(ExecError::assert_failed(message));
+                return Err(ExecError::assert_failed(message).at(At::Node(n)));
             }
         }
         let mut f = Flow::rows(rows, layout, ordered);
@@ -1125,9 +1126,10 @@ impl<'a> Exec<'a> {
         }
     }
 
-    /// Decision 25da: the rows of a change's input, read straight from the IR, when they come from a `Values` node
-    /// with a `default` cell through `Project`s that pass or cast its columns. Each row also says which columns it
-    /// leaves to their default. `None` when the input isn't such a node, or no cell is `default`.
+    /// Decisions 25da and 25dc: the rows of a change's input, read straight from the IR, when they come from a
+    /// `Values` node through `Project`s that pass or cast its columns. Each row also says which columns it leaves
+    /// to their default, and each column which `Values` column it passes, so a refused row or value is located.
+    /// `None` when the input isn't such a node.
     fn direct_values(&self, node: NodeId, cx: &Cx<'_>) -> Result<Option<Direct>> {
         let mut projects = Vec::new();
         let mut at = node;
@@ -1142,22 +1144,27 @@ impl<'a> Exec<'a> {
                 _ => return Ok(None),
             }
         };
-        if !cells.iter().flatten().any(|e| self.is_default(*e)) {
-            return Ok(None);
-        }
         let mut layout = cols.clone();
+        let mut origin: Vec<Option<usize>> = (0..cols.len()).map(Some).collect();
         let mut types: Vec<Type> = cols.iter().map(|c| self.ir.column(*c).ty.clone()).collect();
         let mut rows = Vec::with_capacity(cells.len());
         let mut defaults = Vec::with_capacity(cells.len());
         for row in cells {
             let mut vals = Vec::with_capacity(row.len());
             let mut mask = Vec::with_capacity(row.len());
-            for e in row {
+            for (c, e) in row.iter().enumerate() {
                 if self.is_default(*e) {
                     vals.push(None);
                     mask.push(true);
                 } else {
-                    vals.push(self.constant(*e, cx)?);
+                    let r = rows.len();
+                    vals.push(self.constant(*e, cx).map_err(|x| {
+                        x.at(At::Cell {
+                            node: at,
+                            row: r,
+                            col: c,
+                        })
+                    })?);
                     mask.push(false);
                 }
             }
@@ -1180,7 +1187,16 @@ impl<'a> Exec<'a> {
                     let default = from.is_some_and(|i| defaults[r][i]);
                     let v = match (&prog, from) {
                         _ if default => None,
-                        (Some(p), _) => p.eval(row, &cx.shared.env)?,
+                        (Some(p), _) => p.eval(row, &cx.shared.env).map_err(|x| {
+                            match from.and_then(|i| origin[i]) {
+                                Some(col) => x.at(At::Cell {
+                                    node: at,
+                                    row: r,
+                                    col,
+                                }),
+                                None => x.at(At::Row { node: at, row: r }),
+                            }
+                        })?,
                         (None, Some(i)) => row[i].clone(),
                         (None, None) => {
                             return Err(ExecError::internal(
@@ -1192,6 +1208,18 @@ impl<'a> Exec<'a> {
                     next_defaults[r].push(default);
                 }
             }
+            origin = out
+                .iter()
+                .map(|item| {
+                    let from = match item.expr {
+                        None => layout.iter().position(|c| *c == item.col),
+                        Some(e) => self
+                            .passed(e)
+                            .and_then(|c| layout.iter().position(|x| *x == c)),
+                    };
+                    from.and_then(|i| origin[i])
+                })
+                .collect();
             layout = out.iter().map(|i| i.col).collect();
             types = layout
                 .iter()
@@ -1205,6 +1233,8 @@ impl<'a> Exec<'a> {
             defaults,
             layout,
             types,
+            values: Some(at),
+            origin,
         }))
     }
 
@@ -1318,12 +1348,8 @@ impl<'a> Exec<'a> {
         cx: &Cx<'_>,
     ) -> Result<Flow> {
         let (sink, rules) = self.target(table)?;
-        let Direct {
-            rows: input,
-            defaults,
-            layout,
-            types,
-        } = input;
+        let d = input;
+        let (input, defaults, layout, types) = (&d.rows, &d.defaults, &d.layout, &d.types);
         let mut mapped = Vec::with_capacity(map.len());
         for (c, name) in map {
             let i = layout
@@ -1340,9 +1366,22 @@ impl<'a> Exec<'a> {
                 if defaults.get(r).is_some_and(|d| d[*i]) {
                     continue;
                 }
-                given[*p] = Some(rules.to_column(*p, row[*i].clone(), &types[*i], env)?);
+                given[*p] = Some(
+                    rules
+                        .to_column(*p, row[*i].clone(), &types[*i], env)
+                        .map_err(|e| d.locate(e, r, Some(*i)))?,
+                );
             }
-            new.push(rules.insert(sink, given, env)?);
+            // Decision 25dc: a NULL the row gives a NOT NULL column is about that value; any other refusal is
+            // about the row.
+            let null_given = rules
+                .first_null_violation(&given)
+                .and_then(|p| mapped.iter().find(|(_, q)| *q == p).map(|(i, _)| *i));
+            new.push(
+                rules
+                    .insert(sink, given, env)
+                    .map_err(|e| d.locate(e, r, null_given))?,
+            );
         }
         self.write(
             sink,
@@ -1352,10 +1391,11 @@ impl<'a> Exec<'a> {
                 ..Changes::default()
             },
             cx,
-        )?;
+        )
+        .map_err(|e| d.written(e))?;
         self.set_affected(new.len());
-        let pairs = input.into_iter().zip(new).collect();
-        self.returning(n, table, &rules, returning, &layout, &types, pairs, cx)
+        let pairs = input.iter().cloned().zip(new).collect();
+        self.returning(n, table, &rules, returning, layout, types, pairs, cx)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1485,6 +1525,7 @@ impl<'a> Exec<'a> {
             defaults: sdefaults,
             layout: slayout,
             types: stypes,
+            ..
         } = source;
         // Which columns of a merge row (target, then source) a source row leaves to their default (decision 25da).
         let mask = |si: usize| -> Option<Vec<bool>> {
@@ -1536,9 +1577,11 @@ impl<'a> Exec<'a> {
                 }
                 any = true;
                 if matched_by.insert(ti, si).is_some() {
+                    // Decision 25dc: about the merge's source, whose rows matched twice.
                     return Err(ExecError::merge_many(
                         "MERGE matched one target row with more than one source row",
-                    ));
+                    )
+                    .at(At::Node(self.ir.node(n).inputs[1])));
                 }
                 for c in clauses.iter().filter(|c| c.matched) {
                     if !holds(&c.cond, &row)? {
@@ -2059,7 +2102,8 @@ impl<'a> Exec<'a> {
                         if ivals.len() > 1 {
                             return Err(ExecError::scalar_many_rows(
                                 "a scalar subquery returned more than one row",
-                            ));
+                            )
+                            .at(At::Node(n)));
                         }
                         let v = ivals
                             .into_iter()
@@ -3036,10 +3080,14 @@ fn document_elements(d: crossdb_types::document::Document) -> Result<Vec<Option<
 struct Direct {
     rows: Vec<Row>,
     /// Per row, per column of `layout`: `true` where the row's `Values` cell is `default`. Empty when the input
-    /// isn't a `Values` node with a `default` cell.
+    /// isn't a `Values` node.
     defaults: Vec<Vec<bool>>,
     layout: Vec<ColId>,
     types: Vec<Type>,
+    /// The `Values` node the rows are, row for row (decision 25dc).
+    values: Option<NodeId>,
+    /// Per column of `layout`, the `Values` column it passes.
+    origin: Vec<Option<usize>>,
 }
 
 impl Direct {
@@ -3047,8 +3095,30 @@ impl Direct {
         Direct {
             rows,
             defaults: Vec::new(),
+            origin: vec![None; layout.len()],
             layout,
             types,
+            values: None,
+        }
+    }
+
+    /// An error about row `r`, or about its value for input column `i` when the error is about one value.
+    fn locate(&self, e: ExecError, r: usize, i: Option<usize>) -> ExecError {
+        let Some(node) = self.values else { return e };
+        match i.and_then(|i| self.origin[i]) {
+            Some(col) => e.at(At::Cell { node, row: r, col }),
+            None => e.at(At::Row { node, row: r }),
+        }
+    }
+
+    /// A row store's error about the `k`-th row written (inserts only), as the row it came from.
+    fn written(&self, e: ExecError) -> ExecError {
+        match e.at {
+            Some(At::Changed(k)) => {
+                let e = ExecError { at: None, ..e };
+                self.locate(e, k, None)
+            }
+            _ => e,
         }
     }
 }

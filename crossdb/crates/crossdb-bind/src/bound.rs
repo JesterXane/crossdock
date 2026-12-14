@@ -457,6 +457,8 @@ pub enum RelOp {
     /// `VALUES`: the expressions row by row.
     Values {
         rows: usize,
+        /// Each row's span, `(` to `)` (JAM-1057 decision 25dc: a change that refuses a row points at it).
+        spans: Vec<Span>,
     },
     /// Keeps the rows whose first expression is true.
     Filter,

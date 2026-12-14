@@ -577,8 +577,8 @@ mod tests {
         ));
         apply_list(&list, &mut fs, &mut problems);
         assert!(problems.is_empty(), "{problems:?}");
-        assert!(ids(&fs[0]).iter().all(|i| i != "a"));
-        assert!(ids(&fs[1]).iter().all(|i| i != "a"));
+        assert!(ids(&fs[0]).iter().all(|i| *i != "a"));
+        assert!(ids(&fs[1]).iter().all(|i| *i != "a"));
         assert_eq!(ids(&fs[2]), ["a"]);
     }
 

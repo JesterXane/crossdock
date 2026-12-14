@@ -3,6 +3,8 @@
 
 use std::fmt;
 
+use crossdb_ir::{ExprId, NodeId};
+
 /// Why a query stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecError {
@@ -10,6 +12,39 @@ pub struct ExecError {
     pub code: &'static str,
     pub sqlstate: &'static str,
     pub message: String,
+    /// What in the IR raised it, when the executor knows (JAM-1057 decision 25dc): the caller turns it into a
+    /// span of the statement's text through lowering's span map.
+    pub at: Option<At>,
+}
+
+/// The IR item a run-time error is about (JAM-1057 decision 25dc).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum At {
+    /// The expression whose evaluation failed: the innermost one.
+    Expr(ExprId),
+    /// The operator that failed, such as an `Assert`, or a `Merge`'s source.
+    Node(NodeId),
+    /// Row `row` of a `Values` node: the row a change refused.
+    Row { node: NodeId, row: usize },
+    /// Cell `col` of row `row` of a `Values` node: the value a column refused.
+    Cell {
+        node: NodeId,
+        row: usize,
+        col: usize,
+    },
+    /// The `k`-th row a table write was given, updates first, then inserts: a key the row store refused. The
+    /// executor turns it into the `Values` row it came from, where it knows one.
+    Changed(usize),
+}
+
+impl ExecError {
+    /// The error, about `at` unless it already names something more precise.
+    pub fn at(mut self, at: At) -> ExecError {
+        if self.at.is_none() {
+            self.at = Some(at);
+        }
+        self
+    }
 }
 
 impl fmt::Display for ExecError {
@@ -26,7 +61,7 @@ macro_rules! codes {
             $(
                 $(#[$m])*
                 pub fn $fn(message: impl Into<String>) -> ExecError {
-                    ExecError { code: $code, sqlstate: $state, message: message.into() }
+                    ExecError { code: $code, sqlstate: $state, message: message.into(), at: None }
                 }
             )+
         }

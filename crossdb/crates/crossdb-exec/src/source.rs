@@ -20,7 +20,7 @@ use crossdb_types::ty::Type;
 use crossdb_types::value::Value;
 use crossdb_unicode::collation::Collation;
 
-use crate::error::{ExecError, Result};
+use crate::error::{At, ExecError, Result};
 use crate::vector::{Batch, BatchBuilder, VECTOR_SIZE};
 
 /// The rows of one morsel (HyPer's paper uses morsels of about 100,000 tuples; DuckDB's row groups hold 122,880 rows).
@@ -550,11 +550,23 @@ fn encode_keys<'a>(
     cols: &[usize],
     keys: &[KeyColumn],
 ) -> Result<Vec<Vec<u8>>> {
+    Ok(encode_keys_at(rows, cols, keys)?
+        .into_iter()
+        .map(|(_, k)| k)
+        .collect())
+}
+
+/// [`encode_keys`], each key with the position of its row among `rows`.
+fn encode_keys_at<'a>(
+    rows: impl Iterator<Item = &'a Row>,
+    cols: &[usize],
+    keys: &[KeyColumn],
+) -> Result<Vec<(usize, Vec<u8>)>> {
     let mut out = Vec::new();
-    for row in rows {
+    for (i, row) in rows.enumerate() {
         let vals = pick(row, cols);
         if vals.iter().all(Option::is_some) {
-            out.push(encode(keys, &vals)?);
+            out.push((i, encode(keys, &vals)?));
         }
     }
     Ok(out)
@@ -657,14 +669,15 @@ impl MemTables {
             for k in def.primary_key.iter().chain(&def.unique) {
                 let keys = t.key_columns(&k.columns);
                 let mut seen = HashSet::new();
-                for e in encode_keys(new.iter().copied(), &k.columns, &keys)? {
+                for (i, e) in encode_keys_at(new.iter().copied(), &k.columns, &keys)? {
                     if !seen.insert(e.clone())
                         || key_exists(&idx, &rows, &k.columns, &keys, &e, &removed)?
                     {
                         return Err(ExecError::unique_violation(format!(
                             "{} would be duplicated",
                             constraint_name(&k.name, def, "unique key")
-                        )));
+                        ))
+                        .at(At::Changed(i)));
                     }
                 }
             }
@@ -672,15 +685,16 @@ impl MemTables {
             for fk in &def.foreign_keys {
                 let Some((p, pcols)) = MemTables::parent(&all, fk)? else {
                     // Decision 25cy: a key with no null in it references no row of a table that doesn't exist.
-                    if new
+                    if let Some(i) = new
                         .iter()
-                        .any(|r| fk.columns.iter().all(|c| r[*c].is_some()))
+                        .position(|r| fk.columns.iter().all(|c| r[*c].is_some()))
                     {
                         return Err(ExecError::foreign_key_violation(format!(
                             "{} would reference no row of {}, which doesn't exist",
                             constraint_name(&fk.name, def, "foreign key"),
                             fk.table.last()
-                        )));
+                        ))
+                        .at(At::Changed(i)));
                     }
                     continue;
                 };
@@ -693,7 +707,7 @@ impl MemTables {
                 } else {
                     HashSet::new()
                 };
-                for e in encode_keys(new.iter().copied(), &fk.columns, &pkeys)? {
+                for (i, e) in encode_keys_at(new.iter().copied(), &fk.columns, &pkeys)? {
                     let found = if same {
                         own.contains(&e) || key_exists(&idx, &rows, &pcols, &pkeys, &e, &removed)?
                     } else {
@@ -706,7 +720,8 @@ impl MemTables {
                             "{} would reference no row of {}",
                             constraint_name(&fk.name, def, "foreign key"),
                             fk.table.last()
-                        )));
+                        ))
+                        .at(At::Changed(i)));
                     }
                 }
             }

@@ -88,7 +88,16 @@ impl Binder<'_> {
                 model: Default::default(),
             })
             .collect();
-        let r = self.rel(RelOp::Values { rows: 0 }, vec![], vec![], cols, span);
+        let r = self.rel(
+            RelOp::Values {
+                rows: 0,
+                spans: vec![],
+            },
+            vec![],
+            vec![],
+            cols,
+            span,
+        );
         Scope {
             entries: self.entries(r, None, None),
             ..Scope::default()

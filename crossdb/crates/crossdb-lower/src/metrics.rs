@@ -28,7 +28,7 @@ use crossdb_diag::error::Field;
 use crossdb_diag::metrics::{Descriptor, Histogram, MetricPoint, MetricValue, MetricsRegistry};
 use crossdb_ir::{Expr, Func, Ir, Op};
 
-use crate::{LowerError, Result, lower};
+use crate::{LowerError, Result};
 
 /// The histograms' scale: 8 buckets per power of two, as the parse and bind metrics.
 pub const HISTOGRAM_SCALE: u8 = 3;
@@ -295,12 +295,21 @@ impl LowerMetrics {
 
 /// Lowers as [`lower`] does, and records the call in `metrics` on shard `shard` (modulo the shard count).
 pub fn lower_observed(st: &Statement, metrics: &LowerMetrics, shard: usize) -> Result<Ir> {
+    lower_located_observed(st, metrics, shard).map(|(ir, _)| ir)
+}
+
+/// [`lower_observed`], with the span map run-time errors are located through (JAM-1057 decision 25dc).
+pub fn lower_located_observed(
+    st: &Statement,
+    metrics: &LowerMetrics,
+    shard: usize,
+) -> Result<(Ir, crate::Spans)> {
     let start = Instant::now();
-    let r = lower(st);
+    let r = crate::lower_located(st);
     let nanos = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
     let sizes = r
         .as_ref()
-        .map(|ir| (families(ir), ir.node_count() as u64, ir.col_count() as u64));
+        .map(|(ir, _)| (families(ir), ir.node_count() as u64, ir.col_count() as u64));
     metrics.record(shard, kind_index(&st.kind), st.construct, sizes, nanos);
     r
 }

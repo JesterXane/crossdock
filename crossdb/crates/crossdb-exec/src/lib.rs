@@ -44,5 +44,5 @@ pub mod spill;
 pub mod vector;
 pub mod window;
 
-pub use error::ExecError;
+pub use error::{At, ExecError};
 pub use vector::{Batch, BatchBuilder, ColumnMeta, Model, VECTOR_SIZE, Vector};

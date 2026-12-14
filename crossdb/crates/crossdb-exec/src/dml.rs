@@ -211,6 +211,16 @@ impl TableRules {
         }
     }
 
+    /// The first table position, in table order, whose given value is NULL and whose column is NOT NULL: the
+    /// column [`TableRules::insert`] refuses first for `given`, if it refuses one (JAM-1057 decision 25dc).
+    pub fn first_null_violation(&self, given: &[Option<Option<Value>>]) -> Option<usize> {
+        self.def
+            .columns
+            .iter()
+            .zip(given)
+            .position(|(c, g)| !c.nullable && matches!(g, Some(None)))
+    }
+
     /// An updated row: the old row with the columns `set` (by table position, already of the column's type)
     /// replaced, then the generated columns, then the checks. A `None` value is `SET col = DEFAULT` (JAM-1057
     /// decision 25cz): the column takes the value a new row would.

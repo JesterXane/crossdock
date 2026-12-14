@@ -30,7 +30,9 @@ impl Lowerer<'_> {
 
     pub fn add(&mut self, e: Expr, at: BExpr) -> Result<ExprId> {
         let span = self.bexpr(at).span;
-        self.ir.add_expr(e).map_err(|x| self.ir_err(x, span))
+        let id = self.ir.add_expr(e).map_err(|x| self.ir_err(x, span))?;
+        self.spans.exprs.entry(id).or_insert(span);
+        Ok(id)
     }
 
     pub(crate) fn call(

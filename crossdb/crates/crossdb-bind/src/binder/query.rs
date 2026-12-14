@@ -476,7 +476,10 @@ impl Binder<'_> {
         }
         let exprs = bound.into_iter().flatten().collect();
         Ok(self.rel(
-            RelOp::Values { rows: rows.len() },
+            RelOp::Values {
+                rows: rows.len(),
+                spans: rows.iter().map(|r| r.span).collect(),
+            },
             vec![],
             exprs,
             cols,

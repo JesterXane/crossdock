@@ -19,7 +19,7 @@ use super::doc;
 use super::num::{self, Op, Rounding};
 use super::text::{self, LikePattern};
 use super::time::{self, TimeZone};
-use crate::error::{ExecError, Result};
+use crate::error::{At, ExecError, Result};
 use crate::regex::Regex;
 use crate::vector::{Batch, Data, Vector};
 
@@ -154,6 +154,8 @@ enum Node {
     Param(usize),
     Lit(Option<Value>),
     Call {
+        /// The IR expression, which a run-time error names (JAM-1057 decision 25dc).
+        id: ExprId,
         func: Func,
         ty: Type,
         args: Vec<A>,
@@ -163,17 +165,20 @@ enum Node {
         pre: Pre,
     },
     Cast {
+        id: ExprId,
         arg: Box<Node>,
         from: Type,
         ty: Type,
     },
     Navigate {
+        id: ExprId,
         arg: Box<Node>,
         strict: bool,
         path: Vec<Step>,
         ty: Type,
     },
     Has {
+        id: ExprId,
         arg: Box<Node>,
         strict: bool,
         path: Vec<Step>,
@@ -232,7 +237,12 @@ fn resolve(name: &str) -> Result<Arc<Collation>> {
 }
 
 impl Compiler<'_> {
+    /// Compiles `e`; an error compiling it, such as a pattern that doesn't compile, is about `e` (decision 25dc).
     fn node(&self, e: ExprId) -> Result<Node> {
+        self.node_of(e).map_err(|x| x.at(At::Expr(e)))
+    }
+
+    fn node_of(&self, e: ExprId) -> Result<Node> {
         Ok(match self.ir.expr(e) {
             Expr::Col(c) => Node::Col {
                 index: (self.layout)(*c).ok_or_else(|| {
@@ -254,6 +264,7 @@ impl Compiler<'_> {
                 let coll = self.call_collation(args)?;
                 let pre = self.pre(func, &cargs);
                 Node::Call {
+                    id: e,
                     func: func.clone(),
                     ty: ty.clone(),
                     args: cargs,
@@ -263,6 +274,7 @@ impl Compiler<'_> {
                 }
             }
             Expr::Cast { arg, ty } => Node::Cast {
+                id: e,
                 arg: Box::new(self.node(*arg)?),
                 from: self.ir.expr_type(*arg),
                 ty: ty.clone(),
@@ -275,12 +287,14 @@ impl Compiler<'_> {
                 path,
                 ty,
             } => Node::Navigate {
+                id: e,
                 arg: Box::new(self.node(*arg)?),
                 strict: *strict,
                 path: self.path(path)?,
                 ty: ty.clone(),
             },
             Expr::Has { arg, strict, path } => Node::Has {
+                id: e,
                 arg: Box::new(self.node(*arg)?),
                 strict: *strict,
                 path: self.path(path)?,
@@ -565,7 +579,11 @@ impl Program {
     /// A typed loop when the whole expression is a column, or a comparison or arithmetic of two columns or a
     /// column and a constant, on the same native vector kind.
     fn fast(&self, batch: &Batch) -> Result<Option<Vector>> {
-        fast(&self.root, batch)
+        let r = fast(&self.root, batch);
+        match &self.root {
+            Node::Call { id, .. } => r.map_err(|e| e.at(At::Expr(*id))),
+            _ => r,
+        }
     }
 }
 
@@ -766,7 +784,23 @@ fn fast(n: &Node, batch: &Batch) -> Result<Option<Vector>> {
     }))
 }
 
+/// Evaluates `n`; an error is about the innermost expression that raised it (decision 25dc).
 fn eval(n: &Node, cx: &Cx) -> Result<Option<Value>> {
+    let id = match n {
+        Node::Call { id, .. }
+        | Node::Cast { id, .. }
+        | Node::Navigate { id, .. }
+        | Node::Has { id, .. } => Some(*id),
+        _ => None,
+    };
+    let r = eval_node(n, cx);
+    match id {
+        Some(id) => r.map_err(|e| e.at(At::Expr(id))),
+        None => r,
+    }
+}
+
+fn eval_node(n: &Node, cx: &Cx) -> Result<Option<Value>> {
     match n {
         Node::Col { index } => cx.row.value(*index),
         Node::Param(p) => {
@@ -775,7 +809,7 @@ fn eval(n: &Node, cx: &Cx) -> Result<Option<Value>> {
             })
         }
         Node::Lit(v) => Ok(v.clone()),
-        Node::Cast { arg, from, ty } => match eval(arg, cx)? {
+        Node::Cast { arg, from, ty, .. } => match eval(arg, cx)? {
             None => Ok(None),
             // A document item to a scalar type converts as `NAVIGATE … AS type` does (JSON `null` is NULL), so a
             // filter's `cast(@, TEXT)` (DB 37 decision 51) compares a JSON string by its content. An object or an
@@ -796,6 +830,7 @@ fn eval(n: &Node, cx: &Cx) -> Result<Option<Value>> {
             strict,
             path,
             ty,
+            ..
         } => {
             let Some(v) = eval(arg, cx)? else {
                 return Ok(None);
@@ -811,7 +846,9 @@ fn eval(n: &Node, cx: &Cx) -> Result<Option<Value>> {
                 ))),
             }
         }
-        Node::Has { arg, strict, path } => {
+        Node::Has {
+            arg, strict, path, ..
+        } => {
             let Some(v) = eval(arg, cx)? else {
                 return Ok(None);
             };
@@ -828,6 +865,7 @@ fn eval(n: &Node, cx: &Cx) -> Result<Option<Value>> {
             tys,
             coll,
             pre,
+            ..
         } => call(func, ty, args, tys, coll.as_deref(), pre, cx),
     }
 }

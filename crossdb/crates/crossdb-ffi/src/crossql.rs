@@ -13,7 +13,8 @@ use crossdb_crossql::metrics::{ParseMetrics, parse_observed};
 use crossdb_crossql::parse::ParsedStatement;
 use crossdb_diag::metrics::MetricsRegistry;
 use crossdb_ir::Ir;
-use crossdb_lower::metrics::{LowerMetrics, lower_observed};
+use crossdb_lower::Spans;
+use crossdb_lower::metrics::{LowerMetrics, lower_located_observed};
 use crossdb_opt::metrics::{PlanMetrics, plan_observed};
 use crossdb_opt::{PlanRow, Planned};
 use crossdb_types::ty::Type;
@@ -147,8 +148,8 @@ fn planned(
     catalog: &MemoryCatalog,
     session: &Session,
     metrics: &Metrics,
-) -> Result<(Ir, Planned), Failure> {
-    let ir = lower_observed(st, &metrics.lower, shard())
+) -> Result<(Ir, Spans, Planned), Failure> {
+    let (ir, spans) = lower_located_observed(st, &metrics.lower, shard())
         .map_err(|e| Failure::crossql(e.code, e.sqlstate, e.message.clone(), text, e.span))?;
     let planned = plan_observed(
         st,
@@ -159,7 +160,7 @@ fn planned(
         shard(),
     )
     .map_err(|e| Failure::crossql(e.code, e.sqlstate, e.message.clone(), text, st.span))?;
-    Ok((ir, planned))
+    Ok((ir, spans, planned))
 }
 
 /// What a statement runs against besides the catalog and session: the rows, the bound parameters and how it runs.
@@ -234,6 +235,26 @@ fn bind_with_params(
     Ok((bound, values))
 }
 
+/// The span of a run-time error (JAM-1057 decision 25dc): the IR item it names, through lowering's span map, or
+/// `statement` when it names none the map has.
+fn located_span(
+    ir: &Ir,
+    spans: &Spans,
+    e: &ExecError,
+    statement: crossdb_crossql::span::Span,
+) -> crossdb_crossql::span::Span {
+    use crossdb_exec::At;
+    use crossdb_lower::Item;
+    let item = match e.at {
+        Some(At::Expr(x)) => Item::Expr(x),
+        Some(At::Node(n)) => Item::Node(n),
+        Some(At::Row { node, row }) => Item::Row(node, row),
+        Some(At::Cell { node, row, col }) => Item::Cell(node, row, col),
+        Some(At::Changed(_)) | None => return statement,
+    };
+    spans.of(ir, item).unwrap_or(statement)
+}
+
 fn exec_failure(text: &str, span: crossdb_crossql::span::Span, e: ExecError) -> Failure {
     Failure::crossql(e.code, e.sqlstate, e.message, text, span)
 }
@@ -257,7 +278,7 @@ pub fn execute(
     let (bound, values) = bind_with_params(text, &st, catalog, session, run.params, run.metrics)?;
     let analyze = bound.explain.as_ref().is_some_and(|e| e.analyze);
     if bound.explain.is_some() && !analyze {
-        return match planned(text, &bound, catalog, session, run.metrics)?.1 {
+        return match planned(text, &bound, catalog, session, run.metrics)?.2 {
             Planned::Explain(rows) => Ok(Outcome::Plan(rows)),
             Planned::Run(_) => unreachable!("a plain EXPLAIN plans to its rows"),
         };
@@ -303,10 +324,14 @@ pub fn execute(
                     u.span,
                 ));
             }
-            let (ir, plan) = match planned(text, &bound, catalog, session, run.metrics)? {
-                (ir, Planned::Run(plan)) => (ir, plan),
-                (_, Planned::Explain(_)) => unreachable!("only a plain EXPLAIN plans to its rows"),
+            let (ir, spans, plan) = match planned(text, &bound, catalog, session, run.metrics)? {
+                (ir, spans, Planned::Run(plan)) => (ir, spans, plan),
+                (_, _, Planned::Explain(_)) => {
+                    unreachable!("only a plain EXPLAIN plans to its rows")
+                }
             };
+            let located =
+                |e: ExecError| exec_failure(text, located_span(&ir, &spans, &e, bound.span), e);
             let values = values.map_err(Failure::invalid)?;
             let tables = run.rows.tables()?;
             let env = Env {
@@ -317,11 +342,11 @@ pub fn execute(
             let opts = run.config.options();
             if analyze {
                 let rows = block_on(explain_analyze(&ir, &plan, tables, env, &workers, opts))
-                    .map_err(|e| exec_failure(text, bound.span, e))?;
+                    .map_err(located)?;
                 return Ok(Outcome::Plan(rows));
             }
             let mut results = block_on(exec::execute(&ir, &plan, tables, env, &workers, opts))
-                .map_err(|e| exec_failure(text, bound.span, e))?;
+                .map_err(located)?;
             let Some(last) = results.pop() else {
                 return Ok(Outcome::Done);
             };
@@ -336,10 +361,7 @@ pub fn execute(
                     affected,
                 });
             }
-            let rows = last
-                .rows
-                .values()
-                .map_err(|e| exec_failure(text, bound.span, e))?;
+            let rows = last.rows.values().map_err(located)?;
             Ok(Outcome::Rows {
                 columns: columns(&last.columns),
                 rows,
@@ -366,7 +388,7 @@ pub fn explain(
         analyze: false,
         span,
     });
-    match planned(text, &bound, catalog, &s, metrics)?.1 {
+    match planned(text, &bound, catalog, &s, metrics)?.2 {
         Planned::Explain(rows) => Ok(rows),
         Planned::Run(_) => unreachable!("an EXPLAIN plans to its rows"),
     }
