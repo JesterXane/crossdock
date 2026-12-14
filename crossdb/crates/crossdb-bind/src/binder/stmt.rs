@@ -22,14 +22,10 @@ use crate::types::{self, Ty};
 
 /// The text of a string literal: its parts joined, quotes removed and doubled quotes undone.
 pub(crate) fn string_value(src: &str, l: &ast::Literal) -> String {
-    let mut out = String::new();
-    for p in &l.parts {
-        let t = p.text(src);
-        let start = t.find('\'').map_or(0, |i| i + 1);
-        let end = t.rfind('\'').filter(|&e| e >= start).unwrap_or(t.len());
-        out.push_str(&t[start..end].replace("''", "'"));
-    }
-    out
+    let t = l.span.text(src);
+    let start = t.find('\'').map_or(0, |i| i + 1);
+    let end = t.rfind('\'').filter(|&e| e >= start).unwrap_or(t.len());
+    t[start..end].replace("''", "'")
 }
 
 impl Binder<'_> {
@@ -102,106 +98,6 @@ impl Binder<'_> {
     // -----------------------------------------------------------------------------------------------------------
     // Data change
 
-    pub fn insert(&mut self, i: &ast::Insert, span: Span) -> Result<RelId> {
-        let ast::Insert::Sql {
-            table,
-            columns,
-            source,
-            ..
-        } = i;
-        let t = self.table_named(table)?;
-        let targets: Vec<usize> = if columns.is_empty() {
-            (0..t.columns.len()).collect()
-        } else {
-            self.table_columns(&t, columns)?
-        };
-        let rows = match source {
-            ast::InsertSource::DefaultValues => {
-                self.need(
-                    ObjectRef::Table(t.name.to_string()),
-                    Action::Insert,
-                    vec![],
-                    span,
-                );
-                let v = self.rel(RelOp::Values { rows: 1 }, vec![], vec![], vec![], span);
-                return Ok(self.rel(
-                    RelOp::Insert {
-                        table: t,
-                        columns: vec![],
-                    },
-                    vec![v],
-                    vec![],
-                    vec![],
-                    span,
-                ));
-            }
-            ast::InsertSource::Query(q) => {
-                let qq = &self.ast[*q];
-                if let ast::SetExpr::Values(rows) = &self.ast[qq.body]
-                    && qq.with.is_none()
-                    && qq.order_by.is_empty()
-                    && qq.paging.is_none()
-                    && qq.pipes.is_empty()
-                {
-                    self.insert_values(&t, &targets, rows, self.ast.span(*q))?
-                } else {
-                    self.subquery(*q)?
-                }
-            }
-        };
-        let arity_span = match source {
-            ast::InsertSource::Query(q) => self.ast.span(*q),
-            ast::InsertSource::DefaultValues => span,
-        };
-        self.insert_rows(rows, &t.name, table.span, columns, span, arity_span)
-    }
-
-    /// `INSERT ... VALUES`: each row has one value per target column (`CQ-DML-0001` at the row), converted to it.
-    fn insert_values(
-        &mut self,
-        t: &Table,
-        targets: &[usize],
-        rows: &[ast::Id<ast::Expr>],
-        span: Span,
-    ) -> Result<RelId> {
-        let mut exprs = Vec::new();
-        for r in rows {
-            let vals: Vec<ast::Id<ast::Expr>> = match &self.ast[*r] {
-                ast::Expr::Parenthesized(l) | ast::Expr::Row(l) => l.clone(),
-                _ => vec![*r],
-            };
-            if vals.len() != targets.len() {
-                return Err(self.err(
-                    Code::Dml0001,
-                    self.ast.span(*r),
-                    format!(
-                        "INSERT has {} values for {} target columns",
-                        vals.len(),
-                        targets.len()
-                    ),
-                ));
-            }
-            for (v, k) in vals.iter().zip(targets) {
-                let x = self.expr(*v, Cx::plain())?;
-                exprs.push(self.assign(x, &t.columns[*k].ty)?);
-            }
-        }
-        let cols = targets
-            .iter()
-            .map(|k| {
-                let c = &t.columns[*k];
-                Self::column(Some(c.name.clone()), c.ty.clone(), true)
-            })
-            .collect();
-        Ok(self.rel(
-            RelOp::Values { rows: rows.len() },
-            vec![],
-            exprs,
-            cols,
-            span,
-        ))
-    }
-
     /// Converts a value for storing in a column of type `to` (`DEFAULT` takes the column's type).
     fn assign(&mut self, x: ExprId, to: &Type) -> Result<ExprId> {
         match self.ty(x).clone() {
@@ -265,172 +161,279 @@ impl Binder<'_> {
         Ok(items)
     }
 
-    pub fn update(&mut self, u: &ast::Update, span: Span) -> Result<RelId> {
-        let t = self.table_named(&u.table)?;
-        self.with_scope(Scope::default(), |b| {
-            let mut r = b.scan_scope(&t, u.alias.as_ref(), u.table.span)?;
-            if let Some(w) = u.where_ {
-                let c = b.boolean(w, Cx::plain())?;
-                r = b.filter(r, c);
-            }
-            let mut exprs = Vec::new();
-            let mut cols = Vec::new();
-            let set = b.set_clauses(&t, &u.set, &mut exprs, &mut cols)?;
-            b.need(
-                ObjectRef::Table(t.name.to_string()),
-                Action::Update,
-                cols.iter()
-                    .map(|k| t.columns[*k].name.text.clone())
-                    .collect(),
-                span,
-            );
-            Ok(b.rel(
-                RelOp::Update {
-                    table: t.clone(),
-                    set,
-                },
-                vec![r],
-                exprs,
-                vec![],
-                span,
-            ))
-        })
+    /// The columns a change step outputs: every column of `t`, qualified by its name (decision 25s).
+    pub fn changed_columns(t: &Table) -> Vec<Column> {
+        let q = t.name.last().clone();
+        t.columns
+            .iter()
+            .map(|c| Column {
+                name: Some(c.name.clone()),
+                qualifier: Some(q.clone()),
+                ty: c.ty.clone(),
+                nullable: c.nullable,
+                collation: (c.ty == Type::Text).then(|| match &c.collation {
+                    Some(k) => crate::collation::Coll::Implicit(k.clone()),
+                    None => crate::collation::Coll::Default,
+                }),
+                model: Default::default(),
+            })
+            .collect()
     }
 
-    pub fn delete(&mut self, d: &ast::Delete, span: Span) -> Result<RelId> {
-        let t = self.table_named(&d.table)?;
-        self.with_scope(Scope::default(), |b| {
-            let mut r = b.scan_scope(&t, d.alias.as_ref(), d.table.span)?;
-            if let Some(w) = d.where_ {
-                let c = b.boolean(w, Cx::plain())?;
-                r = b.filter(r, c);
-            }
-            b.need(
-                ObjectRef::Table(t.name.to_string()),
-                Action::Delete,
-                vec![],
-                span,
-            );
-            Ok(b.rel(
-                RelOp::Delete { table: t.clone() },
-                vec![r],
-                vec![],
-                vec![],
-                span,
-            ))
-        })
+    /// `|> UPDATE SET ...` on the rows of `t`, the pipe's source table, in `rel` (decision 25q).
+    pub fn update_step(
+        &mut self,
+        rel: RelId,
+        t: Arc<Table>,
+        set: &[ast::SetClause],
+        span: Span,
+    ) -> Result<RelId> {
+        let mut exprs = Vec::new();
+        let mut cols = Vec::new();
+        let set = self.set_clauses(&t, set, &mut exprs, &mut cols)?;
+        self.need(
+            ObjectRef::Table(t.name.to_string()),
+            Action::Update,
+            cols.iter()
+                .map(|k| t.columns[*k].name.text.clone())
+                .collect(),
+            span,
+        );
+        let out = Self::changed_columns(&t);
+        Ok(self.rel(RelOp::Update { table: t, set }, vec![rel], exprs, out, span))
     }
 
-    pub fn merge(&mut self, m: &ast::Merge, span: Span) -> Result<RelId> {
-        let t = self.table_named(&m.target)?;
-        self.with_scope(Scope::default(), |b| {
-            let target = b.scan_scope(&t, m.alias.as_ref(), m.target.span)?;
-            let source = b.table_ref(m.source)?;
-            let on = b.boolean(m.on, Cx::plain())?;
-            let j = b.join_rels(
-                target,
-                source,
-                crate::bound::JoinKind::Full,
-                false,
-                Some(on),
-                span,
-            );
-            let mut exprs = Vec::new();
-            let mut whens = Vec::new();
-            for w in &m.whens {
-                let cond = match w.and {
-                    Some(a) => {
-                        let c = b.boolean(a, Cx::plain())?;
-                        exprs.push(c);
-                        Some(c)
-                    }
-                    None => None,
-                };
-                let action = match &w.action {
-                    ast::MergeAction::Update(set) => {
-                        let mut cols = Vec::new();
-                        let items = b.set_clauses(&t, set, &mut exprs, &mut cols)?;
-                        b.need(
-                            ObjectRef::Table(t.name.to_string()),
-                            Action::Update,
-                            cols.iter()
-                                .map(|k| t.columns[*k].name.text.clone())
-                                .collect(),
-                            span,
-                        );
-                        MergeAction::Update(items)
-                    }
-                    ast::MergeAction::Delete => {
-                        b.need(
-                            ObjectRef::Table(t.name.to_string()),
-                            Action::Delete,
-                            vec![],
-                            span,
-                        );
-                        MergeAction::Delete
-                    }
-                    ast::MergeAction::Insert { columns, values } => {
-                        let targets: Vec<usize> = if columns.is_empty() {
-                            (0..t.columns.len()).collect()
-                        } else {
-                            b.table_columns(&t, columns)?
-                        };
-                        let mut bound = None;
-                        if let Some(vs) = values {
-                            if vs.len() != targets.len() {
-                                let s = b.ast.span(vs[0]).to(b.ast.span(*vs.last().expect("one")));
-                                return Err(b.err(
-                                    Code::Dml0001,
-                                    s,
-                                    format!(
-                                        "INSERT has {} values for {} target columns",
-                                        vs.len(),
-                                        targets.len()
-                                    ),
-                                ));
-                            }
-                            let mut xs = Vec::new();
-                            for (v, k) in vs.iter().zip(&targets) {
-                                let x = b.expr(*v, Cx::plain())?;
-                                let x = b.assign(x, &t.columns[*k].ty)?;
-                                exprs.push(x);
-                                xs.push(x);
-                            }
-                            bound = Some(xs);
+    /// `|> DELETE` of the rows of `t`, the pipe's source table, in `rel` (decision 25q).
+    pub fn delete_step(&mut self, rel: RelId, t: Arc<Table>, span: Span) -> Result<RelId> {
+        self.need(
+            ObjectRef::Table(t.name.to_string()),
+            Action::Delete,
+            vec![],
+            span,
+        );
+        let out = Self::changed_columns(&t);
+        Ok(self.rel(RelOp::Delete { table: t }, vec![rel], vec![], out, span))
+    }
+
+    /// `|> MERGE INTO t [alias] ON cond WHEN ...`: the input is the source (decision 25r). Runs in the input's
+    /// pipe scope; the target's columns join it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn merge_step(
+        &mut self,
+        rel: RelId,
+        target: &ast::Name,
+        alias: Option<&ast::Alias>,
+        on: ast::Id<ast::Expr>,
+        whens: &[ast::MergeWhen],
+        span: Span,
+    ) -> Result<RelId> {
+        let t = self.table_named(target)?;
+        let b = self;
+        let tr = b.scan_scope(&t, alias, target.span)?;
+        let on = b.boolean(on, Cx::plain())?;
+        let j = b.join_rels(tr, rel, crate::bound::JoinKind::Full, false, Some(on), span);
+        let mut exprs = Vec::new();
+        let mut out = Vec::new();
+        for w in whens {
+            let cond = match w.and {
+                Some(a) => {
+                    let c = b.boolean(a, Cx::plain())?;
+                    exprs.push(c);
+                    Some(c)
+                }
+                None => None,
+            };
+            let action = match &w.action {
+                ast::MergeAction::Update(set) => {
+                    let mut cols = Vec::new();
+                    let items = b.set_clauses(&t, set, &mut exprs, &mut cols)?;
+                    b.need(
+                        ObjectRef::Table(t.name.to_string()),
+                        Action::Update,
+                        cols.iter()
+                            .map(|k| t.columns[*k].name.text.clone())
+                            .collect(),
+                        span,
+                    );
+                    MergeAction::Update(items)
+                }
+                ast::MergeAction::Delete => {
+                    b.need(
+                        ObjectRef::Table(t.name.to_string()),
+                        Action::Delete,
+                        vec![],
+                        span,
+                    );
+                    MergeAction::Delete
+                }
+                ast::MergeAction::Insert { columns, values } => {
+                    let targets: Vec<usize> = if columns.is_empty() {
+                        (0..t.columns.len()).collect()
+                    } else {
+                        b.table_columns(&t, columns)?
+                    };
+                    let mut bound = None;
+                    if let Some(vs) = values {
+                        if vs.len() != targets.len() {
+                            let s = b.ast.span(vs[0]).to(b.ast.span(*vs.last().expect("one")));
+                            return Err(b.err(
+                                Code::Dml0001,
+                                s,
+                                format!(
+                                    "INSERT has {} values for {} target columns",
+                                    vs.len(),
+                                    targets.len()
+                                ),
+                            ));
                         }
-                        b.need(
-                            ObjectRef::Table(t.name.to_string()),
-                            Action::Insert,
-                            targets
-                                .iter()
-                                .map(|k| t.columns[*k].name.text.clone())
-                                .collect(),
-                            span,
-                        );
-                        MergeAction::Insert {
-                            columns: targets,
-                            values: bound,
+                        let mut xs = Vec::new();
+                        for (v, k) in vs.iter().zip(&targets) {
+                            let x = b.expr(*v, Cx::plain())?;
+                            let x = b.assign(x, &t.columns[*k].ty)?;
+                            exprs.push(x);
+                            xs.push(x);
                         }
+                        bound = Some(xs);
                     }
+                    b.need(
+                        ObjectRef::Table(t.name.to_string()),
+                        Action::Insert,
+                        targets
+                            .iter()
+                            .map(|k| t.columns[*k].name.text.clone())
+                            .collect(),
+                        span,
+                    );
+                    MergeAction::Insert {
+                        columns: targets,
+                        values: bound,
+                    }
+                }
+            };
+            out.push(MergeWhen {
+                matched: w.matched,
+                cond,
+                action,
+            });
+        }
+        let cols = Self::changed_columns(&t);
+        Ok(b.rel(
+            RelOp::Merge {
+                table: t.clone(),
+                on,
+                whens: out,
+            },
+            vec![j],
+            exprs,
+            cols,
+            span,
+        ))
+    }
+
+    /// `|> UPSERT INTO t [ON KEY (cols)]` (decisions 25r, 25u, 25v): each input column names a column of t, the
+    /// key is t's primary key or a unique key (`CQ-DML-0008`), and the input has every key column.
+    pub fn upsert_step(
+        &mut self,
+        rel: RelId,
+        table: &ast::Name,
+        key: Option<&[ast::Ident]>,
+        span: Span,
+    ) -> Result<RelId> {
+        let t = self.table_named(table)?;
+        let key: Vec<usize> = match key {
+            Some(cols) => {
+                let ks = self.table_columns(&t, cols)?;
+                let same = |k: &crossdb_catalog::Key| {
+                    k.columns.len() == ks.len() && ks.iter().all(|c| k.columns.contains(c))
                 };
-                whens.push(MergeWhen {
-                    matched: w.matched,
-                    cond,
-                    action,
-                });
+                if !t.primary_key.iter().chain(&t.unique).any(same) {
+                    let s = cols[0].span.to(cols.last().expect("one").span);
+                    return Err(self.err(
+                        Code::Dml0008,
+                        s,
+                        format!("UPSERT's key isn't a primary key or unique key of {}", t.name),
+                    ));
+                }
+                ks
             }
-            Ok(b.rel(
-                RelOp::Merge {
-                    table: t.clone(),
-                    on,
-                    whens,
-                },
-                vec![j],
-                exprs,
-                vec![],
+            None => match &t.primary_key {
+                Some(k) => k.columns.clone(),
+                None => {
+                    return Err(self.err(
+                        Code::Dml0008,
+                        span,
+                        format!("{} has no primary key: name UPSERT's key with ON KEY (...)", t.name),
+                    ));
+                }
+            },
+        };
+        let mut columns = Vec::new();
+        for c in self.columns(rel).to_vec() {
+            let Some(n) = &c.name else {
+                return Err(self.err(
+                    Code::Name0002,
+                    span,
+                    "every input column of UPSERT needs a name of a column of the table",
+                ));
+            };
+            let k = match t.find(n)[..] {
+                [k] => k,
+                _ => {
+                    return Err(self.err(
+                        Code::Name0002,
+                        span,
+                        format!("{} has no column {n}", t.name),
+                    ));
+                }
+            };
+            let to = &t.columns[k].ty;
+            if c.ty != *to && !types::assignable(&c.ty, to) {
+                return Err(self.err(
+                    Code::Type0001,
+                    span,
+                    format!(
+                        "column {} is {}, and the value is {}",
+                        t.columns[k].name,
+                        to.name(),
+                        c.ty.name()
+                    ),
+                ));
+            }
+            columns.push(k);
+        }
+        if let Some(k) = key.iter().find(|k| !columns.contains(k)) {
+            return Err(self.err(
+                Code::Dml0008,
                 span,
-            ))
-        })
+                format!("UPSERT's input has no key column {}", t.columns[*k].name),
+            ));
+        }
+        let names = |ks: &[usize]| ks.iter().map(|k| t.columns[*k].name.text.clone()).collect();
+        self.need(
+            ObjectRef::Table(t.name.to_string()),
+            Action::Insert,
+            names(&columns),
+            span,
+        );
+        let updated: Vec<usize> = columns.iter().copied().filter(|c| !key.contains(c)).collect();
+        self.need(
+            ObjectRef::Table(t.name.to_string()),
+            Action::Update,
+            names(&updated),
+            span,
+        );
+        let out = Self::changed_columns(&t);
+        Ok(self.rel(
+            RelOp::Upsert {
+                table: t,
+                columns,
+                key,
+            },
+            vec![rel],
+            vec![],
+            out,
+            span,
+        ))
     }
 
     pub fn truncate(&mut self, n: &ast::Name) -> Result<RelId> {

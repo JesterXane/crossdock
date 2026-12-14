@@ -62,7 +62,7 @@ codes! {
     Pipe0001 "CQ-PIPE-0001" "42803" "relational" "AGGREGATE: the expression is neither aggregated nor grouped";
     Pipe0002 "CQ-PIPE-0002" "42703" "relational" "the pipe step names a column its input doesn't have";
     Pipe0003 "CQ-PIPE-0003" "42601" "relational" "the queries of a set operation have different numbers of columns";
-    Pipe0005 "CQ-PIPE-0005" "42601" "-" "FORK, FINISH, CREATE TABLE, INSERT and EXPORT DATA must be the last step, outside subqueries";
+    Pipe0005 "CQ-PIPE-0005" "42601" "-" "FORK, FINISH, CREATE TABLE and EXPORT DATA must be the last step, and change steps stay in the statement's own pipeline";
     Pipe0006 "CQ-PIPE-0006" "42601" "-" "an IF condition is TRUE, FALSE, a BOOLEAN parameter, or NOT of one of those";
     Pipe0007 "CQ-PIPE-0007" "0A000" "-" "EXPORT DATA needs CrossDB FS (DB 127) and the file formats (DB 85)";
     Pipe0008 "CQ-PIPE-0008" "42704" "-" "no file format or compression codec has this name";

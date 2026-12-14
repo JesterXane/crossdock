@@ -696,7 +696,8 @@ pub enum RelOp {
     If,
     /// The statement ends here with no result (`FINISH`).
     Finish,
-    /// Data change on a table: the input is the new rows (`INSERT`) or the rows to change.
+    /// Data change on a table: the input is the new rows (`INSERT`) or the rows to change. Each change outputs
+    /// the table's columns for the rows it changed: the new values, and the old ones for `DELETE` (decision 25s).
     Insert {
         table: Arc<Table>,
         columns: Vec<usize>,
@@ -712,6 +713,14 @@ pub enum RelOp {
     /// `TRUNCATE`: every row of the table goes (DB 37 decision 54).
     Truncate {
         table: Arc<Table>,
+    },
+    /// `UPSERT INTO t [ON KEY (...)]` (decisions 25r, 25u, 25v): `columns` gives each input column's table
+    /// column, and `key` the key's columns. A row whose key matches overwrites every non-key input column; any
+    /// other row is inserted.
+    Upsert {
+        table: Arc<Table>,
+        columns: Vec<usize>,
+        key: Vec<usize>,
     },
     /// The input is the full join of target and source on `on`; the `WHEN` clauses are in order.
     Merge {
@@ -734,6 +743,22 @@ pub enum RelOp {
     },
     /// A GQL `LET` or `FOR`: extends its input.
     Let,
+}
+
+impl RelOp {
+    /// A step that changes stored rows. It outputs the rows it changed (decision 25s).
+    pub fn is_change(&self) -> bool {
+        matches!(
+            self,
+            RelOp::Insert { .. }
+                | RelOp::Update { .. }
+                | RelOp::Delete { .. }
+                | RelOp::Upsert { .. }
+                | RelOp::Merge { .. }
+                | RelOp::Truncate { .. }
+                | RelOp::GraphChange { .. }
+        )
+    }
 }
 
 /// `SEARCH DEPTH|BREADTH FIRST BY ... SET s` of `WITH RECURSIVE`: the order and the positions of its `BY` columns.

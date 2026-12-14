@@ -135,8 +135,12 @@ pub(crate) struct Binder<'a> {
     pub windows: Vec<(Ident, ast::WindowSpec)>,
     /// The aggregates bound in the current grouping context.
     pub aggregates: Vec<ExprId>,
-    /// The span of the statement's first change step, for the one-change rule (decision 25t).
-    pub change: Option<Span>,
+    /// The span of the statement's first change step, and whether it is a graph write, for the one-change rule
+    /// (decision 25t; graph writes chain, 24w).
+    pub change: Option<(Span, bool)>,
+    /// The table the statement's own pipeline starts `FROM`, the target of its `UPDATE` or `DELETE` (decision
+    /// 25q).
+    pub source: Option<Arc<Table>>,
     /// The graph `|> USE g` set for the graph steps after it (decision 24q).
     pub use_graph: Option<Arc<PropertyGraph>>,
     /// The table a pipe `CREATE TABLE` defines.
@@ -370,6 +374,7 @@ pub fn bind_statement(
         windows: Vec::new(),
         aggregates: Vec::new(),
         change: None,
+        source: None,
         use_graph: None,
         created: None,
     };

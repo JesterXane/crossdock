@@ -1,12 +1,12 @@
-//! Pipe steps: each step reads only its input's columns (`CQ-PIPE-0002`), and terminal steps come last.
+//! Pipe steps: each step reads only its input's columns (`CQ-PIPE-0002`), terminal steps come last, and change
+//! steps stay in the statement's own pipeline, one change per statement (decisions 25s, 25t, 25bg).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use crossdb_catalog::{Ident, PropertyGraph};
+use crossdb_catalog::{Ident, Table};
 use crossdb_crossql::ast::{self, PipeStep};
 use crossdb_crossql::keywords::Kw;
-use crossdb_crossql::lex::Dialect;
 use crossdb_crossql::literal;
 use crossdb_crossql::span::Span;
 use crossdb_types::ty::Type;
@@ -20,44 +20,64 @@ use crate::error::Code;
 use crate::types::{self, Ty};
 
 impl Binder<'_> {
-    /// Applies `steps` to `input`. `top`: the statement's own pipeline, where terminal steps are allowed last.
-    pub fn pipes(
-        &mut self,
-        input: RelId,
-        steps: &[ast::Id<PipeStep>],
-        top: bool,
-        graph: Option<Arc<PropertyGraph>>,
-    ) -> Result<RelId> {
-        let mut graph = graph;
+    /// Applies `steps` to `input`. `top`: the statement's own pipeline, where terminal steps are allowed last and
+    /// change steps are allowed. A `|> USE` inside lasts until the pipeline ends.
+    pub fn pipes(&mut self, input: RelId, steps: &[ast::Id<PipeStep>], top: bool) -> Result<RelId> {
+        let saved_graph = self.use_graph.clone();
         let mut rel = input;
         let mut pushed = 0;
         let mut out = Ok(());
+        let main = top && self.depth == 0;
         for (i, s) in steps.iter().enumerate() {
             let last = i + 1 == steps.len();
+            let step = &self.ast[*s];
             let terminal = matches!(
-                self.ast[*s],
+                step,
                 PipeStep::Fork(_)
                     | PipeStep::Finish
                     | PipeStep::CreateTable(_)
-                    | PipeStep::InsertInto { .. }
                     | PipeStep::ExportData { .. }
             );
-            if terminal && !(last && top && self.depth == 0) {
+            let graph_write = matches!(step, PipeStep::GraphWrite(_));
+            let change = graph_write || matches!(step, PipeStep::Change(_));
+            if (terminal && !(last && main)) || (change && !main) {
                 let span = self.step_span(*s);
-                let word = self
-                    .text(span)
-                    .split_whitespace()
-                    .next()
-                    .unwrap_or("")
-                    .to_ascii_uppercase();
-                out = Err(self.err(
-                    Code::Pipe0005,
-                    span,
-                    format!("{word} must be the last step of the statement, outside subqueries"),
-                ));
+                let word = self.step_word(span);
+                let message = if terminal {
+                    format!("{word} must be the last step of the statement, outside subqueries")
+                } else {
+                    format!("{word} changes rows: it can only be a step of the statement's own pipeline, outside subqueries and subpipelines")
+                };
+                out = Err(self.err(Code::Pipe0005, span, message));
                 break;
             }
-            match self.step(rel, *s, &mut graph, &mut pushed) {
+            if change {
+                let span = self.step_span(*s);
+                match self.change {
+                    Some((_, true)) if graph_write => {}
+                    Some((first, _)) => {
+                        let word = self.step_word(span);
+                        let was = self.step_word(first);
+                        out = Err(self.err(
+                            Code::Dml0007,
+                            span,
+                            format!("a statement makes one change: {word} follows {was}"),
+                        ));
+                        break;
+                    }
+                    None => self.change = Some((span, graph_write)),
+                }
+            }
+            let r = match step {
+                PipeStep::Change(ast::ChangeStep::Update(_) | ast::ChangeStep::Delete) => {
+                    match self.change_target(&steps[..i], *s) {
+                        Ok(t) => self.step(rel, *s, &mut pushed, Some(t)),
+                        Err(e) => Err(e),
+                    }
+                }
+                _ => self.step(rel, *s, &mut pushed, None),
+            };
+            match r {
                 Ok(r) => rel = r,
                 Err(e) => {
                     out = Err(e);
@@ -68,7 +88,58 @@ impl Binder<'_> {
         for _ in 0..pushed {
             self.ctes.pop();
         }
+        self.use_graph = saved_graph;
         out.map(|()| rel)
+    }
+
+    /// A step's first word, upper case.
+    fn step_word(&self, span: Span) -> String {
+        self.text(span)
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_ascii_uppercase()
+    }
+
+    /// The table an `UPDATE` or `DELETE` step changes: the pipeline's `FROM` table, with only row-keeping steps
+    /// before it (decisions 25q, 25bh), else `CQ-DML-0009`.
+    fn change_target(&self, before: &[ast::Id<PipeStep>], at: ast::Id<PipeStep>) -> Result<Arc<Table>> {
+        let span = self.step_span(at);
+        let word = self.step_word(span);
+        let Some(t) = self.source.clone() else {
+            return Err(self.err(
+                Code::Dml0009,
+                span,
+                format!("{word} changes the rows of the pipe's table: start the pipe with FROM a table"),
+            ));
+        };
+        for b in before {
+            let keeps = match &self.ast[*b] {
+                PipeStep::Where(_)
+                | PipeStep::As(_)
+                | PipeStep::Extend(_)
+                | PipeStep::OrderBy(_)
+                | PipeStep::Limit { .. } => true,
+                PipeStep::Join { kind, .. } => matches!(
+                    kind,
+                    ast::JoinKind::Inner | ast::JoinKind::Left | ast::JoinKind::Cross
+                ),
+                _ => false,
+            };
+            if !keeps {
+                let bs = self.step_span(*b);
+                return Err(self.err(
+                    Code::Dml0009,
+                    bs,
+                    format!(
+                        "{word} changes the rows of {}, and {} before it doesn't keep them one for one",
+                        t.name,
+                        self.step_word(bs)
+                    ),
+                ));
+            }
+        }
+        Ok(t)
     }
 
     /// The step's span without its leading `|>` and whitespace.
@@ -137,8 +208,8 @@ impl Binder<'_> {
         &mut self,
         rel: RelId,
         id: ast::Id<PipeStep>,
-        graph: &mut Option<Arc<PropertyGraph>>,
         pushed: &mut usize,
+        target: Option<Arc<Table>>,
     ) -> Result<RelId> {
         let ast = self.ast;
         let span = self.step_span(id);
@@ -258,12 +329,12 @@ impl Binder<'_> {
                     ast::SetOp::Except => SetKind::Except,
                     ast::SetOp::Intersect => SetKind::Intersect,
                 };
-                let all = op.quantifier == ast::SetQuantifier::All;
+                let all = op.quantifier == Some(ast::SetQuantifier::All);
                 let outer = op.outer.map(|k| k.text().to_string());
                 let mut l = rel;
                 for q in &op.queries {
                     let r = self.subquery(*q)?;
-                    l = self.set_operation(kind, all, op.corresponding.as_ref(), outer.clone(), l, r, span, span, Code::Pipe0003)?;
+                    l = self.set_operation(kind, all, op.by_name.as_deref(), outer.clone(), l, r, span, span, Code::Pipe0003)?;
                 }
                 Ok(l)
             }
@@ -279,28 +350,11 @@ impl Binder<'_> {
                 })?;
                 Ok(self.sort(rel, keys))
             }
-            PipeStep::Limit { limit, offset } => self.in_step(rel, |b| b.limit(rel, Some(*limit), *offset, false)),
+            PipeStep::Limit { limit, offset } => self.in_step(rel, |b| b.limit(rel, Some(*limit), *offset)),
             PipeStep::TableSample(s) => self.in_step(rel, |b| b.sample(rel, s)),
             PipeStep::With(tables) => {
-                self.ctes.push(Vec::new());
+                self.with(tables)?;
                 *pushed += 1;
-                for t in tables {
-                    let r = self.subquery(t.query)?;
-                    let cols = self.renamed(r, &t.columns)?;
-                    let c = self.rel(
-                        RelOp::Cte {
-                            name: ident(&t.name),
-                            recursive: false,
-                            search: None,
-                            cycle: None,
-                        },
-                        vec![r],
-                        vec![],
-                        cols,
-                        self.ast.span(t.query),
-                    );
-                    self.ctes.last_mut().expect("pushed").push(Cte { name: ident(&t.name), rel: c });
-                }
                 Ok(rel)
             }
             PipeStep::Pivot { aggregates, for_, values, alias } => {
@@ -312,20 +366,14 @@ impl Binder<'_> {
             PipeStep::MatchRecognize { spec, alias } => {
                 self.in_step(rel, |b| b.match_recognize(rel, spec, alias.as_ref(), span))
             }
-            PipeStep::Match { optional, graph: on, pattern } => {
-                let g = match on {
-                    Some(r) => self.graph_ref(r)?,
-                    None => match graph {
-                        Some(g) => g.clone(),
-                        None => self.default_graph(span)?,
-                    },
-                };
-                self.in_step(rel, |b| b.pattern_rel(&g, *pattern, Some(rel), *optional, span))
-            }
-            PipeStep::Use(r) => {
-                *graph = Some(self.graph_ref(r)?);
+            PipeStep::Match { optional, step } => self.match_step(rel, *optional, step, span),
+            PipeStep::Follow { optional, hop } => self.follow_step(rel, *optional, hop, span),
+            PipeStep::Reach { optional, step } => self.reach_step(rel, *optional, step, span),
+            PipeStep::Use(n) => {
+                self.use_graph = Some(self.graph_named(&name(n), n.span)?);
                 Ok(rel)
             }
+            PipeStep::GraphWrite(w) => self.graph_write(rel, w, span),
             PipeStep::Unnest { outer, expr, alias, ordinality } => self.in_step(rel, |b| {
                 let x = b.expr(*expr, Cx::plain())?;
                 let elem = match b.ty(x).clone() {
@@ -378,7 +426,7 @@ impl Binder<'_> {
                 })
             }
             PipeStep::RecursiveUnion { quantifier, by_name, body, alias } => {
-                self.recursive_union(rel, *quantifier, *by_name, body, alias.as_ref(), graph.clone(), span)
+                self.recursive_union(rel, *quantifier, *by_name, body, alias.as_ref(), span)
             }
             PipeStep::Assert(es) => self.in_step(rel, |b| {
                 let mut exprs = vec![b.boolean(es[0], Cx::plain())?];
@@ -406,10 +454,10 @@ impl Binder<'_> {
                 let mut outs = Vec::new();
                 for (c, steps) in branches {
                     conds.push(self.constant_condition(*c)?);
-                    outs.push(self.pipes(rel, steps, false, graph.clone())?);
+                    outs.push(self.pipes(rel, steps, false)?);
                 }
                 outs.push(match else_ {
-                    Some(steps) => self.pipes(rel, steps, false, graph.clone())?,
+                    Some(steps) => self.pipes(rel, steps, false)?,
                     None => rel,
                 });
                 let cols = self.branch_columns(&outs, span)?;
@@ -420,7 +468,7 @@ impl Binder<'_> {
                     self.results.push(rel);
                 }
                 for steps in branches {
-                    let r = self.pipes(rel, steps, false, graph.clone())?;
+                    let r = self.pipes(rel, steps, false)?;
                     self.results.push(r);
                 }
                 let cols = self.columns(rel).to_vec();
@@ -429,13 +477,29 @@ impl Binder<'_> {
             PipeStep::Fork(branches) => {
                 let mut outs = Vec::new();
                 for steps in branches {
-                    outs.push(self.pipes(rel, steps, false, graph.clone())?);
+                    outs.push(self.pipes(rel, steps, false)?);
                 }
                 Ok(self.rel(RelOp::Fork, outs, vec![], vec![], span))
             }
             PipeStep::Finish => Ok(self.rel(RelOp::Finish, vec![rel], vec![], vec![], span)),
             PipeStep::CreateTable(c) => self.pipe_create_table(rel, *c, span),
-            PipeStep::InsertInto { table, columns } => self.insert_rows(rel, &name(table), table.span, columns, span, span),
+            PipeStep::Change(c) => match c {
+                ast::ChangeStep::Insert { table, columns } => {
+                    self.insert_rows(rel, &name(table), table.span, columns, span, span)
+                }
+                ast::ChangeStep::Update(set) => {
+                    let t = target.expect("pipes() found the target");
+                    self.in_step(rel, |b| b.update_step(rel, t, set, span))
+                }
+                ast::ChangeStep::Delete => {
+                    let t = target.expect("pipes() found the target");
+                    self.delete_step(rel, t, span)
+                }
+                ast::ChangeStep::Merge { target: tn, alias, on, whens } => {
+                    self.in_step(rel, |b| b.merge_step(rel, tn, alias.as_ref(), *on, whens, span))
+                }
+                ast::ChangeStep::Upsert { table, key } => self.upsert_step(rel, table, key.as_deref(), span),
+            },
             PipeStep::ExportData { .. } => Err(self.err(
                 Code::Pipe0007,
                 span,
@@ -505,30 +569,58 @@ impl Binder<'_> {
         &mut self,
         rel: RelId,
         items: &[ast::AggregateItem],
-        group_by: &[ast::AggregateItem],
+        group_by: &[ast::GroupingElement],
         and_order: bool,
         span: Span,
     ) -> Result<RelId> {
         let saved = std::mem::take(&mut self.aggregates);
-        let mut keys = Vec::new();
-        let mut key_names = Vec::new();
+        let mut keys: Vec<ExprId> = Vec::new();
+        let mut key_names: Vec<Option<Ident>> = Vec::new();
         let mut sort = Vec::new();
-        for g in group_by {
-            let x = self.expr(g.expr, Cx::plain())?;
-            if *self.ty(x) == Ty::Unknown {
-                self.set_type(x, &Type::Text);
+        // The grouping sets: one set of every key, unless ROLLUP, CUBE or GROUPING SETS make more (decision 25o).
+        let mut sets: Vec<Vec<usize>> = vec![Vec::new()];
+        for el in group_by {
+            let el_sets = match el {
+                ast::GroupingElement::Item(g) => {
+                    let before = keys.len();
+                    let k = self.key(g.expr, &mut keys)?;
+                    if keys.len() > before {
+                        key_names.push(
+                            g.alias
+                                .as_ref()
+                                .map(ident)
+                                .or_else(|| self.derived_name(g.expr)),
+                        );
+                    }
+                    if and_order || g.ascending.is_some() || g.nulls_first.is_some() {
+                        self.sortable(keys[k])?;
+                        sort.push((k, g.ascending.unwrap_or(true), g.nulls_first));
+                    }
+                    vec![vec![k]]
+                }
+                _ => {
+                    let before = keys.len();
+                    let out = self.grouping(el, &mut keys, false)?;
+                    for k in before..keys.len() {
+                        let e = keys[k];
+                        key_names.push(self.name_of(e));
+                    }
+                    out
+                }
+            };
+            let mut next = Vec::new();
+            for a in &sets {
+                for b in &el_sets {
+                    let mut s = a.clone();
+                    for k in b {
+                        if !s.contains(k) {
+                            s.push(*k);
+                        }
+                    }
+                    next.push(s);
+                }
             }
-            if and_order || g.ascending.is_some() || g.nulls_first.is_some() {
-                self.sortable(x)?;
-                sort.push((keys.len(), g.ascending.unwrap_or(true), g.nulls_first));
-            }
-            keys.push(x);
-            key_names.push(
-                g.alias
-                    .as_ref()
-                    .map(ident)
-                    .or_else(|| self.derived_name(g.expr)),
-            );
+            sets = next;
         }
         let mut bound = Vec::new();
         for it in items {
@@ -549,12 +641,15 @@ impl Binder<'_> {
         }
         let aggs = std::mem::replace(&mut self.aggregates, saved);
         self.check_grouping(&keys, &aggs)?;
-        let agg = self.aggregate(rel, &keys, &aggs, vec![(0..keys.len()).collect()], span);
+        let in_every = |k: usize| sets.iter().all(|s| s.contains(&k));
+        let partial: Vec<bool> = (0..keys.len()).map(|k| !in_every(k)).collect();
+        let agg = self.aggregate(rel, &keys, &aggs, sets, span);
         let mut out = Vec::new();
         for (i, n) in key_names.into_iter().enumerate() {
             let e = self.output_ref(agg, i, span);
             let mut c = self.column_of(e, n);
-            c.nullable = self.tree.expr(keys[i]).nullable;
+            // A key a grouping set leaves out is null in that set's rows.
+            c.nullable = self.tree.expr(keys[i]).nullable || partial[i];
             out.push((e, c));
         }
         let mut item_sort = Vec::new();
@@ -745,14 +840,10 @@ impl Binder<'_> {
                     .join("_"),
                 Some(l) => match l.kind {
                     ast::LiteralKind::Exact | ast::LiteralKind::Approximate => {
-                        self.text(l.parts[0]).to_string()
+                        self.text(l.span).to_string()
                     }
                     // The binder rules already decoded every string (CQ-SYN-0009).
-                    _ => literal::string_parts(
-                        l.parts.iter().map(|p| self.text(*p)),
-                        self.dialect == Dialect::Gql,
-                    )
-                    .unwrap_or_default(),
+                    _ => literal::string(self.text(l.span)).unwrap_or_default(),
                 },
             };
             groups.push(UnpivotGroup {
@@ -763,8 +854,7 @@ impl Binder<'_> {
                 None => Type::Text,
                 Some(l) => match l.kind {
                     ast::LiteralKind::Exact | ast::LiteralKind::Approximate => {
-                        let sp = l.parts[0].to(*l.parts.last().expect("one part"));
-                        types::literal(self.text(sp)).unwrap_or(Type::Text)
+                        types::literal(self.text(l.span)).unwrap_or(Type::Text)
                     }
                     _ => Type::Text,
                 },
@@ -968,7 +1058,6 @@ impl Binder<'_> {
         by_name: bool,
         body: &ast::RecursiveBody,
         alias: Option<&ast::Ident>,
-        graph: Option<Arc<PropertyGraph>>,
         span: Span,
     ) -> Result<RelId> {
         let name = alias.map(ident).unwrap_or_else(|| Ident::new(""));
@@ -1000,16 +1089,15 @@ impl Binder<'_> {
                     c.qualifier = alias.map(ident);
                 }
                 let working = self.rel(RelOp::CteRef, vec![placeholder], vec![], qcols, span);
-                self.pipes(working, steps, false, graph)
+                self.pipes(working, steps, false)
             }
         };
         self.ctes.pop();
         let r = r?;
-        let corr = by_name.then(|| ast::Corresponding::ByName { on: Vec::new() });
         let u = self.set_operation(
             SetKind::Union,
             quantifier == ast::SetQuantifier::All,
-            corr.as_ref(),
+            by_name.then_some(&[][..]),
             None,
             rel,
             r,
@@ -1029,7 +1117,7 @@ impl Binder<'_> {
         Ok(placeholder)
     }
 
-    /// The pipe's `INSERT INTO t (cols)`, and SQL's `INSERT`: `rows` go into `table`.
+    /// The `INSERT INTO t (cols)` step: `rows` go into `table` (decision 25p).
     pub fn insert_rows(
         &mut self,
         rows: RelId,
@@ -1094,6 +1182,7 @@ impl Binder<'_> {
                 .collect(),
             span,
         );
+        let out = Self::changed_columns(&t);
         Ok(self.rel(
             RelOp::Insert {
                 table: t,
@@ -1101,7 +1190,7 @@ impl Binder<'_> {
             },
             vec![rows],
             vec![],
-            vec![],
+            out,
             span,
         ))
     }

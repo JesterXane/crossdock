@@ -1,17 +1,15 @@
-//! Queries: `WITH`, set operations, `SELECT`, `FROM` items and joins, grouping, `ORDER BY` and paging.
+//! Queries: the leading `WITH`, the sources (`FROM`, `VALUES`, `MATCH`), set operations, `FROM` items and joins,
+//! grouping and `ORDER BY`.
 
 use std::sync::Arc;
 
 use crossdb_catalog::{Ident, Name, Table};
-use crossdb_crossql::ast::{self, GroupingElement, SetExpr, TableRef};
+use crossdb_crossql::ast::{self, GroupingElement, TableRef};
 use crossdb_crossql::span::Span;
 use crossdb_types::ty::Type;
 
 use super::{Binder, Cte, Cx, Entry, Result, Scope, ident, name};
-use crate::bound::{
-    Action, Column, CteCycle, CteSearch, ExprId, ExprKind, JoinKind, JsonDetail, JsonTableColumn,
-    JsonTableDetail, ObjectRef, RelId, RelOp, SetKind,
-};
+use crate::bound::{Action, Column, ExprId, ExprKind, JoinKind, ObjectRef, RelId, RelOp, SetKind};
 use crate::collation::Coll;
 use crate::error::Code;
 use crate::types::{self, Ty};
@@ -20,40 +18,44 @@ use crate::types::{self, Ty};
 type Key = (ExprId, bool, Option<bool>);
 
 impl Binder<'_> {
-    /// Binds a query: `WITH`, the body, `ORDER BY`, paging and pipe steps. `top`: the statement's own query.
+    /// Binds a query: its leading `WITH`, its source and its pipe steps (decision 25e). `top`: the statement's own
+    /// query.
     pub fn query(&mut self, q: ast::Id<ast::Query>, top: bool) -> Result<RelId> {
         let ast = self.ast;
         let qq = &ast[q];
-        if let Some(w) = &qq.with {
-            self.with(w)?;
+        if !qq.with.is_empty() {
+            self.with(&qq.with)?;
         }
-        let r = self.query_rest(qq, top);
-        if qq.with.is_some() {
+        let r = self.query_rest(qq, q, top);
+        if !qq.with.is_empty() {
             self.ctes.pop();
         }
         r
     }
 
-    fn query_rest(&mut self, qq: &ast::Query, top: bool) -> Result<RelId> {
-        let ast = self.ast;
-        let mut r = match (&ast[qq.body], qq.order_by.is_empty()) {
-            (SetExpr::Select(s), false) => self.select(*s, &qq.order_by)?,
-            _ => {
-                let r = self.set_expr(qq.body)?;
-                if qq.order_by.is_empty() {
-                    r
-                } else {
-                    self.order_outputs(r, &qq.order_by)?
-                }
-            }
+    fn query_rest(&mut self, qq: &ast::Query, q: ast::Id<ast::Query>, top: bool) -> Result<RelId> {
+        let span = self.ast.span(q);
+        if top
+            && self.depth == 0
+            && let ast::QuerySource::From(t) = &qq.source
+            && let TableRef::Named { name: n, .. } = &self.ast[*t]
+            && self.cte(&name(n)).is_none()
+        {
+            self.source = self.catalog.table(&name(n));
+        }
+        let r = match &qq.source {
+            ast::QuerySource::From(t) => self.with_scope(Scope::default(), |b| {
+                let r = b.table_ref(*t)?;
+                Ok(b.expose(r, span))
+            })?,
+            ast::QuerySource::Values(rows) => self.values_rows(rows, span)?,
+            ast::QuerySource::Match(m) => self.match_start(m)?,
         };
-        if let Some(p) = &qq.paging {
-            r = self.paging(r, p)?;
+        if qq.pipes.is_empty() {
+            Ok(r)
+        } else {
+            self.pipes(r, &qq.pipes, top)
         }
-        if !qq.pipes.is_empty() {
-            r = self.pipes(r, &qq.pipes, top, None)?;
-        }
-        Ok(r)
     }
 
     /// `ORDER BY` over a relation's output columns (a set operation, `VALUES`, `FROM` alone).
@@ -129,25 +131,11 @@ impl Binder<'_> {
         )
     }
 
-    fn paging(&mut self, r: RelId, p: &ast::Paging) -> Result<RelId> {
-        let (limit, offset, with_ties) = match p {
-            ast::Paging::Limit { limit, offset } => (Some(*limit), *offset, false),
-            ast::Paging::Offset { offset, fetch } => (
-                fetch.as_ref().and_then(|f| f.count),
-                Some(*offset),
-                fetch.as_ref().is_some_and(|f| f.with_ties),
-            ),
-            ast::Paging::Fetch(f) => (f.count, None, f.with_ties),
-        };
-        self.limit(r, limit, offset, with_ties)
-    }
-
     pub fn limit(
         &mut self,
         r: RelId,
         limit: Option<ast::Id<ast::Expr>>,
         offset: Option<ast::Id<ast::Expr>>,
-        with_ties: bool,
     ) -> Result<RelId> {
         let mut exprs = Vec::new();
         if let Some(l) = limit {
@@ -162,7 +150,7 @@ impl Binder<'_> {
             RelOp::Limit {
                 limit: limit.is_some(),
                 offset: offset.is_some(),
-                with_ties,
+                with_ties: false,
             },
             vec![r],
             exprs,
@@ -174,10 +162,11 @@ impl Binder<'_> {
     // -----------------------------------------------------------------------------------------------------------
     // WITH
 
-    fn with(&mut self, w: &ast::With) -> Result<()> {
+    /// A leading `WITH` or a `|> WITH` step: each table is visible to the ones after it (decision 25l).
+    pub fn with(&mut self, tables: &[ast::CommonTable]) -> Result<()> {
         self.ctes.push(Vec::new());
-        for t in &w.tables {
-            let rel = self.common_table(t, w.recursive)?;
+        for t in tables {
+            let rel = self.common_table(t)?;
             self.ctes.last_mut().expect("pushed").push(Cte {
                 name: ident(&t.name),
                 rel,
@@ -210,212 +199,27 @@ impl Binder<'_> {
         Ok(cols)
     }
 
-    /// The span of a parenthesized query: its text widened to the parentheses around it.
-    fn parenthesized(&self, span: Span) -> Span {
-        let b = self.src.as_bytes();
-        let mut s = span.start as usize;
-        while s > 0 && b[s - 1].is_ascii_whitespace() {
-            s -= 1;
-        }
-        let mut e = span.end as usize;
-        while e < b.len() && b[e].is_ascii_whitespace() {
-            e += 1;
-        }
-        if s > 0 && b[s - 1] == b'(' && e < b.len() && b[e] == b')' {
-            Span::new((s - 1) as u32, (e + 1) as u32)
-        } else {
-            span
-        }
-    }
-
-    fn common_table(&mut self, t: &ast::CommonTable, recursive: bool) -> Result<RelId> {
-        let ast = self.ast;
-        let q = &ast[t.query];
+    fn common_table(&mut self, t: &ast::CommonTable) -> Result<RelId> {
         let name = ident(&t.name);
         let qspan = self.ast.span(t.query);
-        let body = if recursive
-            && q.with.is_none()
-            && let SetExpr::SetOp {
-                op: ast::SetOp::Union,
-                quantifier,
-                left,
-                right,
-                ..
-            } = &ast[q.body]
-        {
-            self.depth += 1;
-            let l = self.set_expr(*left)?;
-            let cols = self.renamed(l, &t.columns)?;
-            let placeholder = self.rel(
-                RelOp::Cte {
-                    name: name.clone(),
-                    recursive: true,
-                    search: None,
-                    cycle: None,
-                },
-                vec![],
-                vec![],
-                cols.clone(),
-                qspan,
-            );
-            self.ctes.last_mut().expect("WITH").push(Cte {
-                name: name.clone(),
-                rel: placeholder,
-            });
-            let r = self.set_expr(*right);
-            self.ctes.last_mut().expect("WITH").pop();
-            let r = r?;
-            if self.columns(r).len() != cols.len() {
-                return Err(self.err(
-                    Code::Qry0002,
-                    self.set_operator_span(*left, *right, "UNION"),
-                    format!(
-                        "the queries of UNION have {} and {} columns",
-                        cols.len(),
-                        self.columns(r).len()
-                    ),
-                ));
-            }
-            let mut ucols = cols;
-            for (i, c) in ucols.iter_mut().enumerate() {
-                let rc = &self.tree.rel(r).columns[i];
-                if let Some(t) = types::common(&c.ty, &rc.ty) {
-                    c.ty = t;
-                }
-                c.nullable |= rc.nullable;
-            }
-            let u = self.rel(
-                RelOp::SetOp {
-                    kind: SetKind::Union,
-                    all: matches!(quantifier, Some(ast::SetQuantifier::All)),
-                    by_name: false,
-                    outer: None,
-                    pairs: (0..ucols.len()).map(|i| (Some(i), Some(i))).collect(),
-                },
-                vec![l, r],
-                vec![],
-                ucols.clone(),
-                qspan,
-            );
-            let mut u = u;
-            if !q.order_by.is_empty() {
-                u = self.order_outputs(u, &q.order_by)?;
-            }
-            if let Some(p) = &q.paging {
-                u = self.paging(u, p)?;
-            }
-            self.depth -= 1;
-            let p = self.tree.rel_mut(placeholder);
-            p.inputs = vec![u];
-            p.columns = ucols;
-            placeholder
-        } else {
-            let r = match self.subquery(t.query) {
-                Err(e)
-                    if recursive
-                        && e.code == Code::Name0001
-                        && Ident::new(self.text(e.span).to_string()).matches(&name) =>
-                {
-                    return Err(self.err(
-                        Code::Qry0003,
-                        self.parenthesized(qspan),
-                        format!(
-                            "WITH RECURSIVE {name}: a query that names itself must be base UNION [ALL] recursive part"
-                        ),
-                    ));
-                }
-                r => r?,
-            };
-            let cols = self.renamed(r, &t.columns)?;
-            self.rel(
-                RelOp::Cte {
-                    name: name.clone(),
-                    recursive: false,
-                    search: None,
-                    cycle: None,
-                },
-                vec![r],
-                vec![],
-                cols,
-                qspan,
-            )
-        };
-        if let Some(s) = &t.search {
-            let mut by = Vec::new();
-            for b in &s.by {
-                by.push(self.cte_column(body, b)?);
-            }
-            let c = Self::column(Some(ident(&s.set)), Type::Int64, false);
-            self.tree.rel_mut(body).columns.push(c);
-            if let RelOp::Cte { search, .. } = &mut self.tree.rel_mut(body).op {
-                *search = Some(CteSearch {
-                    depth_first: s.depth_first,
-                    by,
-                });
-            }
-        }
-        if let Some(c) = &t.cycle {
-            let mut fields = Vec::new();
-            let mut by = Vec::new();
-            for n in &c.columns {
-                let i = self.cte_column(body, n)?;
-                by.push(i);
-                let col = &self.tree.rel(body).columns[i];
-                fields.push((n.value.to_string(), col.ty.clone()));
-            }
-            // `TO v DEFAULT d`: the cycle column takes the values' common type (`BOOLEAN` without them).
-            let (mark, mark_ty) = match &c.values {
-                Some((v, d)) => {
-                    let lit_span = |l: &ast::Literal| {
-                        let (a, b) = (l.parts[0], l.parts[l.parts.len() - 1]);
-                        a.to(b)
-                    };
-                    let v = self.literal(v, lit_span(v))?;
-                    let d = self.literal(d, lit_span(d))?;
-                    let span = self.span_of(v).to(self.span_of(d));
-                    let (es, ty) = self.unify(&[v, d], span, true)?;
-                    let ty = ty.known().cloned().unwrap_or(Type::Text);
-                    (Some((es[0], es[1])), ty)
-                }
-                None => (None, Type::Boolean),
-            };
-            if let RelOp::Cte { cycle, .. } = &mut self.tree.rel_mut(body).op {
-                *cycle = Some(CteCycle { by, mark });
-            }
-            let set = Self::column(Some(ident(&c.set)), mark_ty, false);
-            let using = Self::column(
-                Some(ident(&c.using)),
-                Type::Array(Box::new(Type::Row(fields))),
-                false,
-            );
-            let cols = &mut self.tree.rel_mut(body).columns;
-            cols.push(set);
-            cols.push(using);
-        }
-        Ok(body)
-    }
-
-    fn cte_column(&self, r: RelId, n: &ast::Ident) -> Result<usize> {
-        let i = ident(n);
-        self.columns(r)
-            .iter()
-            .position(|c| c.name.as_ref().is_some_and(|x| x.matches(&i)))
-            .ok_or_else(|| self.err(Code::Name0002, n.span, format!("no column is named {i}")))
+        let r = self.subquery(t.query)?;
+        let cols = self.renamed(r, &t.columns)?;
+        Ok(self.rel(
+            RelOp::Cte {
+                name,
+                recursive: false,
+                search: None,
+                cycle: None,
+            },
+            vec![r],
+            vec![],
+            cols,
+            qspan,
+        ))
     }
 
     // -----------------------------------------------------------------------------------------------------------
     // Set operations
-
-    /// The span of a set operator's first word, found in the text between its operands.
-    pub fn set_operator_span(
-        &self,
-        left: ast::Id<SetExpr>,
-        right: ast::Id<SetExpr>,
-        word: &str,
-    ) -> Span {
-        let (l, r) = (self.ast.span(left), self.ast.span(right));
-        self.word_between(l.end, r.start, word).unwrap_or(l.to(r))
-    }
 
     /// The first occurrence of `word` (any case) as a whole word in the text between `from` and `to`.
     pub fn word_between(&self, from: u32, to: u32, word: &str) -> Option<Span> {
@@ -436,68 +240,13 @@ impl Binder<'_> {
         None
     }
 
-    pub fn set_expr(&mut self, id: ast::Id<SetExpr>) -> Result<RelId> {
-        let ast = self.ast;
-        let span = self.ast.span(id);
-        match &ast[id] {
-            SetExpr::Select(s) => self.select(*s, &[]),
-            SetExpr::From(items) => self.with_scope(Scope::default(), |b| {
-                let r = b.bind_from(items)?;
-                Ok(b.expose(r, span))
-            }),
-            SetExpr::Values(rows) => self.values(rows, span),
-            SetExpr::Exprs(list) => {
-                let row = vec![list.clone()];
-                self.values_rows(&row, span)
-            }
-            SetExpr::Table(n) => {
-                let r = self.named_table(&name(n), n.span, None)?;
-                Ok(r.0)
-            }
-            SetExpr::Nested(q) => self.subquery(*q),
-            SetExpr::SetOp {
-                op,
-                quantifier,
-                corresponding,
-                left,
-                right,
-            } => {
-                let l = self.set_expr(*left)?;
-                let r = self.set_expr(*right)?;
-                let word = match op {
-                    ast::SetOp::Union => "UNION",
-                    ast::SetOp::Except => "EXCEPT",
-                    ast::SetOp::Intersect => "INTERSECT",
-                };
-                let op_span = self.set_operator_span(*left, *right, word);
-                let kind = match op {
-                    ast::SetOp::Union => SetKind::Union,
-                    ast::SetOp::Except => SetKind::Except,
-                    ast::SetOp::Intersect => SetKind::Intersect,
-                };
-                let all = matches!(quantifier, Some(ast::SetQuantifier::All));
-                self.set_operation(
-                    kind,
-                    all,
-                    corresponding.as_ref(),
-                    None,
-                    l,
-                    r,
-                    op_span,
-                    span,
-                    Code::Qry0002,
-                )
-            }
-        }
-    }
-
     /// Combines two relations by a set operation, checking their arity and types.
     #[allow(clippy::too_many_arguments)]
     pub fn set_operation(
         &mut self,
         kind: SetKind,
         all: bool,
-        corresponding: Option<&ast::Corresponding>,
+        by_name: Option<&[ast::Ident]>,
         outer: Option<String>,
         l: RelId,
         r: RelId,
@@ -515,8 +264,7 @@ impl Binder<'_> {
         let same = |a: &Column, n: &Ident| a.name.as_ref().is_some_and(|x| x.matches(n));
         // The output columns, each with its position in the left and the right input.
         let mut pairs: Vec<(Option<usize>, Option<usize>)> = Vec::new();
-        let by_name = matches!(corresponding, Some(ast::Corresponding::ByName { .. }));
-        match corresponding {
+        match by_name {
             None => {
                 if lc.len() != rc.len() {
                     return Err(self.err(
@@ -531,7 +279,7 @@ impl Binder<'_> {
                 }
                 pairs = (0..lc.len()).map(|i| (Some(i), Some(i))).collect();
             }
-            Some(ast::Corresponding::ByName { on }) if on.is_empty() => {
+            Some(on) if on.is_empty() => {
                 // DuckDB's UNION BY NAME: the left's columns, then the right's new ones.
                 for (i, c) in lc.iter().enumerate() {
                     let j = c
@@ -554,16 +302,8 @@ impl Binder<'_> {
                     ));
                 }
             }
-            Some(ast::Corresponding::ByName { on: names })
-            | Some(ast::Corresponding::Corresponding { by: names, .. }) => {
-                let names: Vec<Ident> = if names.is_empty() {
-                    lc.iter()
-                        .filter_map(|c| c.name.clone())
-                        .filter(|n| rc.iter().any(|x| same(x, n)))
-                        .collect()
-                } else {
-                    names.iter().map(ident).collect()
-                };
+            Some(names) => {
+                let names: Vec<Ident> = names.iter().map(ident).collect();
                 for n in &names {
                     let i = lc.iter().position(|x| same(x, n));
                     let j = rc.iter().position(|x| same(x, n));
@@ -571,7 +311,7 @@ impl Binder<'_> {
                         return Err(self.err(
                             Code::Name0002,
                             op_span,
-                            format!("both queries of {word} CORRESPONDING need a column {n}"),
+                            format!("both queries of {word} BY NAME ON need a column {n}"),
                         ));
                     }
                     pairs.push((i, j));
@@ -645,7 +385,7 @@ impl Binder<'_> {
             RelOp::SetOp {
                 kind,
                 all,
-                by_name,
+                by_name: by_name.is_some(),
                 outer,
                 pairs,
             },
@@ -656,35 +396,45 @@ impl Binder<'_> {
         ))
     }
 
-    fn values(&mut self, rows: &[ast::Id<ast::Expr>], span: Span) -> Result<RelId> {
-        let rows: Vec<Vec<ast::Id<ast::Expr>>> = rows
-            .iter()
-            .map(|r| match &self.ast[*r] {
-                ast::Expr::Parenthesized(l) | ast::Expr::Row(l) => l.clone(),
-                _ => vec![*r],
-            })
-            .collect();
-        self.values_rows(&rows, span)
-    }
-
-    /// `VALUES`: every row has the same number of values; each column's type is the rows' common type.
-    pub fn values_rows(&mut self, rows: &[Vec<ast::Id<ast::Expr>>], span: Span) -> Result<RelId> {
-        let n = rows.first().map_or(0, Vec::len);
+    /// `VALUES`: every row has the same number of values and the same names; each column is named by its rows'
+    /// `AS name`, else `columnN` (decision 25as), and typed by the rows' common type.
+    pub fn values_rows(&mut self, rows: &[ast::ValuesRow], span: Span) -> Result<RelId> {
+        let first = rows.first().map_or(&[][..], |r| &r.items[..]);
+        let n = first.len();
+        let names: Vec<Option<Ident>> = first.iter().map(|(_, a)| a.as_ref().map(ident)).collect();
         let mut bound: Vec<Vec<ExprId>> = Vec::new();
         for row in rows {
-            if row.len() != n {
-                let rs = self
-                    .ast
-                    .span(row[0])
-                    .to(self.ast.span(*row.last().unwrap_or(&row[0])));
+            if row.items.len() != n {
                 return Err(self.err(
-                    Code::Qry0002,
-                    rs,
-                    format!("VALUES rows have {n} and {} values", row.len()),
+                    Code::Qry0010,
+                    row.span,
+                    format!("VALUES rows have {n} and {} values", row.items.len()),
                 ));
             }
+            for ((_, a), want) in row.items.iter().zip(&names) {
+                let got = a.as_ref().map(ident);
+                let same = match (&got, want) {
+                    (None, None) => true,
+                    (Some(x), Some(y)) => x.matches(y),
+                    _ => false,
+                };
+                if !same {
+                    let shown = |x: &Option<Ident>| {
+                        x.as_ref().map_or("no name".to_owned(), |i| format!("the name {i}"))
+                    };
+                    return Err(self.err(
+                        Code::Qry0010,
+                        row.span,
+                        format!(
+                            "every VALUES row gives the same column names: this row gives {} where the first gives {}",
+                            shown(&got),
+                            shown(want)
+                        ),
+                    ));
+                }
+            }
             let mut b = Vec::new();
-            for e in row {
+            for (e, _) in &row.items {
                 b.push(self.expr(*e, Cx::plain())?);
             }
             bound.push(b);
@@ -697,7 +447,10 @@ impl Binder<'_> {
                 r[c] = e;
             }
             let first = bound[0][c];
-            let mut col = self.column_of(first, Some(Ident::new(format!("column{}", c + 1))));
+            let name = names[c]
+                .clone()
+                .unwrap_or_else(|| Ident::new(format!("column{}", c + 1)));
+            let mut col = self.column_of(first, Some(name));
             col.nullable = bound.iter().any(|r| self.tree.expr(r[c]).nullable);
             cols.push(col);
         }
@@ -877,163 +630,6 @@ impl Binder<'_> {
             .collect()
     }
 
-    fn select(
-        &mut self,
-        sid: ast::Id<ast::SelectQuery>,
-        order_by: &[ast::SortSpec],
-    ) -> Result<RelId> {
-        let span = self.ast.span(sid);
-        let saved_aggs = std::mem::take(&mut self.aggregates);
-        let defs = self.ast[sid]
-            .windows
-            .iter()
-            .map(|w| (ident(&w.name), w.spec.clone()))
-            .collect();
-        let saved_windows = std::mem::replace(&mut self.windows, defs);
-        let r = self.with_scope(Scope::default(), |b| b.select_body(sid, order_by, span));
-        self.aggregates = saved_aggs;
-        self.windows = saved_windows;
-        r
-    }
-
-    fn select_body(
-        &mut self,
-        sid: ast::Id<ast::SelectQuery>,
-        order_by: &[ast::SortSpec],
-        span: Span,
-    ) -> Result<RelId> {
-        let ast = self.ast;
-        let s = &ast[sid];
-        let mut rel = if s.from.is_empty() {
-            self.rel(RelOp::OneRow, vec![], vec![], vec![], span)
-        } else {
-            self.bind_from(&s.from)?
-        };
-        if let Some(w) = s.where_ {
-            let c = self.boolean(w, Cx::plain())?;
-            rel = self.filter(rel, c);
-        }
-        let mut keys: Vec<ExprId> = Vec::new();
-        let mut sets: Vec<Vec<usize>> = vec![Vec::new()];
-        if let Some(g) = &s.group_by {
-            for el in &g.elements {
-                let el_sets = self.grouping(el, &mut keys, false)?;
-                let mut next = Vec::new();
-                for a in &sets {
-                    for b in &el_sets {
-                        let mut s = a.clone();
-                        for k in b {
-                            if !s.contains(k) {
-                                s.push(*k);
-                            }
-                        }
-                        next.push(s);
-                    }
-                }
-                sets = next;
-            }
-        }
-        let items = self.select_items(&s.items, Cx::projection())?;
-        let having = match s.having {
-            Some(h) => Some(self.boolean(
-                h,
-                Cx {
-                    aggregates: true,
-                    ..Cx::plain()
-                },
-            )?),
-            None => None,
-        };
-        // ORDER BY: an output position, an output name, or an expression over the FROM items.
-        // Each key, and the select item it names (by position or name), if any.
-        let mut sort: Vec<(Key, Option<usize>)> = Vec::new();
-        for spec in order_by {
-            let span = self.ast.span(spec.expr);
-            let e = if let ast::Expr::Literal(l) = &self.ast[spec.expr]
-                && l.kind == ast::LiteralKind::Exact
-            {
-                let n = items.len();
-                match self.text(span).parse::<usize>() {
-                    Ok(i) if (1..=n).contains(&i) => (items[i - 1].0, Some(i - 1)),
-                    _ => {
-                        return Err(self.err(
-                            Code::Qry0005,
-                            span,
-                            format!(
-                                "ORDER BY {} is out of range: the query has {n} columns",
-                                self.text(span)
-                            ),
-                        ));
-                    }
-                }
-            } else if let ast::Expr::Name(n) = &self.ast[spec.expr]
-                && let Some(i) = items
-                    .iter()
-                    .position(|(_, x)| x.as_ref().is_some_and(|x| x.matches(&ident(n))))
-            {
-                (items[i].0, Some(i))
-            } else {
-                (self.expr(spec.expr, Cx::projection())?, None)
-            };
-            self.sortable_at(e.0, span)?;
-            sort.push(((e.0, spec.ascending.unwrap_or(true), spec.nulls_first), e.1));
-        }
-        let distinct = matches!(s.quantifier, Some(ast::SetQuantifier::Distinct));
-        let grouped = s.group_by.is_some() || !self.aggregates.is_empty() || having.is_some();
-        let (mut items, mut sort, having) = (items, sort, having);
-        if grouped {
-            let aggs = std::mem::take(&mut self.aggregates);
-            self.check_grouping(&keys, &aggs)?;
-            let agg = self.aggregate(rel, &keys, &aggs, sets, span);
-            for it in &mut items {
-                it.0 = self.regroup(it.0, &keys, &aggs, agg, Code::Qry0001)?;
-            }
-            // A key that names a select item reads the item as regrouped (over the aggregate's output); any other
-            // key is regrouped itself.
-            for k in &mut sort {
-                k.0.0 = match k.1 {
-                    Some(i) => items[i].0,
-                    None => self.regroup(k.0.0, &keys, &aggs, agg, Code::Qry0001)?,
-                };
-            }
-            rel = agg;
-            if let Some(h) = having {
-                let h = self.regroup(h, &keys, &aggs, agg, Code::Qry0001)?;
-                rel = self.filter(rel, h);
-            }
-        }
-        // With DISTINCT, an ORDER BY that names select items sorts the distinct rows: DISTINCT keeps no order.
-        if distinct && !sort.is_empty() && sort.iter().all(|k| k.1.is_some()) {
-            let cols = self.item_columns(&items);
-            let project = self.rel(
-                RelOp::Project { distinct },
-                vec![rel],
-                items.into_iter().map(|i| i.0).collect(),
-                cols,
-                span,
-            );
-            let keys = sort
-                .into_iter()
-                .map(|((_, asc, nulls), i)| {
-                    let e = self.output_ref(project, i.expect("checked above"), span);
-                    (e, asc, nulls)
-                })
-                .collect();
-            return Ok(self.sort(project, keys));
-        }
-        if !sort.is_empty() {
-            rel = self.sort(rel, sort.into_iter().map(|k| k.0).collect());
-        }
-        let cols = self.item_columns(&items);
-        Ok(self.rel(
-            RelOp::Project { distinct },
-            vec![rel],
-            items.into_iter().map(|i| i.0).collect(),
-            cols,
-            span,
-        ))
-    }
-
     pub fn filter(&mut self, r: RelId, cond: ExprId) -> RelId {
         let cols = self.columns(r).to_vec();
         let span = self.tree.expr(cond).span;
@@ -1081,7 +677,7 @@ impl Binder<'_> {
     }
 
     /// A grouping element's grouping sets, as positions in `keys` (adding new keys).
-    fn grouping(
+    pub fn grouping(
         &mut self,
         el: &GroupingElement,
         keys: &mut Vec<ExprId>,
@@ -1098,10 +694,10 @@ impl Binder<'_> {
             Ok(out)
         };
         Ok(match el {
-            GroupingElement::Expr(e) => match &self.ast[*e] {
+            GroupingElement::Item(it) => match &self.ast[it.expr] {
                 ast::Expr::Parenthesized(l) if in_sets => vec![list(self, l, keys)?],
                 ast::Expr::Row(l) if in_sets => vec![list(self, l, keys)?],
-                _ => vec![vec![self.key(*e, keys)?]],
+                _ => vec![vec![self.key(it.expr, keys)?]],
             },
             GroupingElement::Empty => vec![Vec::new()],
             GroupingElement::Rollup(l) => {
@@ -1132,7 +728,7 @@ impl Binder<'_> {
     }
 
     /// A grouping key's position, binding it once.
-    fn key(&mut self, e: ast::Id<ast::Expr>, keys: &mut Vec<ExprId>) -> Result<usize> {
+    pub fn key(&mut self, e: ast::Id<ast::Expr>, keys: &mut Vec<ExprId>) -> Result<usize> {
         let x = self.expr(e, Cx::plain())?;
         if *self.ty(x) == Ty::Unknown {
             self.set_type(x, &Type::Text);
@@ -1303,21 +899,6 @@ impl Binder<'_> {
 
     /// Binds a FROM list into the current scope; the items are cross joined (later items see earlier ones, for
     /// `LATERAL`).
-    pub fn bind_from(&mut self, items: &[ast::Id<TableRef>]) -> Result<RelId> {
-        let mut rel: Option<RelId> = None;
-        for it in items {
-            let r = self.table_ref(*it)?;
-            rel = Some(match rel {
-                None => r,
-                Some(l) => {
-                    let lateral = matches!(self.ast[*it], TableRef::Derived { lateral: true, .. });
-                    self.join_rels(l, r, JoinKind::Cross, lateral, None, self.ast.span(*it))
-                }
-            });
-        }
-        Ok(rel.expect("FROM has an item"))
-    }
-
     pub fn join_rels(
         &mut self,
         l: RelId,
@@ -1411,16 +992,9 @@ impl Binder<'_> {
         let ast = self.ast;
         let span = self.ast.span(id);
         match &ast[id] {
-            TableRef::Named {
-                name: n,
-                alias,
-                sample,
-            } => {
-                let (mut r, t) =
+            TableRef::Named { name: n, alias } => {
+                let (r, t) =
                     self.named_table(&name(n), n.span, alias.as_ref().map(|a| ident(&a.name)))?;
-                if let Some(s) = sample {
-                    r = self.sample(r, s)?;
-                }
                 self.add_entries(r, alias.as_ref(), t.as_ref())?;
                 Ok(r)
             }
@@ -1432,117 +1006,10 @@ impl Binder<'_> {
                 self.add_entries(r, alias.as_ref(), None)?;
                 Ok(r)
             }
-            TableRef::Parenthesized { inner, alias } => {
-                let start = self.scope().entries.len();
-                let r = self.table_ref(*inner)?;
-                if let Some(a) = alias {
-                    let q = ident(&a.name);
-                    let n = self.scope().entries.len() - start;
-                    if a.columns.len() > n {
-                        let span = a.columns[n].span.to(a.columns.last().expect("more").span);
-                        return Err(self.err(
-                            Code::Qry0007,
-                            span,
-                            format!(
-                                "the column list names {} columns, and the join has {n}",
-                                a.columns.len()
-                            ),
-                        ));
-                    }
-                    let entries = &mut self.scope_mut().entries[start..];
-                    for (i, e) in entries.iter_mut().enumerate() {
-                        e.qualifier = Some(q.clone());
-                        if let Some(c) = a.columns.get(i) {
-                            e.name = Some(ident(c));
-                        }
-                    }
-                }
-                Ok(r)
-            }
-            TableRef::Unnest {
-                exprs,
-                ordinality,
-                alias,
-            } => {
-                let mut es = Vec::new();
-                let mut cols = Vec::new();
-                for e in exprs {
-                    let x = self.expr(*e, Cx::plain())?;
-                    let elem = match self.ty(x).clone() {
-                        Ty::Known(Type::Array(t) | Type::Multiset(t)) => *t,
-                        Ty::Known(Type::Document | Type::Json) => Type::Document,
-                        t => {
-                            return Err(self.err(
-                                Code::Type0001,
-                                self.span_of(x),
-                                format!("UNNEST needs an array, found {}", t.name()),
-                            ));
-                        }
-                    };
-                    es.push(x);
-                    cols.push(Self::column(Some(Ident::new("unnest")), elem, true));
-                }
-                if *ordinality {
-                    cols.push(Self::column(
-                        Some(Ident::new("ordinality")),
-                        Type::Int64,
-                        false,
-                    ));
-                }
-                let r = self.rel(
-                    RelOp::Unnest {
-                        ordinality: *ordinality,
-                        outer: false,
-                    },
-                    vec![],
-                    es,
-                    cols,
-                    span,
-                );
-                self.add_entries(r, alias.as_ref(), None)?;
-                Ok(r)
-            }
-            TableRef::JsonTable { table, alias } => {
-                let r = self.json_table(*table, span)?;
-                self.add_entries(r, alias.as_ref(), None)?;
-                Ok(r)
-            }
             TableRef::GraphTable { table, alias } => {
                 let r = self.graph_table(*table, span)?;
                 self.add_entries(r, alias.as_ref(), None)?;
                 Ok(r)
-            }
-            TableRef::Join {
-                left,
-                kind,
-                natural,
-                right,
-                spec,
-                ..
-            } => {
-                let start = self.scope().entries.len();
-                let l = self.table_ref(*left)?;
-                let mid = self.scope().entries.len();
-                let r = self.table_ref(*right)?;
-                let kind = match kind {
-                    ast::JoinKind::Inner => JoinKind::Inner,
-                    ast::JoinKind::Left => JoinKind::Left,
-                    ast::JoinKind::Right => JoinKind::Right,
-                    ast::JoinKind::Full => JoinKind::Full,
-                    ast::JoinKind::Cross => JoinKind::Cross,
-                };
-                let lateral = matches!(self.ast[*right], TableRef::Derived { lateral: true, .. });
-                self.join_tail(
-                    l,
-                    r,
-                    kind,
-                    lateral,
-                    *natural,
-                    spec.as_ref(),
-                    start,
-                    mid,
-                    span,
-                )
             }
         }
     }
@@ -1671,120 +1138,5 @@ impl Binder<'_> {
             cols,
             span,
         ))
-    }
-
-    fn json_table(&mut self, t: ast::Id<ast::JsonTable>, span: Span) -> Result<RelId> {
-        let ast = self.ast;
-        let jt = &ast[t];
-        let ctx = self.expr(jt.context.expr, Cx::plain())?;
-        match self.ty(ctx).clone() {
-            Ty::Known(Type::Json | Type::Document | Type::Text) => {}
-            Ty::Unknown => self.set_type(ctx, &Type::Text),
-            Ty::Known(t) => {
-                return Err(self.err(
-                    Code::Type0001,
-                    self.span_of(ctx),
-                    format!(
-                        "JSON_TABLE needs JSON, a DOCUMENT or text, found {}",
-                        t.name()
-                    ),
-                ));
-            }
-        }
-        let mut exprs = vec![ctx];
-        let mut passing = Vec::new();
-        for (e, n) in &jt.passing {
-            let x = self.expr(*e, Cx::plain())?;
-            if *self.ty(x) == Ty::Unknown {
-                self.set_type(x, &Type::Text);
-            }
-            exprs.push(x);
-            passing.push((n.value.to_string(), x));
-        }
-        let path = self.json_table_path(&jt.path, span)?;
-        exprs.push(path);
-        let mut cols = Vec::new();
-        let columns = self.json_table_columns(&jt.columns, &mut cols, &mut exprs, span)?;
-        let detail = JsonTableDetail {
-            context: ctx,
-            format_json: jt.context.format_json,
-            path,
-            passing,
-            columns,
-            error_on_error: jt.on_error.as_ref().map(|k| k.text() == "ERROR"),
-        };
-        Ok(self.rel(
-            RelOp::JsonTable(Box::new(detail)),
-            vec![],
-            exprs,
-            cols,
-            span,
-        ))
-    }
-
-    fn json_table_columns(
-        &mut self,
-        cs: &[ast::JsonTableColumn],
-        out: &mut Vec<Column>,
-        exprs: &mut Vec<ExprId>,
-        span: Span,
-    ) -> Result<Vec<JsonTableColumn>> {
-        let mut detail = Vec::new();
-        for c in cs {
-            detail.push(match c {
-                ast::JsonTableColumn::Ordinality(n) => {
-                    out.push(Self::column(Some(ident(n)), Type::Int64, false));
-                    JsonTableColumn::Ordinality
-                }
-                ast::JsonTableColumn::Regular {
-                    name: n,
-                    ty,
-                    format_json,
-                    exists,
-                    path,
-                    wrapper,
-                    quotes,
-                    behaviors,
-                } => {
-                    let t = self.ast_type(*ty)?;
-                    let t = if *exists
-                        && t != Type::Boolean
-                        && !types::is_numeric(&t)
-                        && t != Type::Text
-                    {
-                        Type::Boolean
-                    } else {
-                        t
-                    };
-                    let path = match path {
-                        Some(p) => {
-                            let e = self.json_table_path(p, span)?;
-                            exprs.push(e);
-                            Some(e)
-                        }
-                        None => None,
-                    };
-                    let mut d = JsonDetail::default();
-                    exprs.extend(self.behaviors(behaviors, &t, Cx::plain(), &mut d)?);
-                    out.push(Self::column(Some(ident(n)), t, true));
-                    JsonTableColumn::Regular {
-                        path,
-                        exists: *exists,
-                        format_json: *format_json,
-                        wrapper: wrapper.as_ref().map(super::expr::wrapper_word),
-                        keep_quotes: quotes.as_ref().map(|q| q.keep),
-                        on_empty: d.on_empty,
-                        on_error: d.on_error,
-                    }
-                }
-                ast::JsonTableColumn::Nested { path, columns, .. } => {
-                    let p = self.json_table_path(path, span)?;
-                    exprs.push(p);
-                    let columns = self.json_table_columns(columns, out, exprs, span)?;
-                    JsonTableColumn::Nested { path: p, columns }
-                }
-            });
-        }
-        Ok(detail)
     }
 }
