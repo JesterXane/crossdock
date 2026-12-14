@@ -77,7 +77,7 @@ impl std::error::Error for FilterError {}
 
 /// The engine code with `sqlstate`: the first in `crossdb/errors.txt` order, so a SQLSTATE shared by several codes
 /// gets its general one (`XX000` is `InternalError`, `0A000` is `FeatureNotSupported`).
-fn engine_code(sqlstate: &str) -> Option<Code> {
+pub(crate) fn engine_code(sqlstate: &str) -> Option<Code> {
     Code::ALL.iter().copied().find(|c| c.sqlstate() == sqlstate)
 }
 

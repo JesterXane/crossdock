@@ -37,6 +37,12 @@ pub enum TableError {
         index: usize,
         error: crossdb_diag::Error,
     },
+    /// A column's check refused a value, so the write fails (decision 210). Its code is the check's own (for a JSON
+    /// Schema, `JsonSchemaViolation`).
+    Check {
+        column: String,
+        error: crossdb_diag::Error,
+    },
 }
 
 impl TableError {
@@ -72,6 +78,9 @@ impl fmt::Display for TableError {
             TableError::Path { index, error } => {
                 write!(f, "the path of index {index} failed: {}", error.message())
             }
+            TableError::Check { column, error } => {
+                write!(f, "column {column:?}: {}", error.message())
+            }
         }
     }
 }
@@ -82,7 +91,9 @@ impl std::error::Error for TableError {
             TableError::Txn(e) => Some(e),
             TableError::Value(e) => Some(e),
             TableError::Decode(e) => Some(e),
-            TableError::Filter { error, .. } | TableError::Path { error, .. } => Some(error),
+            TableError::Filter { error, .. }
+            | TableError::Path { error, .. }
+            | TableError::Check { error, .. } => Some(error),
             _ => None,
         }
     }
@@ -122,14 +133,18 @@ impl Diagnostic for TableError {
             TableError::NotNull { .. } => Code::NotNullViolation,
             TableError::Unique { .. } => Code::UniqueViolation,
             TableError::Decode(_) => Code::EncodingInvalid,
-            TableError::Filter { error, .. } | TableError::Path { error, .. } => error.code(),
+            TableError::Filter { error, .. }
+            | TableError::Path { error, .. }
+            | TableError::Check { error, .. } => error.code(),
         }
     }
 
     fn fields(&self, out: &mut Vec<Field>) {
         match self {
             TableError::Txn(e) => e.fields(out),
-            TableError::NotNull { column } => out.push(Field::new("column", column.clone())),
+            TableError::NotNull { column } | TableError::Check { column, .. } => {
+                out.push(Field::new("column", column.clone()))
+            }
             TableError::Unique { index: Some(i) } => out.push(Field::new("index", *i as u64)),
             TableError::Decode(e) => {
                 out.push(Field::new("offset", e.offset as u64));

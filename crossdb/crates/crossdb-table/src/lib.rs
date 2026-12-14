@@ -16,7 +16,9 @@ pub mod table;
 pub mod track;
 
 pub use crossdb_access::Direction;
-pub use def::{ColumnDef, IndexDef, KeyPart, KeyValues, PartOrder, PathKey, RowFilter, TableDef};
+pub use def::{
+    ColumnCheck, ColumnDef, IndexDef, KeyPart, KeyValues, PartOrder, PathKey, RowFilter, TableDef,
+};
 pub use error::TableError;
 pub use forecast::{ForecastOptions, Forecaster, Holt, LeafForecast};
 pub use journal::{Entry, EntryKind, Inverse, Journal, JournalOptions};

@@ -13,12 +13,50 @@ use crossdb_unicode::collation::Collation;
 
 use crate::error::TableError;
 
-/// One column.
-#[derive(Debug, Clone, PartialEq)]
+/// One column: its name, its type, whether it takes NULL and an optional check on its values.
+#[derive(Clone)]
 pub struct ColumnDef {
     pub name: String,
     pub ty: Type,
     pub nullable: bool,
+    /// Every non-NULL value written to the column must pass it (a JSON Schema on a document column, decision 210).
+    pub check: Option<Arc<dyn ColumnCheck>>,
+}
+
+/// A constraint on one column's values (DB 18 decision 210), checked on every insert and update before anything
+/// changes; NULL is never checked, as for a CHECK constraint. The table layer sits below the query layer, so it
+/// knows the constraint only through this trait; `crossdb-exec`'s `jsonschema::SchemaCheck` implements it for a JSON
+/// Schema on a `DOCUMENT` or `JSON` column. Like a filter, a check is deterministic, and its error (for a JSON
+/// Schema, `JsonSchemaViolation`) fails the write.
+pub trait ColumnCheck: Send + Sync {
+    /// Checks one value.
+    fn check(&self, value: &Value) -> Result<(), crossdb_diag::Error>;
+
+    /// The constraint's canonical text, for messages and for comparing two definitions.
+    fn describe(&self) -> String;
+}
+
+impl fmt::Debug for ColumnDef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ColumnDef")
+            .field("name", &self.name)
+            .field("ty", &self.ty)
+            .field("nullable", &self.nullable)
+            .field("check", &self.check.as_ref().map(|c| c.describe()))
+            .finish()
+    }
+}
+
+/// Two columns are equal when their names, types and nullability are, and their checks are both absent or describe
+/// the same constraint.
+impl PartialEq for ColumnDef {
+    fn eq(&self, other: &ColumnDef) -> bool {
+        self.name == other.name
+            && self.ty == other.ty
+            && self.nullable == other.nullable
+            && self.check.as_ref().map(|c| c.describe())
+                == other.check.as_ref().map(|c| c.describe())
+    }
 }
 
 impl ColumnDef {
@@ -28,6 +66,7 @@ impl ColumnDef {
             name: name.into(),
             ty,
             nullable: false,
+            check: None,
         }
     }
 
@@ -37,7 +76,14 @@ impl ColumnDef {
             name: name.into(),
             ty,
             nullable: true,
+            check: None,
         }
+    }
+
+    /// The column with `check` on its values.
+    pub fn with_check(mut self, check: Arc<dyn ColumnCheck>) -> ColumnDef {
+        self.check = Some(check);
+        self
     }
 }
 

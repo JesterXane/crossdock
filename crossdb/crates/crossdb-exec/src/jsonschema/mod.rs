@@ -23,6 +23,7 @@
 //! `$schema` or reference, or makes evaluation loop on the same value is refused with `CQ-DDL-0006` (42P17,
 //! decision 225).
 
+mod check;
 pub mod number;
 pub mod uri;
 
@@ -34,6 +35,8 @@ use crossdb_types::document::{Document, JsonNumber};
 use crate::error::{ExecError, Result};
 use crate::regex::ecma::EcmaRegex;
 use uri::{UriRef, percent_decode};
+
+pub use check::SchemaCheck;
 
 /// The 2020-12 dialect's meta-schema.
 pub const DIALECT: &str = "https://json-schema.org/draft/2020-12/schema";

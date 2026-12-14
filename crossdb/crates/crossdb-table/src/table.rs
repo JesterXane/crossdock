@@ -561,8 +561,8 @@ impl Table {
         self.indexes.get(i)
     }
 
-    /// Checks a row against the definition: one value per column, and no NULL in a NOT NULL column. Types are
-    /// checked when the row is encoded.
+    /// Checks a row against the definition: one value per column, no NULL in a NOT NULL column, and every column
+    /// check passed by its non-NULL value (decision 210). Types are checked when the row is encoded.
     fn check_row(&self, row: &[Option<Value>]) -> Result<(), TableError> {
         if row.len() != self.def.columns.len() {
             return Err(TableError::row(format!(
@@ -576,6 +576,12 @@ impl Table {
                 return Err(TableError::NotNull {
                     column: c.name.clone(),
                 });
+            }
+            if let (Some(check), Some(v)) = (&c.check, v) {
+                check.check(v).map_err(|error| TableError::Check {
+                    column: c.name.clone(),
+                    error,
+                })?;
             }
         }
         Ok(())
