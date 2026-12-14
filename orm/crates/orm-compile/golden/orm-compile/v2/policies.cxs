@@ -1,0 +1,36 @@
+format 1
+
+/// Every policy form whose structure the compiler checks.
+schema ops
+
+table person {
+  id    uuid  key
+  name  text
+}
+
+table knows {
+  id    uuid  key
+  a_id  uuid  -> person.id
+  b_id  uuid  -> person.id
+}
+
+table reading {
+  id     uuid       key
+  at     timestamp with time zone
+  value  float64
+}
+
+table reading_hourly {
+  id     uuid       key
+  at     timestamp with time zone
+  value  float64
+}
+
+partition reading_by_time on reading by range (at) every 1 days
+retain reading_retention on reading by at for 30 days
+downsample reading_hours on reading by at every 1 hours into reading_hourly = `FROM reading |> AGGREGATE AVG(value) AS value GROUP BY at`
+graph people {
+  node person label person
+  edge knows from person to person label knows
+}
+publication changes tables (person, knows)

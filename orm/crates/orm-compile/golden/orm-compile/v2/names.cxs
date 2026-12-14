@@ -1,0 +1,15 @@
+format 1
+
+/// CrossQL reserved words as names, and a derived name over 63 bytes.
+schema s
+
+table holder {
+  id     uuid  key
+  value  text
+  order  int32
+}
+
+table a_table_with_a_rather_long_name_for_its_entity {
+  id                                uuid  key
+  a_reference_to_the_holder_entity  uuid  -> holder.id
+}

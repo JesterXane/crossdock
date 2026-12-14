@@ -1,0 +1,27 @@
+format 1
+
+/// A subtype table, nullable and atomic reasons, a CHECK, an explicit index and a covered path.
+schema pim
+
+table item {
+  id   uuid  key
+  sku  text  unique collate "und"
+  ti   int32 default 1
+
+  check ti_positive `ti > 0`
+}
+
+/// Discontinued items: the optional fact in its own table (rule 5).
+table discontinued_item {
+  item_id   uuid  key -> item.id
+  on_date   date
+  note      text?
+    reason "a note is written only when the buyer gives one"
+  feed      document
+    reason "kept verbatim as the supplier sent it"
+  tag_ids   text
+    reason "the supplier's own tag string, read only as one value"
+
+  index discontinued_by_date (on_date, item_id)
+  path by_date (on_date)
+}

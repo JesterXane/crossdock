@@ -1,0 +1,11 @@
+format 1
+schema pim
+table address {
+  id        uuid key
+  postcode  text
+  city      text
+  country   text
+
+  fd postcode -> city
+  fd city -> country
+}

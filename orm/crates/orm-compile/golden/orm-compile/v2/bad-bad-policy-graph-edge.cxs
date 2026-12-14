@@ -1,0 +1,13 @@
+format 1
+schema ops
+table person {
+  id uuid key
+}
+table knows {
+  id   uuid key
+  a_id uuid -> person.id
+}
+graph people {
+  node person label person
+  edge knows from person to person label knows
+}

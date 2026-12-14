@@ -1,0 +1,10 @@
+format 1
+schema school
+table offer {
+  course  text
+  teacher text
+  book    text
+
+  key (course, teacher, book)
+  jd (course, teacher), (teacher)
+}

@@ -1,0 +1,11 @@
+schema school
+table course @6:7
+  column id UUID
+  column title TEXT
+  column teacher TEXT
+  column book TEXT
+  primary key (id)
+  fd (id) -> (every column) [implied by the primary key]
+  mvd (id) ->> (teacher)
+  jd (id, title), (id, teacher, book)
+  index ix_course_pk_id (id) unique [pk]

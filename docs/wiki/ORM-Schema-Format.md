@@ -1,6 +1,6 @@
 # ORM Schema Format
 
-_Last updated: 2026-12-12, during JAM-961 (ORM 4). Format 1 was approved by the user on 2026-12-09; ORM 3 added the `index`, `mvd`, `jd` and `check` members and delimited-list reasons to it on 2026-12-10 (user-approved: no module schema or stored data used format 1 yet). ORM 4 added `allow scan` on a path, `returns` on a query and nullable query parameters to it on 2026-12-11 (JAM-961 decision 2, user-approved: an amendment in place; every file and golden file valid before stays valid, with the same results), and the `bad-default` check on 2026-12-12 (JAM-961 decisions 26 to 29, user-approved; no module schema or golden file had a default that doesn't fit)._
+_Last updated: 2026-12-14, during JAM-1057 (orm-compile version 2, for CrossQL 1's pipe-only reserved words). Before that 2026-12-12, during JAM-961 (ORM 4). Format 1 was approved by the user on 2026-12-09; ORM 3 added the `index`, `mvd`, `jd` and `check` members and delimited-list reasons to it on 2026-12-10 (user-approved: no module schema or stored data used format 1 yet). ORM 4 added `allow scan` on a path, `returns` on a query and nullable query parameters to it on 2026-12-11 (JAM-961 decision 2, user-approved: an amendment in place; every file and golden file valid before stays valid, with the same results), and the `bad-default` check on 2026-12-12 (JAM-961 decisions 26 to 29, user-approved; no module schema or golden file had a default that doesn't fit)._
 
 A schema file, `<module>.cxs`, declares one module's data for Crossdock's own ORM (epic JAM-956): its tables, columns, types, keys, functional dependencies, query paths, the reasons rule 5 asks for, its declared CrossQL queries and rule 6's declarative engine policies. It is the single source the ORM generates the Rust and C# types, the migrations and CrossDB's catalog entries from. It sits next to the module's project, beside its `service.cxd` (for example `src/Modules/Crossdock.Pim/pim.cxs`).
 
@@ -291,7 +291,7 @@ Compiler errors have the parser's form (code, file, line, column, message), plus
 The compiler emits one CrossQL script per file. Its rule 5 clauses are specified on [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference), "Rule 5 declarations" (decision 18). Layout:
 
 - Tables come in **foreign-key order**: a table comes after every table it references (a reference to itself doesn't count), and ties keep file order. When the remaining tables form a cycle, the first of them in file order is created next, and each of its foreign keys to a table not yet created is added at the end of the script, with `ALTER TABLE … ADD CONSTRAINT … FOREIGN KEY`.
-- Names are schema-qualified (`pim.item`). Index and constraint names are not. A name that is a CrossQL reserved word is written as a delimited identifier (`"value"`).
+- Names are schema-qualified (`pim.item`). Index and constraint names are not. A name that is a CrossQL reserved word is written as a delimited identifier (`"at"`). The reserved words are the list on [CrossDB CrossQL Reference](CrossDB-CrossQL-Reference#reserved-words), copied into `orm-compile/src/reserved.rs` and checked against the page by `orm-compile/tests/reserved.rs`. Version 1 quoted the words CrossQL 1 reserved before its pipe-only revision, such as `"value"` and `"order"` ([version 2](#version-2-of-the-compiler-output)).
 - Each table is one `CREATE TABLE` statement, followed by a `CREATE INDEX` for each non-unique index (explicit, `fk` and `path`). Statements end with `;` and a line feed, and a blank line separates tables.
 - Inside `CREATE TABLE`, in this order:
   - each column, in file order: name, type, `NOT NULL` or `NULL`, `COLLATE "…"`, `DEFAULT …`, then `NULLABLE REASON '…'` (nullable) or `ATOMIC REASON '…'` (`json`, `document`, or a delimited-list name). A column that is both nullable and atomic gets both clauses, with the same text;
@@ -339,6 +339,12 @@ The path `by_brand` needs no index of its own: `ix_item_fk_brand_id`'s leading c
 ### Compiler golden files
 
 `orm/crates/orm-compile/golden/orm-compile/v1/` holds valid files with their expected model dump (`.model`; an exempt path's line ends with ` allow scan "reason"`) and DDL (`.ddl`), and invalid files with their expected error (`.error`: code, rule, line, column). They are registered as the format `orm-compile 1` in `orm/formats.txt` (decision 32), with a `DIGESTS` file, so rule 14's gate freezes them: once merged, a change to what a schema file compiles to needs a new version. The DDL is what ORM 7's migrations emit and DB 57 stores, so it is treated as a format, like the schema language. Its fuzz target comes with ORM 3m (JAM-1029).
+
+#### Version 2 of the compiler output
+
+JAM-1057 revised CrossQL 1 in place to its pipe-only syntax, which reserves 137 words instead of 235 (decision 25 on that ticket). `value`, `order` and the other words it no longer reserves are no longer delimited in the DDL; nothing else changes. So the compiler's output is version 2, `orm-compile 2` in `orm/formats.txt` (JAM-1057 decision 25cc, user-approved 2026-12-14), with its golden files in `orm/crates/orm-compile/golden/orm-compile/v2/`: every version 1 schema file, with its model dump or error and the DDL it now compiles to. Only `names.ddl` and `policies.ddl` differ from version 1.
+
+Version 1's files stay frozen. `tests/golden.rs` still compiles each of its schema files and compares the model dump or the error, but no longer compares its `.ddl` files, which quote the old words.
 
 ## Query checking
 

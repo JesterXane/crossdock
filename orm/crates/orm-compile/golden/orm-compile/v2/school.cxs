@@ -1,0 +1,14 @@
+format 1
+
+/// Multi-valued and join dependencies that hold: each left side is a key, and the join dependency is implied.
+schema school
+
+table course {
+  id       uuid  key
+  title    text
+  teacher  text
+  book     text
+
+  mvd id ->> teacher
+  jd (id, title), (id, teacher, book)
+}

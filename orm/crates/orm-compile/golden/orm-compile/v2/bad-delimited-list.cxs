@@ -1,0 +1,6 @@
+format 1
+schema pim
+table item {
+  id      uuid key
+  tag_ids text
+}

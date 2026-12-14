@@ -1,0 +1,10 @@
+format 1
+schema supply
+table spj {
+  supplier text
+  part     text
+  project  text
+
+  key (supplier, part, project)
+  jd (supplier, part), (part, project), (supplier, project)
+}
