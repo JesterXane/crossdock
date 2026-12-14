@@ -433,6 +433,11 @@ jobs:
       - name: C ABI demo
         run: cargo run -q -p crossdb-ffi-demo --locked
 
+      # JAM-1057: the CrossQL end-to-end demo's five scenes through the C ABI: tables and rows, pipe steps and a
+      # join, EXPLAIN ANALYZE, the scan policy and located errors. It exits 1 if a step misbehaves.
+      - name: CrossQL end-to-end demo
+        run: cargo run -q -p crossdb-crossql-e2e-demo --locked
+
       # DB 24 (JAM-751): the Unicode demo's ten scenes against the pinned standards data: case rules, segmentation,
       # collation names, version flagging, identifiers, equality and normalization, language order, sort keys with the
       # four collation conformance files, collated row keys and telemetry. It exits 1 if a row does not match.

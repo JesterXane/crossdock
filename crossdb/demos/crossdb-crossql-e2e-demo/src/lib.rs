@@ -356,9 +356,9 @@ pub fn error_detail(f: &Failure) -> String {
 
 /// The REPL's help text.
 pub const HELP: &str = "Type CrossQL statements; end each with ';'. Every statement goes through the C ABI.\n\
-Scene 1's tables are there: customers (id, name, city) and orders (id, customer, total, status), with an index on\n\
-orders (customer). The session forbids full scans, as every session does by default: SET SESSION SCAN POLICY\n\
-ALLOW; allows them. \\help shows this, \\q quits.";
+Tables: customers (id, name, city) and orders (id, customer, total, status), indexed on customer.\n\
+Full scans are forbidden, as in every session by default; SET SESSION SCAN POLICY ALLOW; allows them.\n\
+\\help shows this, \\q quits.";
 
 /// A REPL session's output for a statement: its rows, the rows it changed, or its error.
 pub fn repl_statement(conn: &Conn, text: &str) -> Vec<String> {
