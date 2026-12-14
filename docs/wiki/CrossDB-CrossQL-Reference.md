@@ -384,7 +384,7 @@ FROM staged AS s |> MERGE INTO orders AS o ON o.id = s.id
 - **`UPSERT`'s key** must be t's primary key or a unique key; with no `ON KEY`, the primary key. Otherwise it is `CQ-DML-0010` (`42P10`). On a match, every input column except the key overwrites the row's value, and columns the input doesn't have keep theirs; anything finer uses `MERGE` (decisions 25u and 25v).
 - **Changed rows** (decision 25s). Every change step passes on the rows it changed, with their new values; `DELETE` passes the old ones. Read steps may follow, as SQL's `RETURNING` does. With nothing after the change, no rows are returned. `crossdb_changes` gives the number of rows changed (decision 19).
 - **One change per statement** (decision 25t). A second change step is `CQ-DML-0009`. A chain of [graph writes](#graph-writes) counts as one change. A change step stands only in the statement's own pipeline, never in a subquery, a `WITH` table or a subpipeline (`CQ-PIPE-0005`, decision 25bg).
-- **`TRUNCATE [TABLE] t`** stays a statement, with its `RESTRICT` and `CASCADE` rules (decision 25w).
+- **`TRUNCATE [TABLE] t`** stays a statement (decision 25w). It removes every row of t, and `crossdb_changes` counts them (decision 25cm). It is refused at bind with `CQ-DML-0012` whenever another table's foreign key references t, even if no row refers to it; there is no `CASCADE` (decision 25cl).
 
 Every change is change-logged (rule 7), except row changes to a temporary table (see below).
 
@@ -679,6 +679,7 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-DML-0009` | `42601` | bind | relational | a statement makes one change: a change step follows another |
 | `CQ-DML-0010` | `42P10` | bind | relational | UPSERT's key isn't the table's primary key or a unique key |
 | `CQ-DML-0011` | `42601` | bind | relational | UPDATE and DELETE need a pipe that starts FROM a table |
+| `CQ-DML-0012` | `0A000` | bind | relational | TRUNCATE: another table's foreign key references the table |
 | `CQ-DOC-0001` | `2203A` | run | document | STRICT path: the member doesn't exist |
 | `CQ-DOC-0002` | `22033` | run | document | STRICT path: the subscript is out of range |
 | `CQ-DOC-0003` | `22034` | run | document | the path found more than one item where its type needs one |
@@ -692,6 +693,7 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-EXEC-0003` | `0A000` | run | - | the plan has an operator or feature the executor doesn't run yet |
 | `CQ-EXEC-0004` | `58030` | run | - | a spill file couldn't be written or read back |
 | `CQ-EXEC-0005` | `0A000` | run | - | the regular expression uses a back-reference, which the linear-time engine refuses |
+| `CQ-EXEC-0006` | `0A000` | run | - | not yet supported: the statement uses a construct whose ticket isn't built yet (planned in DB N) |
 | `CQ-GRAPH-0001` | `42704` | bind | graph | no graph has this name |
 | `CQ-GRAPH-0002` | `42704` | bind | graph | the graph step has no graph: give MATCH ON or USE |
 | `CQ-GRAPH-0003` | `0A000` | retired | graph | GQL catalog statements aren't supported: use CREATE PROPERTY GRAPH over tables |
@@ -782,6 +784,20 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-TYPE-0002` | `42P18` | bind | - | the parameter's type can't be inferred |
 
 <!-- crossql:end errors -->
+
+## Implementation status
+
+Every construct on this page parses, binds and lowers to the IR. Some can't run yet, because the ticket that builds them hasn't shipped. Before a statement runs, a check walks its bound form and refuses the first such construct with `CQ-EXEC-0006` (SQLSTATE `0A000`), at the construct's span: `not yet supported: <construct> (planned in DB N)` (JAM-1057 decisions 9, 25ch and 25ck). Plain `EXPLAIN` never runs the check, so the plan of any statement can be read. `EXPLAIN ANALYZE` runs it, because it runs the statement.
+
+| Construct | Status |
+| -- | -- |
+| `FROM`, `VALUES`, `WHERE`, `SELECT`, `EXTEND`, the joins, `AGGREGATE`, window functions, `ORDER BY`, `LIMIT`, `DISTINCT`, the set operations, `WITH`, `RECURSIVE UNION`, `MATCH_RECOGNIZE` (without `INITIAL` or `SEEK`), `ASSERT`, `IF`, `TEE`, `FORK`, `FINISH`, `DESCRIBE`, `UNNEST`, `NAVIGATE`, `HAS` | runs |
+| `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `UPSERT`, the pipe `CREATE TABLE`, `TRUNCATE` | runs |
+| `MATCH`, `FOLLOW`, `REACH`, `GRAPH_TABLE` | planned in DB 18 (JAM-745) |
+| `ADD NODE`, `CONNECT`, `CHANGE`, `DISCONNECT`, `REMOVE NODE` | planned in DB 18 (JAM-745) |
+| `ANCESTORS OF`, `DESCENDANTS OF` | planned in DB 69 (JAM-796) |
+| `PIVOT`, `UNPIVOT`, `TABLESAMPLE`, `INITIAL` and `SEEK` in `MATCH_RECOGNIZE` | planned in DB 86 (JAM-813) |
+| `EXPORT DATA ... TO` | refused at bind with `CQ-PIPE-0007`: it needs CrossDB FS (DB 127) and the file formats (DB 85) |
 
 ## Functions
 

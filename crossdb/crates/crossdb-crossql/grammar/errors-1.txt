@@ -31,6 +31,7 @@ CQ-DML-0008 21000 run relational one statement would change the same row more th
 CQ-DML-0009 42601 bind relational a statement makes one change: a change step follows another
 CQ-DML-0010 42P10 bind relational UPSERT's key isn't the table's primary key or a unique key
 CQ-DML-0011 42601 bind relational UPDATE and DELETE need a pipe that starts FROM a table
+CQ-DML-0012 0A000 bind relational TRUNCATE: another table's foreign key references the table
 CQ-DOC-0001 2203A run document STRICT path: the member doesn't exist
 CQ-DOC-0002 22033 run document STRICT path: the subscript is out of range
 CQ-DOC-0003 22034 run document the path found more than one item where its type needs one
@@ -44,6 +45,7 @@ CQ-EXEC-0002 53200 run - the query needs more memory than its grant, and the ope
 CQ-EXEC-0003 0A000 run - the plan has an operator or feature the executor doesn't run yet
 CQ-EXEC-0004 58030 run - a spill file couldn't be written or read back
 CQ-EXEC-0005 0A000 run - the regular expression uses a back-reference, which the linear-time engine refuses
+CQ-EXEC-0006 0A000 run - not yet supported: the statement uses a construct whose ticket isn't built yet (planned in DB N)
 CQ-GRAPH-0001 42704 bind graph no graph has this name
 CQ-GRAPH-0002 42704 bind graph the graph step has no graph: give MATCH ON or USE
 CQ-GRAPH-0003 0A000 retired graph GQL catalog statements aren't supported: use CREATE PROPERTY GRAPH over tables
