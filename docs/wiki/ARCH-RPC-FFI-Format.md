@@ -1,6 +1,6 @@
 # ARCH RPC FFI Format
 
-_Last updated: 2026-12-13, during JAM-675 (ARCH 8). Approved by the user in ARCH 8 (decisions 1, 8 and 27 to 30) and built there, in Rust (`arch/crates/arch-rpc-ffi`) and C# (`src/Crossdock.Rpc.Native`)._
+_Last updated: 2026-12-14, during JAM-675 (ARCH 8). Approved by the user in ARCH 8 (decisions 1, 8, 27 to 30 and 32) and built there, in Rust (`arch/crates/arch-rpc-ffi`) and C# (`src/Crossdock.Rpc.Native`)._
 
 This page specifies `rpc-ffi`, version 1: the C ABI through which a .NET process calls a Rust service loaded into it as a native library. It is ARCH 8's **native** binding ([ARCH Contract IDL Format](ARCH-Contract-IDL-Format#location-transparency-arch-8)). The other two bindings are in-process (`Local`) and remote over HTTP/2 ([ARCH RPC Format](ARCH-RPC-Format)).
 
@@ -74,6 +74,7 @@ Every export except `archrpc_abi_version` returns an `archrpc_status`, an `int32
 | --: | -- | -- |
 | 0 | `ARCHRPC_OK` | The export did what it was asked. |
 | 2 | `ARCHRPC_TIMEOUT` | `archrpc_wait`: the timeout passed and the queue is still empty. |
+| −1 | `ARCHRPC_ERROR` | `archrpc_open`: the operating system refused a resource the host needs (its runtime thread, its wait handle, its timers), or the service's constructor panicked. The message names the cause (decision 32). |
 | −2 | `ARCHRPC_MISUSE` | Two threads on one handle, a call in the wrong state, a close with calls still unreleased. |
 | −3 | `ARCHRPC_INVALID_ARGUMENT` | A null pointer, a bad struct size, a non-zero reserved field, invalid UTF-8, an unknown constant, a message over the 4 MiB limit. |
 | −4 | `ARCHRPC_PANIC` | Library code panicked during this export. The host is now poisoned. |
@@ -81,7 +82,7 @@ Every export except `archrpc_abi_version` returns an `archrpc_status`, an `int32
 | −7 | `ARCHRPC_VERSION_MISMATCH` | `archrpc_open`: the caller was built for an ABI version this library cannot serve. |
 | −8 | `ARCHRPC_QUEUE_FULL` | `archrpc_call_start`: the host already has `ARCHRPC_MAX_IN_FLIGHT` (1024) calls unreleased. |
 
-The values match DB 27's codes of the same name; −1 and −6 are not used.
+The values match DB 27's codes of the same name (`ARCHRPC_ERROR` matches `CROSSDB_ERROR`); −6 is not used.
 
 ## Errors
 
@@ -98,7 +99,9 @@ typedef struct archrpc_error_info {
 archrpc_status archrpc_host_error(archrpc_host *host, archrpc_error_info *out_info);
 ```
 
-The message stays valid until the next export the same thread calls on the host. `archrpc_host_error` works on a poisoned host: it is how the caller reads why.
+The message stays valid until the next export the same thread calls on the host. Every export but `archrpc_host_error` clears the thread's record when it starts, so after a success the record reads status 0 with an empty message. `archrpc_host_error` works on a poisoned host: it is how the caller reads why.
+
+**Open failures.** A failed `archrpc_open` has no host to keep its record in. `archrpc_host_error` with a null `host` reads the calling thread's last `archrpc_open` outcome instead, valid until that thread's next `archrpc_open`. This is the one export where a null handle is not `ARCHRPC_INVALID_ARGUMENT`.
 
 ## Panics and poisoning
 
@@ -121,14 +124,25 @@ typedef struct archrpc_open_options {
 archrpc_status archrpc_open(const archrpc_open_options *options, archrpc_host **out_host);
 archrpc_status archrpc_close(archrpc_host *host);
 archrpc_status archrpc_methods(archrpc_host *host, archrpc_method_info *methods, uint32_t capacity, uint32_t *out_count);
+
+typedef struct archrpc_method_info {
+    uint32_t size;
+    uint32_t kind;               /* ARCHRPC_UNARY (1), ARCHRPC_SERVER_STREAMING (2), ARCHRPC_CLIENT_STREAMING (3) */
+    const uint8_t *path;         /* /<package>.<Service>/<method>, UTF-8 */
+    uint64_t path_len;
+    uint32_t command;            /* 1 for an @command method, else 0 */
+    uint32_t reserved;
+} archrpc_method_info;
 ```
 
-`archrpc_methods` lists the service's methods (`path`, `kind`: unary 1, server-streaming 2, client-streaming 3, and `command`, 1 for an `@command` method), so the C# side can check that the library serves the contract it expects before the first call. The paths stay valid until the host is closed.
+- **Threads.** The host runs its service on one runtime thread: `threads` must be 0 or 1, and anything larger is `ARCHRPC_INVALID_ARGUMENT`. A later minor version may serve more.
+
+`archrpc_methods` lists the service's methods (`path`, `kind`: unary 1, server-streaming 2, client-streaming 3, and `command`, 1 for an `@command` method), so the C# side can check that the library serves the contract it expects before the first call. It writes up to `capacity` entries, at a stride of the library's `sizeof(archrpc_method_info)`, and sets `*out_count` to the number of methods, which may be more than `capacity`: a caller passes capacity 0 to learn the count. The paths stay valid until the host is closed.
 
 ## Calls
 
 ```c
-typedef struct archrpc_call_start {
+typedef struct archrpc_call_options {
     uint32_t size;
     uint32_t flags;              /* ARCHRPC_HAS_DEADLINE (1), ARCHRPC_HAS_IDEMPOTENCY_KEY (2) */
     uint64_t tag;                /* the caller's value, returned in every completion of this call */
@@ -151,16 +165,17 @@ typedef struct archrpc_call_start {
     uint64_t tenant_len;
     const uint8_t *cell;
     uint64_t cell_len;
-} archrpc_call_start;
+} archrpc_call_options;
 
 archrpc_status archrpc_call_start(archrpc_host *host, const uint8_t *path, uint64_t path_len,
-                                  const archrpc_call_start *start, archrpc_call **out_call);
+                                  const archrpc_call_options *options, archrpc_call **out_call);
 archrpc_status archrpc_call_send(archrpc_call *call, const uint8_t *message, uint64_t message_len);
 archrpc_status archrpc_call_close(archrpc_call *call);
 archrpc_status archrpc_call_cancel(archrpc_call *call);
 archrpc_status archrpc_call_release(archrpc_call *call);
 ```
 
+- **Names.** The options struct is `archrpc_call_options`, not `archrpc_call_start`: C gives a typedef and a function one namespace, so the two can't share a name.
 - **One call** is one RPC, as one HTTP/2 stream is ([ARCH RPC Format](ARCH-RPC-Format#request)). The caller sends its messages with `archrpc_call_send`, each one cxw record with no length prefix, and ends them with `archrpc_call_close`. Unary and server-streaming calls send exactly one message.
 - **Metadata** is checked as the HTTP/2 server checks its header fields: a field that would be dropped there is dropped here, with the same rules ([Metadata](ARCH-RPC-Format#metadata)). The handler gets the same `CallContext`.
 - **The deadline** is the time `archrpc_call_start` was called plus `deadline_ns`, on the library's monotonic clock. The client applies its minimum budget before it calls `archrpc_call_start`, so a refused call never crosses the ABI.

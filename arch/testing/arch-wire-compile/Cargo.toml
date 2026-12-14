@@ -22,6 +22,10 @@ contract-kernel-wire = { package = "arch-wire-compile-kernel-wire", path = "../a
 contract-sample = { package = "arch-wire-compile-sample", path = "../arch-wire-compile-sample" }
 
 [dev-dependencies]
+# The rpc-ffi/1 exports, called directly in tests/ffi.rs (ARCH 8).
+arch-rpc-ffi = { path = "../../crates/arch-rpc-ffi" }
+# rpc-ffi/1's snapshot compatibility check, tests/ffi_golden.rs (ARCH 8).
+crossdb-abigen = { path = "../../../crossdb/testing/crossdb-abigen" }
 arch-http = { path = "../../crates/arch-http" }
 arch-rpc = { path = "../../crates/arch-rpc" }
 crossdb-rt = { path = "../../../crossdb/crates/crossdb-rt" }
