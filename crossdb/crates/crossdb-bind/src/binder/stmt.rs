@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crossdb_catalog::{
     Check, Column as CatColumn, ElementTable, Endpoint, ForeignKey, Generated, Ident, Index, Key,
-    Label, Name, Property, PropertyGraph, QueryPath, Table,
+    Label, Name, Property, PropertyGraph, QueryPath, Table, TableModel,
 };
 use crossdb_crossql::ast::{self, ColumnConstraint, ColumnOption, TableConstraintKind};
 use crossdb_crossql::keywords::Kw;
@@ -823,7 +823,102 @@ impl Binder<'_> {
                 self.table_constraint(*k, &mut t)?;
             }
         }
+        self.table_options(ct, &mut t)?;
+        self.check_key_value(&t, span)?;
         Ok(t)
+    }
+
+    /// `WITH (name = value, ...)` (DB 18 decisions 236, 253 and 256): only `MODEL`, once, as `RELATIONAL` or
+    /// `KEY_VALUE`; any other name or value, or a repeated option, is `CQ-DDL-0011`. Names and values are matched as
+    /// identifiers, so `model = key_value` is the same.
+    fn table_options(&self, ct: &ast::CreateTable, t: &mut Table) -> Result<()> {
+        let mut seen = false;
+        for o in &ct.options {
+            let at = Span::new(o.name.span.start, o.value.span.end);
+            if !Ident::new("MODEL").matches(&ident(&o.name)) {
+                return Err(self.err(
+                    Code::Ddl0011,
+                    o.name.span,
+                    format!(
+                        "{} isn't a table option: WITH takes MODEL = RELATIONAL or KEY_VALUE",
+                        ident(&o.name)
+                    ),
+                ));
+            }
+            if seen {
+                return Err(self.err(Code::Ddl0011, at, "MODEL is given twice"));
+            }
+            seen = true;
+            let v = ident(&o.value);
+            t.model = if Ident::new("RELATIONAL").matches(&v) {
+                TableModel::Relational
+            } else if Ident::new("KEY_VALUE").matches(&v) {
+                TableModel::KeyValue
+            } else {
+                return Err(self.err(
+                    Code::Ddl0011,
+                    o.value.span,
+                    format!("{v} isn't a table model: MODEL takes RELATIONAL or KEY_VALUE"),
+                ));
+            };
+        }
+        Ok(())
+    }
+
+    /// `CQ-DDL-0010` when `t` is a `KEY_VALUE` table (DB 18 decision 252): it has no UIDs, which indexes and graph
+    /// adjacency name rows by.
+    fn not_key_value(&self, t: &Table, span: Span, what: &str) -> Result<()> {
+        if t.model == TableModel::KeyValue {
+            return Err(self.err(
+                Code::Ddl0010,
+                span,
+                format!("KEY_VALUE table {} {what}", t.name),
+            ));
+        }
+        Ok(())
+    }
+
+    /// A `KEY_VALUE` table's limits (DB 18 decisions 252 and 255): a primary key, no `UNIQUE` constraint and no
+    /// business key other than the primary key's columns (`CQ-DDL-0010`).
+    pub(super) fn check_key_value(&self, t: &Table, span: Span) -> Result<()> {
+        if t.model != TableModel::KeyValue {
+            return Ok(());
+        }
+        let Some(pk) = &t.primary_key else {
+            return Err(self.err(
+                Code::Ddl0010,
+                span,
+                format!("KEY_VALUE table {} needs a PRIMARY KEY", t.name),
+            ));
+        };
+        let same = |cols: &[usize]| {
+            let mut a = cols.to_vec();
+            let mut b = pk.columns.clone();
+            a.sort_unstable();
+            b.sort_unstable();
+            a == b
+        };
+        if t.unique.iter().any(|k| !same(&k.columns)) {
+            return Err(self.err(
+                Code::Ddl0010,
+                span,
+                format!(
+                    "KEY_VALUE table {} takes no UNIQUE constraint beyond its primary key",
+                    t.name
+                ),
+            ));
+        }
+        if t.rule5.business_keys.iter().any(|k| !same(&k.columns)) {
+            return Err(self.err(
+                Code::Ddl0010,
+                span,
+                format!(
+                    "KEY_VALUE table {} takes no business key other than its primary key",
+                    t.name
+                ),
+            ));
+        }
+        Ok(())
     }
 
     /// Checks that `CREATE TABLE` may create `t` (`CQ-DDL-0001`).
@@ -927,6 +1022,7 @@ impl Binder<'_> {
 
     pub fn create_index(&mut self, c: &ast::CreateIndex) -> Result<Ddl> {
         let t = self.table_named(&c.table)?;
+        self.not_key_value(&t, c.table.span, "takes no index")?;
         let mut columns = Vec::new();
         for (n, asc) in &c.columns {
             columns.push((self.table_column(&t, n)?, asc.unwrap_or(true)));
@@ -1078,6 +1174,7 @@ impl Binder<'_> {
 
     fn vertex_table(&mut self, v: &ast::VertexTable) -> Result<ElementTable> {
         let t = self.table_named(&v.table)?;
+        self.not_key_value(&t, v.table.span, "can't be a vertex table")?;
         let alias = v
             .alias
             .as_ref()
@@ -1178,6 +1275,7 @@ impl Binder<'_> {
         vertices: &[ElementTable],
     ) -> Result<ElementTable> {
         let t = self.table_named(&e.table)?;
+        self.not_key_value(&t, e.table.span, "can't be an edge table")?;
         let alias = e
             .alias
             .as_ref()
@@ -1418,6 +1516,7 @@ impl Binder<'_> {
                 }
             }
         }
+        self.check_key_value(&t, n.span)?;
         self.need(
             ObjectRef::Table(old.name.to_string()),
             Action::Alter,

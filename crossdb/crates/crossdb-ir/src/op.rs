@@ -477,6 +477,10 @@ word_enum!(
     OnCommit { Preserve = "preserve", Delete = "delete" }
 );
 word_enum!(
+    /// `CreateTable`'s `model`, for a table that isn't relational (DB 18, JAM-745).
+    TableModel { KeyValue = "key-value" }
+);
+word_enum!(
     /// `Transaction`'s `action`.
     TxnAction { Start = "start", Commit = "commit", Rollback = "rollback", Savepoint = "savepoint", Release = "release", Set = "set" }
 );
@@ -840,6 +844,8 @@ pub enum Op {
         on_commit: Option<OnCommit>,
         columns: Vec<String>,
         constraints: Vec<String>,
+        /// `WITH (MODEL = KEY_VALUE)`; `None` for a relational table.
+        model: Option<TableModel>,
     },
     AlterTable {
         table: QName,

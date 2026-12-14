@@ -38,6 +38,8 @@ codes! {
     Ddl0007 "CQ-DDL-0007" "42710" "document" "a JSON Schema with this $id already exists";
     Ddl0008 "CQ-DDL-0008" "2BP01" "document" "a column declares the JSON Schema: DROP JSON SCHEMA refuses";
     Ddl0009 "CQ-DDL-0009" "42804" "document" "JSON SCHEMA is only for a DOCUMENT or JSON column";
+    Ddl0010 "CQ-DDL-0010" "42P16" "relational" "a KEY_VALUE table has only its primary key and values: it needs a PRIMARY KEY, and takes no index, no UNIQUE constraint or business key beyond its key, and no part in a property graph";
+    Ddl0011 "CQ-DDL-0011" "22023" "relational" "an unknown or repeated table option, or an unknown MODEL: WITH takes MODEL = RELATIONAL or KEY_VALUE";
     Dial0001 "CQ-DIAL-0001" "0A000" "-" "this CrossQL version doesn't exist; DIALECT CROSSQL 1 is the only version";
     Dial0002 "CQ-DIAL-0002" "0A000" "-" "the T-SQL dialect isn't available yet (DB 50)";
     Dml0001 "CQ-DML-0001" "42601" "relational" "INSERT has a different number of values than target columns";

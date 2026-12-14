@@ -43,6 +43,12 @@ impl Lowerer<'_> {
                         }),
                         columns: columns.clone(),
                         constraints: constraints.clone(),
+                        model: match table.model {
+                            crossdb_catalog::TableModel::Relational => None,
+                            crossdb_catalog::TableModel::KeyValue => {
+                                Some(crossdb_ir::op::TableModel::KeyValue)
+                            }
+                        },
                     },
                     inputs,
                 )

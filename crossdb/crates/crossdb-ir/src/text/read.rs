@@ -14,8 +14,8 @@ use crate::op::{
     Access, AggCall, ApplyKind, Behavior, Direction, FillMode, Frame, FrameBound, FrameExclude,
     FrameUnits, JoinKind, JtCol, MatchMode, MergeAction, MergeWhen, OnCommit, Op, OutItem,
     PathSelect, PatternMode, PivotCell, QName, Quotes, RecCycle, RecSearch, RowPattern,
-    RowsPerMatch, SampleMethod, SessionAction, SetKind, SetMap, SortKey, TableOnError, TxnAction,
-    UnpivotGroup, WinCall, Wrapper,
+    RowsPerMatch, SampleMethod, SessionAction, SetKind, SetMap, SortKey, TableModel, TableOnError,
+    TxnAction, UnpivotGroup, WinCall, Wrapper,
 };
 use crossdb_types::ty::Type;
 use crossdb_types::value::{Value, parse_element};
@@ -1414,6 +1414,10 @@ impl Reader {
                     .transpose()?;
                 let columns = self.strings(f.req("columns")?)?;
                 let constraints = self.strings(f.req("constraints")?)?;
+                let model = f
+                    .opt("model")
+                    .map(|c| self.word_of(c, TableModel::from_word, "table model"))
+                    .transpose()?;
                 Op::CreateTable {
                     table,
                     temporary,
@@ -1422,6 +1426,7 @@ impl Reader {
                     on_commit,
                     columns,
                     constraints,
+                    model,
                 }
             }
             "AlterTable" => {

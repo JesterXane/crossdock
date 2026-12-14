@@ -322,7 +322,7 @@ A negative `MAX DEPTH` is `CQ-HIER-0002`, and an operand that isn't a `HIERARCHY
 
 ## Schema definition
 
-`CREATE`, `ALTER` and `DROP` cover tables, indexes, property graphs, schemas and [JSON Schemas](#json-schemas). A table is created with `CREATE TABLE name (elements)`, where the elements are columns (with `DEFAULT`, `GENERATED`, `COLLATE` and constraints) and table constraints (`PRIMARY KEY`, `UNIQUE`, `FOREIGN KEY`, `CHECK`).
+`CREATE`, `ALTER` and `DROP` cover tables, indexes, property graphs, schemas and [JSON Schemas](#json-schemas). A table is created with `CREATE TABLE name (elements)`, optionally with [table options](#key-value-tables), where the elements are columns (with `DEFAULT`, `GENERATED`, `COLLATE` and constraints) and table constraints (`PRIMARY KEY`, `UNIQUE`, `FOREIGN KEY`, `CHECK`).
 
 ### Temporary tables
 
@@ -366,9 +366,19 @@ DB 18 (JAM-745) adds JSON Schema Draft 2020-12 ([Core](https://json-schema.org/d
 - `DROP JSON SCHEMA [IF EXISTS] '<$id>'` removes a schema. An unknown `$id` is `CQ-NAME-0006`, unless `IF EXISTS` is given. A schema that a column declares can't be dropped: `CQ-DDL-0008`.
 - `JSON_SCHEMA_VALID(s, v)` returns whether the `DOCUMENT` or `JSON` value `v` matches the schema `s` (decision 228): true or false, or NULL when either argument is NULL. When `s` starts with `{` (after white space), it is the schema's JSON text; otherwise it is a registered `$id`. An invalid or unknown schema is `CQ-DDL-0006`. A stored filter can't use it until its rule 19 conditions are met.
 
+### Key-value tables
+
+DB 18 (JAM-745) adds table options to CrossQL 1 as a minor revision: `CREATE TABLE t (elements) WITH (MODEL = KEY_VALUE)` makes a **key-value table** (decisions 53, 236 and 253 to 256). `WITH` was already a keyword. `MODEL`, `RELATIONAL` and `KEY_VALUE` are not keywords: the grammar reads `WITH (name = name, …)` and the binder checks the words, matched as identifiers (so `model = key_value` is the same).
+
+- `WITH` comes after the element list and before `ON COMMIT`, in the pipe `CREATE TABLE` too.
+- The only option is `MODEL`, given at most once: `RELATIONAL` (the default, the same as no `WITH`) or `KEY_VALUE`. Any other option name or model, or a repeated option, is `CQ-DDL-0011` (22023).
+- A key-value table's rows are stored in one B+tree clustered by its primary key, with no UID and no Locator entry (wiki [CrossDB Storage Format](CrossDB-Storage-Format), leaf kind 7). So it has only its key and its values (decision 252): it needs a `PRIMARY KEY`, and a `UNIQUE` constraint or `BUSINESS KEY` on other columns than the primary key's, a `CREATE INDEX` on it, and its use as a vertex or edge table of a property graph are `CQ-DDL-0010` (42P16). An `ALTER TABLE` that would break these rules is refused the same way. `CHECK`, `NOT NULL`, `JSON SCHEMA` and foreign keys from the table are allowed.
+- It is queried with the ordinary forms (decision 236): `FROM kv |> WHERE k = $1` is a get and a key-range `WHERE` is a scan, both read through the primary key [access path](#access-paths). `INSERT`, `UPDATE` and `DELETE` work as on any table. A put that inserts or replaces in one step comes with the pipe `UPSERT` step (JAM-1057, planned).
+- The storage is `crossdb-table`'s `KvTable` (wiki CrossDB Architecture, "Key-value tables"). The executor's in-memory tables run a key-value table like any table; the durable executor path over `crossdb-table` comes with JAM-1057 (planned).
+
 ### The pipe CREATE TABLE
 
-`query |> CREATE [OR REPLACE] [TEMPORARY] TABLE [IF NOT EXISTS] t [(elements)] [ON COMMIT ...]` creates t and fills it with the query's rows. The columns come from the input. The optional list declares, for input columns, the stored type and column options, and adds table constraints; each column it lists must be an input column (`CQ-DDL-0005`), and its values are assigned as `INSERT` assigns them. The new table follows rule 5 like any other.
+`query |> CREATE [OR REPLACE] [TEMPORARY] TABLE [IF NOT EXISTS] t [(elements)] [WITH (options)] [ON COMMIT ...]` creates t and fills it with the query's rows. The columns come from the input. The optional list declares, for input columns, the stored type and column options, and adds table constraints; each column it lists must be an input column (`CQ-DDL-0005`), and its values are assigned as `INSERT` assigns them. The new table follows rule 5 like any other.
 
 ## Transactions and sessions
 
@@ -610,6 +620,8 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-DDL-0007` | `42710` | run | document | a JSON Schema with this $id already exists |
 | `CQ-DDL-0008` | `2BP01` | run | document | a column declares the JSON Schema: DROP JSON SCHEMA refuses |
 | `CQ-DDL-0009` | `42804` | bind | document | JSON SCHEMA is only for a DOCUMENT or JSON column |
+| `CQ-DDL-0010` | `42P16` | bind | relational | a KEY_VALUE table has only its primary key and values: it needs a PRIMARY KEY, and takes no index, no UNIQUE constraint or business key beyond its key, and no part in a property graph |
+| `CQ-DDL-0011` | `22023` | bind | relational | an unknown or repeated table option, or an unknown MODEL: WITH takes MODEL = RELATIONAL or KEY_VALUE |
 | `CQ-DIAL-0001` | `0A000` | bind | - | this CrossQL version doesn't exist; DIALECT CROSSQL 1 is the only version |
 | `CQ-DIAL-0002` | `0A000` | bind | - | the T-SQL dialect isn't available yet (DB 50) |
 | `CQ-DML-0001` | `42601` | bind | relational | INSERT has a different number of values than target columns |
@@ -1120,7 +1132,7 @@ PipeOperator ::= 'SELECT' SetQuantifier? SelectList
                | 'TEE' (Subpipeline (',' Subpipeline)*)?
                | 'FORK' Subpipeline (',' Subpipeline)*
                | 'FINISH'
-               | 'CREATE' CreateTableHead ('(' TableElement (',' TableElement)* ')')? OnCommit?
+               | 'CREATE' CreateTableHead ('(' TableElement (',' TableElement)* ')')? TableOptions? OnCommit?
                | 'INSERT' 'INTO' Name ('(' IdentifierList ')')?
                | 'EXPORT' 'DATA' 'TO' (StringLiteral | PARAMETER | '?') 'FORMAT' FileFormatName 'OVERWRITE'? ('COMPRESSION' Identifier)?
 /* A file format name, checked by the binder against DB 85's list. JSON is a keyword elsewhere, so it is listed. */
@@ -1174,12 +1186,12 @@ A JSON Schema (DB 18, JAM-745) is registered by its text and named by its own $i
 JSON SCHEMA constraint names a registered $id, and DROP JSON SCHEMA names one too.
 
 ```ebnf
-CreateStatement ::= 'CREATE' ( TemporaryWord? 'TABLE' IfNotExists? Name '(' TableElement (',' TableElement)* ')' OnCommit?
+CreateStatement ::= 'CREATE' ( TemporaryWord? 'TABLE' IfNotExists? Name '(' TableElement (',' TableElement)* ')' TableOptions? OnCommit?
                              | 'UNIQUE' 'INDEX' IndexRest
                              | 'INDEX' IndexRest
                              | 'PROPERTY' 'GRAPH' ('TYPE' GraphTypeRest | (IfNotExists CatalogName | NewGraphName) (PropertyGraphTables | GqlGraphSpecification))
                              | 'GRAPH' ('TYPE' GraphTypeRest | (IfNotExists CatalogName | NewGraphName) GqlGraphSpecification)
-                             | 'OR' 'REPLACE' ( TemporaryWord? 'TABLE' Name '(' TableElement (',' TableElement)* ')' OnCommit?
+                             | 'OR' 'REPLACE' ( TemporaryWord? 'TABLE' Name '(' TableElement (',' TableElement)* ')' TableOptions? OnCommit?
                                               | 'PROPERTY'? 'GRAPH' ('TYPE' CatalogName GraphTypeSource | NewGraphName GqlGraphSpecification) )
                              | 'SCHEMA' IfNotExists? SchemaPath
                              | 'JSON' 'SCHEMA' IfNotExists? CHARACTER_STRING )
@@ -1190,6 +1202,10 @@ CreateTableHead ::= TemporaryWord? 'TABLE' IfNotExists? Name
                   | 'OR' 'REPLACE' TemporaryWord? 'TABLE' Name
 TemporaryWord ::= 'TEMPORARY' | 'TEMP'
 OnCommit ::= 'ON' 'COMMIT' ('PRESERVE' | 'DELETE') 'ROWS'
+/* Table options (DB 18, JAM-745): WITH (MODEL = RELATIONAL | KEY_VALUE). The binder checks the option names and
+   values, so neither MODEL nor KEY_VALUE is a keyword. */
+TableOptions ::= 'WITH' '(' TableOption (',' TableOption)* ')'
+TableOption ::= Identifier '=' Identifier
 /* The name of a graph being created, right after GRAPH: there TYPE is the keyword (CREATE GRAPH TYPE), so a graph
    named type needs quotes. TYPE is a name everywhere else. */
 NewGraphName ::= (Identifier - 'TYPE') ('.' Identifier)* | '/' Identifier ('/' Identifier)*
@@ -1862,3 +1878,4 @@ DB 36 (JAM-763) built CrossQL 1's semantic analysis, in `crossdb/crates/crossdb-
 | CrossQL 1, minor revision | ORM 3 (JAM-960) | [Rule 5 declarations](#rule-5-declarations): `BUSINESS KEY`, `FUNCTIONAL DEPENDENCY`, `MULTIVALUED DEPENDENCY`, `JOIN DEPENDENCY` and `PATH` table constraints, and the `NULLABLE REASON` and `ATOMIC REASON` column options. New non-reserved words: `ATOMIC`, `BUSINESS`, `DEPENDENCY`, `FUNCTIONAL`, `MULTIVALUED`, `NULLABLE`, `REASON`. Corpus file `ddl-02.cqc`. |
 | CrossQL 1, minor revision | DB 46 (JAM-773) | [Plans and EXPLAIN](#plans-and-explain): `EXPLAIN [ANALYZE]`, `SET SESSION SCAN POLICY FORBID \| ALLOW`, `PATH … ALLOW SCAN '…'`, the `plan` stage and `CQ-PLAN-0001` to `CQ-PLAN-0004`. New non-reserved words: `ALLOW`, `ANALYZE`, `EXPLAIN`, `FORBID`, `POLICY`, `SCAN`. Corpus file `plan-01.cqc`. |
 | CrossQL 1, minor revision | DB 18 (JAM-745) | [JSON Schemas](#json-schemas): `CREATE JSON SCHEMA`, `DROP JSON SCHEMA`, the `JSON SCHEMA` column constraint and `JSON_SCHEMA_VALID`; codes `CQ-DDL-0006` to `CQ-DDL-0009`, `CQ-DML-0009` and `CQ-NAME-0006`. No new words. |
+| CrossQL 1, minor revision | DB 18 (JAM-745) | [Key-value tables](#key-value-tables): `WITH (MODEL = RELATIONAL \| KEY_VALUE)` on `CREATE TABLE`; codes `CQ-DDL-0010` and `CQ-DDL-0011`. No new words. Corpus file `ddl-04.cqc`. |

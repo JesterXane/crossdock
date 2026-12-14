@@ -1,0 +1,4 @@
+crossdb-ir-text 2
+%1 = CreateTable table(sessions) columns('id TEXT NOT NULL', 'state DOCUMENT NOT NULL', 'expires TIMESTAMP') constraints('PRIMARY KEY (id)') model(key-value)
+  {card: 0..0}
+return %1

@@ -1255,6 +1255,7 @@ impl Printer<'_> {
                 on_commit,
                 columns,
                 constraints,
+                model,
             } => {
                 parts.push(format!("table({table})"));
                 flag(&mut parts, *temporary, "temporary");
@@ -1265,6 +1266,9 @@ impl Printer<'_> {
                 }
                 parts.push(format!("columns({})", self.strings(columns)));
                 parts.push(format!("constraints({})", self.strings(constraints)));
+                if let Some(m) = model {
+                    parts.push(format!("model({})", m.word()));
+                }
             }
             Op::AlterTable { table, actions } => {
                 field(&mut parts, "table", table.to_string());

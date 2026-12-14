@@ -1201,8 +1201,17 @@ pub struct CreateTable {
     pub if_not_exists: bool,
     pub name: Name,
     pub elements: Vec<TableElement>,
+    /// `WITH (name = value, ...)`, in written order (DB 18, JAM-745); empty without `WITH`.
+    pub options: Vec<TableOption>,
     /// `ON COMMIT PRESERVE ROWS` (`Some(true)`) or `DELETE ROWS`.
     pub on_commit_preserve: Option<bool>,
+}
+
+/// One table option, `name = value`, such as `MODEL = KEY_VALUE`. The binder checks both words.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableOption {
+    pub name: Ident,
+    pub value: Ident,
 }
 
 #[derive(Debug, Clone, PartialEq)]

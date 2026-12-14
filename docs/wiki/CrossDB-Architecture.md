@@ -1037,6 +1037,19 @@ Tests: `crates/crossdb-exec/tests/graph.rs` (each direction, filters, bounded an
 
 An insert probes with no writer (the record names page 0) for its unique and size checks, then writes the chains. An update reads the old row's chains as it decodes it, checks the new row, then writes the new chains and frees the old ones. A delete frees the row's chains. A rolled-back write leaves no chain allocated and the old chain in place (`crates/crossdb-table/tests/documents.rs`). Recovery redoes `DOC` format and rewrite records and undoes a rewrite (`crates/crossdb-recovery/src/apply.rs`).
 
+### Key-value tables (DB 18)
+
+A table created `WITH (MODEL = KEY_VALUE)` (wiki CrossDB-CrossQL-Reference, "Key-value tables") is stored as one B+tree of leaf kind 7 and object kind 7 (wiki CrossDB-Storage-Format; decisions 236 and 251). An entry's key is the primary key's `row-key/1` bytes, and its value is the whole row's `row-record/2` body. There is no UID and no Locator entry. Documents that don't fit overflow to `DOC` chains, as in any table.
+
+| Part | Where | What it does |
+| -- | -- | -- |
+| Leaf kind | `crates/crossdb-page/src/btree.rs:119` (`LeafKind::KeyValue`), `crates/crossdb-access/src/directory.rs` (`ObjectKind::KeyValue`) | Kind 7: a variable-length key and no fixed part. Golden file `key-value-leaf-4k.page`. |
+| Storage | `crates/crossdb-table/src/kv.rs` (`KvTable`, `KvScan`) | `get`, `insert` (refuses a present key with `Unique`), `put` (inserts or replaces, and returns whether it replaced), `delete` and `scan` over a key range, forward or backward. A write checks the row (`NOT NULL`, types), probes its size before any chain is written, and frees the old row's chains on replace and delete. |
+| DDL | `crates/crossdb-bind/src/binder/stmt.rs:834` (`table_options`), `:870` (`not_key_value`), `:883` (`check_key_value`) | Reads the table options and refuses what a key-value table can't have (decision 252): no primary key, a unique or business key beyond the primary key, an index, and vertex or edge use (`CQ-DDL-0010`); an unknown option or model, or a repeated option (`CQ-DDL-0011`). `ALTER TABLE` is checked again. |
+| Catalog and IR | `crates/crossdb-catalog/src/object.rs` (`TableModel`), `crates/crossdb-ir/src/op.rs` (`CreateTable.model`) | The catalog records the model; the IR's `CreateTable` prints `model(key-value)` (golden file `ddl-17.cxir`). |
+
+A get or a key range plans as the primary key's index seek or range (`crates/crossdb-exec/tests/key_value.rs`). Tests: `crates/crossdb-table/tests/kv.rs` (a random workload against a model through rollbacks and a crash, key ranges both ways, a collated key, `DOC` chains freed, row checks, kinds not confused) and the corpus file `ddl-04.cqc`. A put statement waits for Lane B's `UPSERT` (planned).
+
 ## Embedded mode: the C ABI (DB 27)
 
 CrossDB runs inside a host process through one shared library built from `crates/crossdb-ffi`: `libcrossdb.so` on Linux and `crossdb.dll` on Windows. Its interface is `c-abi/1`, specified in full on [CrossDB-C-ABI](CrossDB-C-ABI). This section shows how the code is laid out.

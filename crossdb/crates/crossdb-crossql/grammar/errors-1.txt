@@ -21,6 +21,8 @@ CQ-DDL-0006 42P17 run document a JSON Schema isn't valid: it fails its meta-sche
 CQ-DDL-0007 42710 run document a JSON Schema with this $id already exists
 CQ-DDL-0008 2BP01 run document a column declares the JSON Schema: DROP JSON SCHEMA refuses
 CQ-DDL-0009 42804 bind document JSON SCHEMA is only for a DOCUMENT or JSON column
+CQ-DDL-0010 42P16 bind relational a KEY_VALUE table has only its primary key and values: it needs a PRIMARY KEY, and takes no index, no UNIQUE constraint or business key beyond its key, and no part in a property graph
+CQ-DDL-0011 22023 bind relational an unknown or repeated table option, or an unknown MODEL: WITH takes MODEL = RELATIONAL or KEY_VALUE
 CQ-DIAL-0001 0A000 bind - this CrossQL version doesn't exist; DIALECT CROSSQL 1 is the only version
 CQ-DIAL-0002 0A000 bind - the T-SQL dialect isn't available yet (DB 50)
 CQ-DML-0001 42601 bind relational INSERT has a different number of values than target columns

@@ -721,6 +721,16 @@ impl<'a> Printer<'a> {
             });
             self.w(")");
         }
+        if !t.options.is_empty() {
+            self.kw(Kw::With);
+            self.w("(");
+            self.comma(&t.options, |p, o| {
+                p.ident(&o.name);
+                p.w("=");
+                p.ident(&o.value);
+            });
+            self.w(")");
+        }
         if let Some(preserve) = t.on_commit_preserve {
             self.kws(&[Kw::On, Kw::Commit]);
             self.kw(if preserve { Kw::Preserve } else { Kw::Delete });

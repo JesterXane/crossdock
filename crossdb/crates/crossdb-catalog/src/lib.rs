@@ -20,7 +20,7 @@ pub use memory::{CatalogError, JsonSchemaCompiler, MemoryCatalog};
 pub use name::{Ident, Name};
 pub use object::{
     Check, Column, ElementTable, Endpoint, ForeignKey, Generated, Index, JsonSchema, Key, Label,
-    Property, PropertyGraph, QueryPath, Rule5, Table,
+    Property, PropertyGraph, QueryPath, Rule5, Table, TableModel,
 };
 
 /// What the binder reads from a catalog. Every method is a lookup by name; nothing changes the catalog.

@@ -251,7 +251,7 @@ PipeOperator ::= 'SELECT' SetQuantifier? SelectList
                | 'TEE' (Subpipeline (',' Subpipeline)*)?
                | 'FORK' Subpipeline (',' Subpipeline)*
                | 'FINISH'
-               | 'CREATE' CreateTableHead ('(' TableElement (',' TableElement)* ')')? OnCommit?
+               | 'CREATE' CreateTableHead ('(' TableElement (',' TableElement)* ')')? TableOptions? OnCommit?
                | 'INSERT' 'INTO' Name ('(' IdentifierList ')')?
                | 'EXPORT' 'DATA' 'TO' (StringLiteral | PARAMETER | '?') 'FORMAT' FileFormatName 'OVERWRITE'? ('COMPRESSION' Identifier)?
 /* A file format name, checked by the binder against DB 85's list. JSON is a keyword elsewhere, so it is listed. */
@@ -299,12 +299,12 @@ TruncateStatement ::= 'TRUNCATE' 'TABLE'? Name
    A JSON Schema (DB 18, JAM-745) is registered by its text and named by its own $id; a DOCUMENT or JSON column's
    JSON SCHEMA constraint names a registered $id, and DROP JSON SCHEMA names one too. */
 
-CreateStatement ::= 'CREATE' ( TemporaryWord? 'TABLE' IfNotExists? Name '(' TableElement (',' TableElement)* ')' OnCommit?
+CreateStatement ::= 'CREATE' ( TemporaryWord? 'TABLE' IfNotExists? Name '(' TableElement (',' TableElement)* ')' TableOptions? OnCommit?
                              | 'UNIQUE' 'INDEX' IndexRest
                              | 'INDEX' IndexRest
                              | 'PROPERTY' 'GRAPH' ('TYPE' GraphTypeRest | (IfNotExists CatalogName | NewGraphName) (PropertyGraphTables | GqlGraphSpecification))
                              | 'GRAPH' ('TYPE' GraphTypeRest | (IfNotExists CatalogName | NewGraphName) GqlGraphSpecification)
-                             | 'OR' 'REPLACE' ( TemporaryWord? 'TABLE' Name '(' TableElement (',' TableElement)* ')' OnCommit?
+                             | 'OR' 'REPLACE' ( TemporaryWord? 'TABLE' Name '(' TableElement (',' TableElement)* ')' TableOptions? OnCommit?
                                               | 'PROPERTY'? 'GRAPH' ('TYPE' CatalogName GraphTypeSource | NewGraphName GqlGraphSpecification) )
                              | 'SCHEMA' IfNotExists? SchemaPath
                              | 'JSON' 'SCHEMA' IfNotExists? CHARACTER_STRING )
@@ -315,6 +315,10 @@ CreateTableHead ::= TemporaryWord? 'TABLE' IfNotExists? Name
                   | 'OR' 'REPLACE' TemporaryWord? 'TABLE' Name
 TemporaryWord ::= 'TEMPORARY' | 'TEMP'
 OnCommit ::= 'ON' 'COMMIT' ('PRESERVE' | 'DELETE') 'ROWS'
+/* Table options (DB 18, JAM-745): WITH (MODEL = RELATIONAL | KEY_VALUE). The binder checks the option names and
+   values, so neither MODEL nor KEY_VALUE is a keyword. */
+TableOptions ::= 'WITH' '(' TableOption (',' TableOption)* ')'
+TableOption ::= Identifier '=' Identifier
 /* The name of a graph being created, right after GRAPH: there TYPE is the keyword (CREATE GRAPH TYPE), so a graph
    named type needs quotes. TYPE is a name everywhere else. */
 NewGraphName ::= (Identifier - 'TYPE') ('.' Identifier)* | '/' Identifier ('/' Identifier)*

@@ -78,9 +78,10 @@ fn key(k: i64) -> Vec<Option<Value>> {
 }
 
 type Model = BTreeMap<i64, Option<String>>;
+type Rows = Vec<Vec<Option<Value>>>;
 
 /// Every row of the table in key order, and in reverse.
-fn all(engine: &Engine, t: &KvTable) -> (Vec<Vec<Option<Value>>>, Vec<Vec<Option<Value>>>) {
+fn all(engine: &Engine, t: &KvTable) -> (Rows, Rows) {
     let r = engine.begin_read();
     let p = r.pages().unwrap();
     let fwd = t
@@ -96,7 +97,7 @@ fn all(engine: &Engine, t: &KvTable) -> (Vec<Vec<Option<Value>>>, Vec<Vec<Option
     (fwd, back)
 }
 
-fn rows_of(m: &Model) -> Vec<Vec<Option<Value>>> {
+fn rows_of(m: &Model) -> Rows {
     m.iter().map(|(k, v)| row(*k, v.as_deref())).collect()
 }
 
@@ -161,11 +162,14 @@ fn a_random_workload_matches_a_model_through_rollbacks_and_a_crash() {
                     }
                     1 => {
                         let r = t.insert(&mut w, &row(k, None));
-                        if next.contains_key(&k) {
-                            assert!(matches!(r, Err(TableError::Unique { index: None })));
-                        } else {
-                            r.unwrap();
-                            next.insert(k, None);
+                        match next.entry(k) {
+                            std::collections::btree_map::Entry::Occupied(_) => {
+                                assert!(matches!(r, Err(TableError::Unique { index: None })));
+                            }
+                            std::collections::btree_map::Entry::Vacant(e) => {
+                                r.unwrap();
+                                e.insert(None);
+                            }
                         }
                     }
                     _ => {

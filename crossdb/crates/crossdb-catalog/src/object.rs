@@ -122,6 +122,20 @@ pub struct Table {
     pub foreign_keys: Vec<ForeignKey>,
     pub checks: Vec<Check>,
     pub rule5: Rule5,
+    /// How the table's rows are stored: `WITH (MODEL = ...)` (DB 18 decisions 53, 236 and 252).
+    pub model: TableModel,
+}
+
+/// A table's storage model (DB 18, JAM-745).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TableModel {
+    /// An ordinary table: rows named by UIDs in a primary tree, with any indexes (decision 55). The default.
+    #[default]
+    Relational,
+    /// A key-value table: rows in one tree clustered by primary key, with no UIDs, so no secondary index, no
+    /// `UNIQUE` constraint or business key beyond the primary key and no use in a property graph (decisions 53, 251
+    /// and 252).
+    KeyValue,
 }
 
 impl Table {
@@ -137,6 +151,7 @@ impl Table {
             foreign_keys: Vec::new(),
             checks: Vec::new(),
             rule5: Rule5::default(),
+            model: TableModel::Relational,
         }
     }
 

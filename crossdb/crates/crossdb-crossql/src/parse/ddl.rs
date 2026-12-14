@@ -345,7 +345,7 @@ impl Parser<'_> {
     }
 
     /// `TemporaryWord? 'TABLE' IfNotExists? Name` (no IF NOT EXISTS after OR REPLACE), its elements (optional in
-    /// the pipe form) and `OnCommit?`.
+    /// the pipe form), `TableOptions?` and `OnCommit?`.
     fn create_table_body(
         &mut self,
         start: u32,
@@ -371,6 +371,20 @@ impl Parser<'_> {
             }
             self.expect_p(P::RParen)?;
         }
+        let mut options = Vec::new();
+        if self.eat_kw(Kw::With) {
+            self.expect_p(P::LParen)?;
+            loop {
+                let name = self.ident()?;
+                self.expect_p(P::Eq)?;
+                let value = self.ident()?;
+                options.push(TableOption { name, value });
+                if !self.eat_p(P::Comma) {
+                    break;
+                }
+            }
+            self.expect_p(P::RParen)?;
+        }
         let on_commit_preserve = if self.eat_kw(Kw::On) {
             self.expect_kw(Kw::Commit)?;
             let w = self.expect_one_of(&[Kw::Preserve, Kw::Delete])?;
@@ -386,6 +400,7 @@ impl Parser<'_> {
                 if_not_exists,
                 name,
                 elements,
+                options,
                 on_commit_preserve,
             },
             self.since(start),
