@@ -8,6 +8,7 @@ pub mod bisect;
 pub mod def;
 pub mod error;
 pub mod forecast;
+pub mod graph;
 pub mod journal;
 pub mod placement;
 pub mod schedule;
@@ -21,6 +22,7 @@ pub use def::{
 };
 pub use error::TableError;
 pub use forecast::{ForecastOptions, Forecaster, Holt, LeafForecast};
+pub use graph::{AdjacencyIds, EdgeSpec, Endpoint, Graph, GraphEdge};
 pub use journal::{Entry, EntryKind, Inverse, Journal, JournalOptions};
 pub use placement::{PlaceOptions, PlacementGroup, PlacementParent, Replaced};
 pub use schedule::{

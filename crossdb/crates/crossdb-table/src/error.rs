@@ -20,6 +20,9 @@ pub enum TableError {
     Value(ValueError),
     /// A NOT NULL column was given NULL (`NotNullViolation`).
     NotNull { column: String },
+    /// An edge names a node that does not exist, or a node that edges still name was deleted or re-keyed
+    /// (`ForeignKeyViolation`, decision 237).
+    ForeignKey { what: String },
     /// A row would repeat the primary key or a unique index's key (`UniqueViolation`). `index` is `None` for the
     /// primary key, else the index's position in the table.
     Unique { index: Option<usize> },
@@ -65,6 +68,7 @@ impl fmt::Display for TableError {
             TableError::NotNull { column } => {
                 write!(f, "column {column:?} is NOT NULL and was given NULL")
             }
+            TableError::ForeignKey { what } => write!(f, "{what}"),
             TableError::Unique { index: None } => {
                 write!(f, "the table already holds a row with this primary key")
             }
@@ -131,6 +135,7 @@ impl Diagnostic for TableError {
                 Code::InvalidArgument
             }
             TableError::NotNull { .. } => Code::NotNullViolation,
+            TableError::ForeignKey { .. } => Code::ForeignKeyViolation,
             TableError::Unique { .. } => Code::UniqueViolation,
             TableError::Decode(_) => Code::EncodingInvalid,
             TableError::Filter { error, .. }

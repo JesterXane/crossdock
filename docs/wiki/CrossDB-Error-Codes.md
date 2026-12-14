@@ -60,6 +60,7 @@ The source is `crossdb/errors.txt`; this page is generated from it by `crossdb-e
 | Name | SQLSTATE | Transient | Since | Meaning |
 | -- | -- | -- | -- | -- |
 | `NotNullViolation` | `23502` | no | JAM-738 | A NOT NULL column was given no value. |
+| `ForeignKeyViolation` | `23503` | no | JAM-745 | A row names a row that does not exist, or a row that others still name was removed. |
 | `UniqueViolation` | `23505` | no | JAM-738 | A row would duplicate a key that must be unique. |
 | `JsonSchemaViolation` | `23514` | no | JAM-745 | A document does not match the JSON Schema its column declares. |
 

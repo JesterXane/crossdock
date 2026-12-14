@@ -51,6 +51,7 @@ SqlJsonItemCannotBeCastToTargetType 2203G no JAM-745 A SQL/JSON item cannot be c
 
 class 23 CrossDbIntegrityException Integrity constraint violation
 NotNullViolation 23502 no JAM-738 A NOT NULL column was given no value.
+ForeignKeyViolation 23503 no JAM-745 A row names a row that does not exist, or a row that others still name was removed.
 UniqueViolation 23505 no JAM-738 A row would duplicate a key that must be unique.
 JsonSchemaViolation 23514 no JAM-745 A document does not match the JSON Schema its column declares.
 

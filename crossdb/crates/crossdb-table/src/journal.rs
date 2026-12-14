@@ -39,6 +39,7 @@ impl EntryKind {
             EntryKind::Job(JobKind::MergeDeltas) => "merge_deltas",
             EntryKind::Job(JobKind::Compress) => "compress",
             EntryKind::Job(JobKind::Replace) => "replace",
+            EntryKind::Job(JobKind::RebuildCsr) => "rebuild_csr",
             EntryKind::Undo => "undo",
             EntryKind::Switch(_) => "switch",
         }

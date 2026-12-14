@@ -131,6 +131,7 @@ impl Event {
             | Event::MvccPruned { .. }
             | Event::OnlineBuildDone { .. }
             | Event::BtreeSplitFallback { .. }
+            | Event::CsrRebuilt { .. }
             | Event::Decision { .. } => Severity::Info,
             Event::OnlineBuildAbandoned { .. } => Severity::Warn,
         }
@@ -404,6 +405,15 @@ mod tests {
                 splits: 1,
                 forecast: true,
                 per_million: 250,
+            },
+            Event::CsrRebuilt {
+                edge_table: 21,
+                direction: "out",
+                first: 4,
+                last: 90,
+                pages_written: 2,
+                pages_freed: 1,
+                delta_merged: 70,
             },
             Event::Decision {
                 id: 3,

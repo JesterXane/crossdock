@@ -58,6 +58,8 @@ public static class CrossDbCodes
     public const string SqlJsonItemCannotBeCastToTargetType = "SqlJsonItemCannotBeCastToTargetType";
     /// <summary>A NOT NULL column was given no value. (23502.)</summary>
     public const string NotNullViolation = "NotNullViolation";
+    /// <summary>A row names a row that does not exist, or a row that others still name was removed. (23503.)</summary>
+    public const string ForeignKeyViolation = "ForeignKeyViolation";
     /// <summary>A row would duplicate a key that must be unique. (23505.)</summary>
     public const string UniqueViolation = "UniqueViolation";
     /// <summary>A document does not match the JSON Schema its column declares. (23514.)</summary>
@@ -189,6 +191,7 @@ public static class CrossDbCodes
         [SqlJsonScalarRequired] = new("SqlJsonScalarRequired", "2203F", false, "A SQL/JSON path returned an object or array where a scalar is required."),
         [SqlJsonItemCannotBeCastToTargetType] = new("SqlJsonItemCannotBeCastToTargetType", "2203G", false, "A SQL/JSON item cannot be converted to the requested type."),
         [NotNullViolation] = new("NotNullViolation", "23502", false, "A NOT NULL column was given no value."),
+        [ForeignKeyViolation] = new("ForeignKeyViolation", "23503", false, "A row names a row that does not exist, or a row that others still name was removed."),
         [UniqueViolation] = new("UniqueViolation", "23505", false, "A row would duplicate a key that must be unique."),
         [JsonSchemaViolation] = new("JsonSchemaViolation", "23514", false, "A document does not match the JSON Schema its column declares."),
         [SerializationFailure] = new("SerializationFailure", "40001", true, "The transaction could not be serialized with concurrent ones and was rolled back."),

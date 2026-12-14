@@ -14,9 +14,14 @@
 //! - **Re-place** a placement-group region: the record with the highest tracker drift of at least `drift` (default
 //!   0.5) seen at least `drift_reads` times (default 8) starts the region (decision 175); at most one per wake. The
 //!   tracker then forgets the region's records and leaves, whose counts describe a layout that is gone.
+//! - **Rebuild a CSR region** of an adjacency index the scheduler was given ([`Scheduler::add_adjacency`]): when the
+//!   region's delta entries reach `csr_delta_ratio` of the neighbours its CSR pages hold (default 1/8), and at least
+//!   `csr_delta_min` (default 64), its lists are rewritten with the delta merged in (decisions 49 and 239). It emits
+//!   `graph.csr_rebuilt`.
 //!
 //! **Order** (decision 171): each due job's urgency is in periods (lower is sooner); compression and re-placement
-//! have a fixed low priority. Ties go to the job kind (pre-split, merge, re-place, compress), then the page ID.
+//! have a fixed low priority, as does a CSR rebuild. Ties go to the job kind (pre-split, merge, CSR rebuild, re-place,
+//! compress), then the page ID (for a CSR rebuild, the region's first source).
 //!
 //! **Wakeups** (decisions 169 and 174): the thread wakes at each forecast period's end, and when none has ended for
 //! `idle_timer` (default 10 seconds), and runs the due jobs while its token bucket allows.
@@ -37,10 +42,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crossdb_access::{Object, ObjectDirectory, ObjectKind, Pages, QuietMut, leaf_info};
+use crossdb_access::{Adjacency, Object, ObjectDirectory, ObjectKind, Pages, QuietMut, leaf_info};
 use crossdb_diag::Telemetry;
-use crossdb_diag::metrics::Gauge;
+use crossdb_diag::metrics::{Counter, Gauge};
 use crossdb_page::PageId;
+use crossdb_page::csr::Direction as CsrDirection;
+use crossdb_sys::events::Event;
 use crossdb_txn::Engine;
 
 use crate::error::TableError;
@@ -72,6 +79,11 @@ pub struct ScheduleOptions {
     pub burst: Duration,
     /// Re-placement's options.
     pub place: PlaceOptions,
+    /// A CSR region is due for a rebuild when its delta entries reach this share of the neighbours its pages hold.
+    /// Default 0.125.
+    pub csr_delta_ratio: f64,
+    /// And hold at least this many entries. Default 64.
+    pub csr_delta_min: u64,
 }
 
 impl Default for ScheduleOptions {
@@ -87,6 +99,8 @@ impl Default for ScheduleOptions {
             cpu_share: 0.10,
             burst: Duration::from_millis(100),
             place: PlaceOptions::default(),
+            csr_delta_ratio: 0.125,
+            csr_delta_min: 64,
         }
     }
 }
@@ -96,6 +110,7 @@ impl Default for ScheduleOptions {
 pub enum JobKind {
     Presplit,
     MergeDeltas,
+    RebuildCsr,
     Replace,
     Compress,
 }
@@ -107,6 +122,8 @@ pub enum Target {
     Leaf { object: Object, leaf: PageId },
     /// The region of placement group `group` that starts at record `uid`'s leaf.
     Region { group: u64, uid: u64 },
+    /// Sources `lo` to `hi` of adjacency index `index`.
+    Csr { index: Adjacency, lo: u64, hi: u64 },
     /// The cold-leaf sweep's next step.
     Sweep,
 }
@@ -129,6 +146,7 @@ impl Job {
         match self.target {
             Target::Leaf { leaf, .. } => leaf.raw(),
             Target::Region { uid, .. } => uid,
+            Target::Csr { lo, .. } => lo,
             Target::Sweep => 0,
         }
     }
@@ -276,6 +294,8 @@ struct Gauges {
     extra: Arc<Gauge>,
     over: Arc<Gauge>,
     fallbacks: Arc<Gauge>,
+    csr_rebuilds: Arc<Counter>,
+    csr_delta_merged: Arc<Counter>,
 }
 
 struct Clock {
@@ -289,6 +309,7 @@ pub struct Scheduler {
     forecaster: Arc<Forecaster>,
     tracker: Option<Arc<Tracker>>,
     groups: Mutex<Vec<PlacementGroup>>,
+    adjacencies: Mutex<Vec<Adjacency>>,
     options: ScheduleOptions,
     cursor: Mutex<Cursor>,
     clock: Mutex<Clock>,
@@ -316,6 +337,7 @@ impl Scheduler {
             forecaster,
             tracker,
             groups: Mutex::new(Vec::new()),
+            adjacencies: Mutex::new(Vec::new()),
             options,
             cursor: Mutex::new(Cursor::default()),
             clock: Mutex::new(Clock {
@@ -343,7 +365,8 @@ impl Scheduler {
         self
     }
 
-    /// The same scheduler reporting the `crossdb.place.*` gauges to `telemetry` (decision 186).
+    /// The same scheduler reporting the `crossdb.place.*` gauges (decision 186) and the `crossdb.graph.csr_*`
+    /// counters (decision 59) to `telemetry`.
     pub fn with_telemetry(mut self, telemetry: &Telemetry) -> Scheduler {
         let m = telemetry.metrics();
         self.gauges = Some(Gauges {
@@ -366,6 +389,16 @@ impl Scheduler {
                 "crossdb.place.fallbacks_per_million",
                 "{split}",
                 "Ordinary splits under user writes per million writes while the scheduler is on.",
+            ),
+            csr_rebuilds: m.counter(
+                "crossdb.graph.csr_rebuilds",
+                "{rebuild}",
+                "CSR regions the scheduler rebuilt with their delta merged in.",
+            ),
+            csr_delta_merged: m.counter(
+                "crossdb.graph.csr_delta_merged",
+                "{entry}",
+                "Adjacency delta entries merged into CSR pages by rebuilds.",
             ),
         });
         self
@@ -485,6 +518,20 @@ impl Scheduler {
         lock(&self.groups).push(group);
     }
 
+    /// Adds an adjacency index whose CSR regions the scheduler may rebuild (decision 239). Adding one it holds
+    /// already does nothing.
+    pub fn add_adjacency(&self, index: Adjacency) {
+        let mut a = lock(&self.adjacencies);
+        if !a.contains(&index) {
+            a.push(index);
+        }
+    }
+
+    /// Stops rebuilding adjacency index `index`'s regions: before the index is dropped.
+    pub fn remove_adjacency(&self, index: &Adjacency) {
+        lock(&self.adjacencies).retain(|a| a != index);
+    }
+
     /// Job steps that failed (a busy writer, an I/O error) and were skipped.
     pub fn failures(&self) -> u64 {
         self.failures.load(Ordering::Relaxed)
@@ -583,6 +630,18 @@ impl Scheduler {
                 }
             }
         }
+        let adjacencies = lock(&self.adjacencies).clone();
+        for index in adjacencies {
+            for (lo, hi) in index.regions_due(&p, o.csr_delta_ratio, o.csr_delta_min)? {
+                jobs.push(Job {
+                    kind: JobKind::RebuildCsr,
+                    urgency: f64::INFINITY,
+                    rate: 0.0,
+                    error: 0.0,
+                    target: Target::Csr { index, lo, hi },
+                });
+            }
+        }
         jobs.push(Job {
             kind: JobKind::Compress,
             urgency: f64::INFINITY,
@@ -628,6 +687,7 @@ impl Scheduler {
                 }
             }
             Target::Region { group, uid } => self.replace(group, uid)?,
+            Target::Csr { index, lo, hi } => self.rebuild_csr(index, lo, hi)?,
             Target::Sweep => self.sweep()?,
         };
         let decision = step.changed.then(|| {
@@ -641,6 +701,7 @@ impl Scheduler {
                     JobKind::MergeDeltas => "buffer-forecast",
                     JobKind::Compress => "cold-sweep",
                     JobKind::Replace => "drift",
+                    JobKind::RebuildCsr => "csr-delta",
                 },
                 urgency: job.urgency,
                 rate: job.rate,
@@ -762,6 +823,50 @@ impl Scheduler {
                 group,
                 records: done.before,
             },
+        })
+    }
+
+    /// Rebuilds a CSR region in a system transaction of its own (decisions 49 and 239). Its pages hold the same
+    /// edges before and after, so there is nothing to undo.
+    fn rebuild_csr(&self, index: Adjacency, lo: u64, hi: u64) -> Result<Step, TableError> {
+        let mut w = self.engine.begin_write()?;
+        w.uncounted();
+        let done = {
+            let mut pages = w.pages();
+            let mut q = QuietMut(&mut pages);
+            index.rebuild_range(&mut q, lo, hi)?
+        };
+        let Some((first, last)) = done.sources else {
+            w.rollback()?;
+            return Ok(Step::unchanged());
+        };
+        let c = w.commit()?;
+        if let Some(g) = &self.gauges {
+            g.csr_rebuilds.add(0, 1);
+            g.csr_delta_merged.add(0, done.delta_merged);
+        }
+        self.engine
+            .wal()
+            .storage()
+            .events()
+            .emit(&Event::CsrRebuilt {
+                edge_table: u64::from(index.edge_table()),
+                direction: match index.direction() {
+                    CsrDirection::Out => "out",
+                    CsrDirection::In => "in",
+                },
+                first,
+                last,
+                pages_written: done.pages_written,
+                pages_freed: done.pages_freed,
+                delta_merged: done.delta_merged,
+            });
+        Ok(Step {
+            changed: true,
+            pages: vec![],
+            records: 0,
+            lsn: c.lsn,
+            inverse: Inverse::Nothing,
         })
     }
 

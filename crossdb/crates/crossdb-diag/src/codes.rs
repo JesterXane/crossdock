@@ -56,6 +56,8 @@ pub enum Code {
     SqlJsonItemCannotBeCastToTargetType,
     /// A NOT NULL column was given no value. (23502.)
     NotNullViolation,
+    /// A row names a row that does not exist, or a row that others still name was removed. (23503.)
+    ForeignKeyViolation,
     /// A row would duplicate a key that must be unique. (23505.)
     UniqueViolation,
     /// A document does not match the JSON Schema its column declares. (23514.)
@@ -188,6 +190,7 @@ impl Code {
         Code::SqlJsonScalarRequired,
         Code::SqlJsonItemCannotBeCastToTargetType,
         Code::NotNullViolation,
+        Code::ForeignKeyViolation,
         Code::UniqueViolation,
         Code::JsonSchemaViolation,
         Code::SerializationFailure,
@@ -269,6 +272,7 @@ impl Code {
             Code::SqlJsonScalarRequired => "SqlJsonScalarRequired",
             Code::SqlJsonItemCannotBeCastToTargetType => "SqlJsonItemCannotBeCastToTargetType",
             Code::NotNullViolation => "NotNullViolation",
+            Code::ForeignKeyViolation => "ForeignKeyViolation",
             Code::UniqueViolation => "UniqueViolation",
             Code::JsonSchemaViolation => "JsonSchemaViolation",
             Code::SerializationFailure => "SerializationFailure",
@@ -351,6 +355,7 @@ impl Code {
             Code::SqlJsonScalarRequired => "2203F",
             Code::SqlJsonItemCannotBeCastToTargetType => "2203G",
             Code::NotNullViolation => "23502",
+            Code::ForeignKeyViolation => "23503",
             Code::UniqueViolation => "23505",
             Code::JsonSchemaViolation => "23514",
             Code::SerializationFailure => "40001",
@@ -433,6 +438,7 @@ impl Code {
             Code::SqlJsonScalarRequired => false,
             Code::SqlJsonItemCannotBeCastToTargetType => false,
             Code::NotNullViolation => false,
+            Code::ForeignKeyViolation => false,
             Code::UniqueViolation => false,
             Code::JsonSchemaViolation => false,
             Code::SerializationFailure => true,
@@ -515,6 +521,7 @@ impl Code {
             Code::SqlJsonScalarRequired => "A SQL/JSON path returned an object or array where a scalar is required.",
             Code::SqlJsonItemCannotBeCastToTargetType => "A SQL/JSON item cannot be converted to the requested type.",
             Code::NotNullViolation => "A NOT NULL column was given no value.",
+            Code::ForeignKeyViolation => "A row names a row that does not exist, or a row that others still name was removed.",
             Code::UniqueViolation => "A row would duplicate a key that must be unique.",
             Code::JsonSchemaViolation => "A document does not match the JSON Schema its column declares.",
             Code::SerializationFailure => "The transaction could not be serialized with concurrent ones and was rolled back.",

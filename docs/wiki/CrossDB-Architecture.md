@@ -177,6 +177,7 @@ The platform reports through typed events (`crossdb_sys::events::Event`) sent to
 | `mvcc.pruned` | the pruner freed row versions no pinned snapshot reads (DB 28): `versions` and `bytes` |
 | `btree.online_build_done` | an online index build finished and the index is ready (DB 18): `index` (object ID), `entries`, `rounds` (catch-up rounds, the final one included) and `ms` |
 | `btree.online_build_abandoned` | an online index build did not finish and its pages were freed: it failed, or the engine found it unfinished when it opened (DB 18, WARN): `index` and `pages` |
+| `graph.csr_rebuilt` | the scheduler rebuilt a CSR region of an adjacency index with its delta merged in (DB 18): `edge_table`, `direction` (`out` or `in`), `first` and `last` (the region's source UIDs), `pages_written`, `pages_freed` and `delta_merged` |
 | `buffer.spill` | a write transaction's private pages first spilled to a spill file (DB 14): `txn`, `class` and `file` |
 | `buffer.full` | a page could not be loaded because every frame the pool could evict is pinned; the load fails with `OutOfMemory` (DB 14, WARN): `needed`, `budget` and `pinned` (bytes) |
 | `flush.failed` | a flush failed (`path`, `error`, `os_code`, `action`: `abort` or `poison`) |
@@ -922,9 +923,10 @@ The scheduler turns the forecasts and the tracker into physical changes (decisio
 - **Pre-split.** An uncompressed leaf whose `(room − net-bytes error) / forecast net bytes` is under `presplit_periods` (default 2) is split at its byte midpoint, as an insert would split it (`Btree::presplit`).
 - **Change-buffer merge.** A compressed leaf whose free delta bytes divided by `(forecast inserts + deletes) × mean entry bytes` is under `merge_periods` (default 2) is merged (`Btree::merge_deltas`). Its entries, with the deltas applied, are compressed again into the same page with 1/8 kept free. When they no longer fit one leaf, it is expanded and the leaves that makes are compressed again as a run.
 - **Cold-leaf sweep.** Each step looks at `sweep_leaves` leaves (default 64) of one tree, from where the last step stopped (`Btree::leaves_from`). It compresses the first run of at least two uncompressed, non-empty leaves that the forecasts do not hold, up to `compress_run` leaves (default 8). The sweep moves on tree by tree, in object-directory order.
+- **CSR rebuild.** A region of an adjacency index added with `add_adjacency` is rebuilt when its delta entries reach `csr_delta_ratio` (default 0.125) of the neighbours its CSR pages hold, and at least `csr_delta_min` (default 64) (decision 239; `Adjacency::regions_due`). A region is one CSR page's sources, or the sources between two pages, which hold no neighbours and so are due at the floor. The step runs `Adjacency::rebuild_range`, emits `graph.csr_rebuilt`, and is journaled with reason `csr-delta` and nothing to undo (the pages hold the same edges). `Scheduler::with_telemetry` also counts `crossdb.graph.csr_rebuilds` and `crossdb.graph.csr_delta_merged`.
 - **Re-placement.** The record with the highest tracker drift of at least `drift` (default 0.5), seen at least `drift_reads` times (default 8), starts a region of a placement group added with `add_group`. At most one runs per wake. The tracker then forgets the region's records and leaves (`Tracker::forget`).
 
-**Order.** Each job's urgency is in periods, and the lowest runs first. The sweep and re-placement have a fixed low priority. Ties go to the kind (pre-split, merge, re-place, sweep), then the page.
+**Order.** Each job's urgency is in periods, and the lowest runs first. The sweep, CSR rebuilds and re-placement have a fixed low priority. Ties go to the kind (pre-split, merge, CSR rebuild, re-place, sweep), then the page (for a CSR rebuild, the region's first source).
 
 **Wakeups.** The thread waits on the forecaster (`Forecaster::wait_period`). It wakes at each period's end, or after `idle_timer` (default 10 seconds) with none.
 
@@ -990,6 +992,21 @@ Under the cap, the tracker's capacity doubles back towards its option (`Tracker:
 | Tracker cut back | `crates/crossdb-table/src/track.rs` (`age`, `shrink`, `grow`) |
 | Fallback counting | `crates/crossdb-access/src/tree.rs` (`split`); `crates/crossdb-table/src/forecast.rs` (`attach`, `fallbacks_per_million`) |
 | Tests | `crates/crossdb-table/tests/cap.rs` (usage, the cut back and re-placement waiting, growing back, change-buffer bytes, fallback events on and off) |
+
+### Property graphs (DB 18)
+
+A property graph's edge tables each get two adjacency indexes, out (source node to destination node) and in (destination to source), in `CSR` pages plus a delta (wiki CrossDB-Storage-Format, "CSR pages"; decisions 49, 56, 57 and 232 to 234). `Graph` (`crates/crossdb-table/src/graph.rs`) keeps them in step with the edge tables.
+
+- **Endpoints.** An `EdgeSpec` names the edge table and its two `Endpoint`s: the node table, and the edge table's columns that hold the node's primary key, in key order, with the same types. An index entry is (node UID, (other node UID, edge UID)). A row keeps its UID for life, so node updates do not touch the indexes.
+- **Create and drop** (decision 234). `Graph::create` resolves every edge the tables already hold, then creates the indexes (four objects per edge table, kinds 5 and 6) and packs the edges into CSR pages, in the writer's transaction. `Graph::drop` frees every page and removes the objects; the tables stay. `Graph::open` takes the object IDs (`AdjacencyIds`).
+- **Edge writes.** `insert_edge`, `update_edge` and `delete_edge` change the edge table and both indexes in one transaction. An update that changes an endpoint moves the edge in both indexes.
+- **Refusals** (decisions 237 and 238). An endpoint holding a NULL is refused with `NotNullViolation`, and one naming no node with `ForeignKeyViolation`, as is `delete_node` or a primary-key change through `update_node` while an edge names the node. Every check runs before the first change.
+- **Reads.** `expand` returns a node's neighbours through one edge table in one direction, delta merged, as the transaction sees them. `expand_rows` returns each edge row with the node at its other end. `with_telemetry` counts `crossdb.graph.expands`, `crossdb.graph.neighbours` and `crossdb.graph.edge_writes`.
+- **Rebuilds.** Later writes go to the delta, and the scheduler rebuilds regions whose delta has grown (above). `Graph::rebuild` rebuilds one edge table's indexes whole.
+
+Tests: `crates/crossdb-access/tests/adjacency.rs` (the index itself) and `crates/crossdb-table/tests/graph.rs` (building from existing edges and refusing dangling ones, edge writes and refusals, reopening after a restart and a rollback, the scheduler's rebuild at the floor and at 1/8, a random workload against a model, dropping).
+
+Not built yet: graph `MATCH` execution over these indexes (decision 235, next in DB 18).
 
 ### Stored documents (DB 18)
 

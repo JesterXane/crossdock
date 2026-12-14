@@ -79,6 +79,7 @@ struct Placed {
     first: u64,
     last: u64,
     continues: bool,
+    neighbours: u64,
 }
 
 /// An adjacency index: one edge table in one direction.
@@ -206,6 +207,7 @@ impl Adjacency {
             first: h.first_source,
             last: c.last_source(),
             continues: h.continues,
+            neighbours: c.neighbour_count() as u64,
         })
     }
 
@@ -416,6 +418,69 @@ impl Adjacency {
             .filter(|&(_, c)| c >= threshold.max(1))
             .map(|(r, _)| r)
             .collect())
+    }
+
+    /// The regions due for a rebuild (decision 239): those whose delta entries reach `ratio` of the neighbours their
+    /// CSR pages hold, and at least `min`, as (first source, last source). A region between two pages holds no
+    /// neighbours, so it is due at `min`.
+    pub fn regions_due<P: Pages>(
+        &self,
+        p: &P,
+        ratio: f64,
+        min: u64,
+    ) -> Result<Vec<(u64, u64)>, AccessError> {
+        let mut out = Vec::new();
+        for (lo, hi) in self.regions_over(p, min.max(1))? {
+            let count = self.delta_in(p, lo, hi)?;
+            let held = self.region_neighbours(p, lo, hi)?;
+            if count as f64 >= ratio * held as f64 {
+                out.push((lo, hi));
+            }
+        }
+        Ok(out)
+    }
+
+    /// The delta entries of sources `lo` to `hi`.
+    fn delta_in<P: Pages>(&self, p: &P, lo: u64, hi: u64) -> Result<u64, AccessError> {
+        let low = delta_key(lo, Neighbour { target: 0, edge: 0 });
+        let high = delta_key(
+            hi,
+            Neighbour {
+                target: u64::MAX,
+                edge: u64::MAX,
+            },
+        );
+        let mut n = 0;
+        for item in self.delta.scan(
+            p,
+            Bound::Included(&low[..]),
+            Bound::Included(&high[..]),
+            Direction::Forward,
+        )? {
+            item?;
+            n += 1;
+        }
+        Ok(n)
+    }
+
+    /// The neighbours the CSR pages of sources `lo` to `hi` hold.
+    fn region_neighbours<P: Pages>(&self, p: &P, lo: u64, hi: u64) -> Result<u64, AccessError> {
+        let mut total = 0;
+        let mut cursor = match self.at_or_before(p, &directory_key(lo, 0))? {
+            Some(b) if b.last >= lo => {
+                total += b.neighbours;
+                b.key.to_vec()
+            }
+            _ => directory_key(lo, 0).to_vec(),
+        };
+        while let Some(a) = self.after(p, &cursor)? {
+            if a.first > hi {
+                break;
+            }
+            total += a.neighbours;
+            cursor = a.key.to_vec();
+        }
+        Ok(total)
     }
 
     /// The region `source` falls in: the sources of the CSR page that covers it, or the gap between two pages.

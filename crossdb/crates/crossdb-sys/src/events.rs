@@ -431,6 +431,18 @@ pub enum Event {
         forecast: bool,
         per_million: u64,
     },
+    /// DB 18: the scheduler rebuilt sources `first` to `last` of the adjacency index of edge table `edge_table` in
+    /// `direction` (`out` or `in`): `pages_written` new CSR pages replaced `pages_freed` old ones and took in
+    /// `delta_merged` delta entries (decisions 49, 59 and 239).
+    CsrRebuilt {
+        edge_table: u64,
+        direction: &'static str,
+        first: u64,
+        last: u64,
+        pages_written: u64,
+        pages_freed: u64,
+        delta_merged: u64,
+    },
     /// DB 18: a scheduler decision, its undo, or the scheduler being switched off or on (decisions 40 and 176 to
     /// 180). `kind` is the job (`presplit`, `merge_deltas`, `compress`, `replace`, `undo`, `switch`); `pages` the
     /// pages it changed; `records` the records it moved; `reason` a short code; `urgency_milli` the job's urgency in
@@ -498,6 +510,7 @@ impl Event {
             Event::OnlineBuildDone { .. } => "btree.online_build_done",
             Event::OnlineBuildAbandoned { .. } => "btree.online_build_abandoned",
             Event::BtreeSplitFallback { .. } => "btree.split_fallback",
+            Event::CsrRebuilt { .. } => "graph.csr_rebuilt",
             Event::Decision { .. } => "crossdb.decisions",
         }
     }
@@ -929,6 +942,23 @@ impl Event {
                 f.push(("splits", splits.to_string()));
                 f.push(("forecast", forecast.to_string()));
                 f.push(("per_million", per_million.to_string()));
+            }
+            Event::CsrRebuilt {
+                edge_table,
+                direction,
+                first,
+                last,
+                pages_written,
+                pages_freed,
+                delta_merged,
+            } => {
+                f.push(("edge_table", edge_table.to_string()));
+                f.push(("direction", direction.to_string()));
+                f.push(("first", first.to_string()));
+                f.push(("last", last.to_string()));
+                f.push(("pages_written", pages_written.to_string()));
+                f.push(("pages_freed", pages_freed.to_string()));
+                f.push(("delta_merged", delta_merged.to_string()));
             }
             Event::Decision {
                 id,
