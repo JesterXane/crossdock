@@ -11,7 +11,6 @@ use crossdb_bind::Session;
 use crossdb_bind::auth::AllowAll;
 use crossdb_bind::script::bind_script;
 use crossdb_catalog::{Catalog, MemoryCatalog};
-use crossdb_crossql::lex::Dialect;
 use crossdb_exec::ExecError;
 use crossdb_exec::cancel::CancelToken;
 use crossdb_exec::eval::expr::Env;
@@ -75,7 +74,6 @@ impl Db {
         let mut session = Session::default();
         bind_script(
             schema,
-            Dialect::CrossQl1,
             &mut cat,
             &mut session,
             &[],
@@ -113,7 +111,6 @@ impl Db {
         let mut session = Session::default();
         let st = bind_script(
             sql,
-            Dialect::CrossQl1,
             &mut cat,
             &mut session,
             &[],
@@ -122,7 +119,7 @@ impl Db {
         .map_err(|e| ExecError::internal(format!("{e:?}")))?
         .pop()
         .unwrap();
-        crossdb_lower::lower(&st, Dialect::CrossQl1).map_err(|e| ExecError::internal(e.to_string()))
+        crossdb_lower::lower(&st).map_err(|e| ExecError::internal(e.to_string()))
     }
 
     fn run_ir(&self, ir: &Ir, workers: usize) -> Result<QueryResult, ExecError> {

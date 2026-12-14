@@ -22,7 +22,6 @@ use std::sync::{Arc, Mutex};
 use crossdb_crossql::ast::Node;
 use crossdb_crossql::error::either;
 use crossdb_crossql::fingerprint::{self, Fingerprint};
-use crossdb_crossql::lex::Dialect;
 use crossdb_crossql::metrics::{Observed, ParseMetrics, parse_observed};
 use crossdb_crossql::parse::{ParsedStatement, Script, parse};
 use crossdb_crossql::print;
@@ -127,7 +126,7 @@ pub fn fingerprints(queries: &[&str]) -> Result<Vec<Fingerprint>, String> {
     queries
         .iter()
         .map(|q| {
-            let s = parse(q, Dialect::CrossQl1);
+            let s = parse(q);
             match (s.is_ok(), s.statements.as_slice()) {
                 (true, [st]) => Ok(fingerprint::of(q, st)),
                 _ => Err(format!("{q}: {:?}", s.diagnostics)),
@@ -301,14 +300,12 @@ pub fn workload() -> Vec<(String, Dialect)> {
                     format!(
                         "SELECT id, total FROM orders_{shape} WHERE customer_id = {n} AND status IN ('open')"
                     ),
-                    Dialect::CrossQl1,
                 ));
             }
             let call = round as usize * WORKLOAD_SHAPES + shape;
             if call % 10 == 9 {
                 out.push((
                     mistakes[call / 10 % mistakes.len()].to_string(),
-                    Dialect::CrossQl1,
                 ));
             }
         }

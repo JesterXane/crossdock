@@ -27,7 +27,6 @@ use crossdb_bind::Session;
 use crossdb_bind::auth::AllowAll;
 use crossdb_bind::script::{ScriptError, bind_script};
 use crossdb_catalog::{Catalog, MemoryCatalog};
-use crossdb_crossql::lex::Dialect;
 use crossdb_exec::cancel::CancelToken;
 use crossdb_exec::eval::expr::Env;
 use crossdb_exec::exec::{Options, execute};
@@ -198,7 +197,6 @@ impl Demo {
         let mut session = Session::default();
         bind_script(
             SCHEMA,
-            Dialect::CrossQl1,
             &mut catalog,
             &mut session,
             &[],
@@ -352,7 +350,6 @@ impl Demo {
         let mut session = Session::default();
         let mut sts = bind_script(
             sql,
-            Dialect::CrossQl1,
             &mut cat,
             &mut session,
             &[],
@@ -366,7 +363,7 @@ impl Demo {
             )));
         }
         let st = sts.pop().expect("one statement");
-        let ir = crossdb_lower::lower(&st, Dialect::CrossQl1)
+        let ir = crossdb_lower::lower(&st)
             .map_err(|e| ExecError::internal(e.to_string()))?;
         let plan = crossdb_opt::plan(&ir, &cat).map_err(|e| ExecError::internal(e.to_string()))?;
         let workers = ThreadWorkers(run.workers.max(1));

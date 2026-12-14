@@ -6,7 +6,6 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use crossdb_crossql::error::Code;
-use crossdb_crossql::lex::Dialect;
 use crossdb_crossql::parse::parse;
 use crossdb_parse_demo::{
     MISTAKES, OTHER_SHAPE, SAME_SHAPE, TREE_QUERY, corpus, describe, fingerprints, tree,
@@ -18,7 +17,7 @@ fn root() -> PathBuf {
 
 #[test]
 fn the_tree_nests_by_span_and_covers_three_models() {
-    let s = parse(TREE_QUERY, Dialect::CrossQl1);
+    let s = parse(TREE_QUERY);
     assert!(s.is_ok(), "{:?}", s.diagnostics);
     let rows = tree(TREE_QUERY, &s.statements[0]);
     assert_eq!(rows[0].kind, "Statement");
@@ -54,7 +53,7 @@ fn three_spellings_one_fingerprint() {
 
 #[test]
 fn the_mistakes_are_each_reported_and_the_good_statement_parses() {
-    let s = parse(MISTAKES, Dialect::CrossQl1);
+    let s = parse(MISTAKES);
     let codes: Vec<Code> = s.diagnostics.iter().map(|d| d.code).collect();
     assert_eq!(
         codes,
@@ -84,14 +83,14 @@ fn the_corpus_passes_the_parser_gate() {
 
 #[test]
 fn describe_shows_the_tree_or_the_errors() {
-    let ok = describe("select A from T where b = 1;", Dialect::CrossQl1);
+    let ok = describe("select A from T where b = 1;");
     assert!(
         ok.contains("canonical    SELECT A FROM T WHERE b = 1"),
         "{ok}"
     );
     assert!(ok.contains("SELECT a FROM t WHERE b = ?"), "{ok}");
     assert!(ok.contains("Expr::Binary"), "{ok}");
-    let bad = describe("SELECT FROM", Dialect::CrossQl1);
+    let bad = describe("SELECT FROM");
     assert!(bad.contains("CQ-SYN-0002"), "{bad}");
     assert!(bad.contains("0 of the script's statements parsed"), "{bad}");
 }

@@ -7,7 +7,6 @@
 use crossdb_bind::bound::Kind;
 use crossdb_bind::{Session, bind_statement};
 use crossdb_catalog::MemoryCatalog;
-use crossdb_crossql::lex::Dialect;
 use crossdb_crossql::parse::{ParsedStatement, parse};
 use crossdb_opt::{PlanRow, Planned, plan_statement};
 use crossdb_types::ty::Type;
@@ -48,7 +47,7 @@ pub enum Outcome {
 }
 
 fn one_statement(text: &str) -> Result<ParsedStatement, Failure> {
-    let script = parse(text, Dialect::CrossQl1);
+    let script = parse(text);
     if let Some(d) = script.primary() {
         return Err(Failure::crossql(
             d.code.as_str(),
@@ -95,7 +94,7 @@ fn planned(
     catalog: &MemoryCatalog,
     session: &Session,
 ) -> Result<Planned, Failure> {
-    let ir = crossdb_lower::lower(st, Dialect::CrossQl1)
+    let ir = crossdb_lower::lower(st)
         .map_err(|e| Failure::crossql(e.code, e.sqlstate, e.message.clone(), text, e.span))?;
     plan_statement(st, &ir, catalog, session.scan_policy)
         .map_err(|e| Failure::crossql(e.code, e.sqlstate, e.message.clone(), text, st.span))
@@ -233,7 +232,7 @@ pub fn execute(
                 Planned::Run(plan) => plan,
                 Planned::Explain(_) => unreachable!("only a plain EXPLAIN plans to its rows"),
             };
-            let ir = crossdb_lower::lower(&bound, Dialect::CrossQl1).map_err(|e| {
+            let ir = crossdb_lower::lower(&bound).map_err(|e| {
                 Failure::crossql(e.code, e.sqlstate, e.message.clone(), text, e.span)
             })?;
             let values = values.map_err(Failure::invalid)?;

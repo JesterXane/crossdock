@@ -6,7 +6,6 @@ use crossdb_bind::Session;
 use crossdb_bind::auth::AllowAll;
 use crossdb_bind::script::bind_script;
 use crossdb_catalog::MemoryCatalog;
-use crossdb_crossql::lex::Dialect;
 use crossdb_exec::eval::expr::{Env, compile};
 use crossdb_exec::eval::time::TimeZone;
 use crossdb_exec::{Batch, BatchBuilder, ExecError};
@@ -51,7 +50,6 @@ fn eval_with(expr: &str, env: Env) -> Result<Option<Value>, String> {
             let src = format!("{SCHEMA};\nSELECT {expr} FROM t");
             let st = bind_script(
                 &src,
-                Dialect::CrossQl1,
                 &mut cat,
                 &mut session,
                 &[],
@@ -60,7 +58,7 @@ fn eval_with(expr: &str, env: Env) -> Result<Option<Value>, String> {
             .map_err(|e| format!("{e:?}"))?
             .pop()
             .unwrap();
-            let ir = crossdb_lower::lower(&st, Dialect::CrossQl1).map_err(|e| e.to_string())?;
+            let ir = crossdb_lower::lower(&st).map_err(|e| e.to_string())?;
             let mut scan = None;
             let mut out = None;
             for (_, n) in ir.nodes() {
@@ -433,7 +431,6 @@ fn batches_keep_the_selection_vector() {
             let src = "CREATE TABLE u (v INT32 PRIMARY KEY);\nSELECT v + 1 FROM u WHERE v > 1";
             let st = bind_script(
                 src,
-                Dialect::CrossQl1,
                 &mut cat,
                 &mut session,
                 &[],
@@ -442,7 +439,7 @@ fn batches_keep_the_selection_vector() {
             .unwrap()
             .pop()
             .unwrap();
-            let ir = crossdb_lower::lower(&st, Dialect::CrossQl1).unwrap();
+            let ir = crossdb_lower::lower(&st).unwrap();
             let (mut cols, mut proj, mut pred) = (vec![], None, None);
             for (_, n) in ir.nodes() {
                 match &n.op {

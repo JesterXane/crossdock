@@ -217,8 +217,7 @@ fn a_prepared_signature_dumps_like_a_declared_one() {
 #[test]
 fn the_run_text_binds_against_the_schema_qualified_catalog() {
     use crossdb_bind::{Session, bind_statement};
-    use crossdb_crossql::lex::Dialect;
-    use crossdb_crossql::parse::parse;
+        use crossdb_crossql::parse::parse;
     on_big_stack(|c| {
         let sig = Dynamic::from(c, "item")
             .unwrap()
@@ -231,7 +230,7 @@ fn the_run_text_binds_against_the_schema_qualified_catalog() {
             .returns_entity()
             .prepare()
             .unwrap();
-        let script = parse(&sig.run, Dialect::CrossQl1);
+        let script = parse(&sig.run);
         assert!(script.is_ok(), "{:?}", script.primary());
         let given: Vec<_> = sig
             .params

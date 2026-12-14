@@ -30,7 +30,6 @@ use crossdb_bind::auth::AllowAll;
 use crossdb_bind::bound::Kind;
 use crossdb_bind::script::{ScriptError, bind_script};
 use crossdb_catalog::{Catalog, MemoryCatalog};
-use crossdb_crossql::lex::Dialect;
 use crossdb_exec::cancel::CancelToken;
 use crossdb_exec::eval::expr::Env;
 use crossdb_exec::exec::{Options, execute};
@@ -381,7 +380,6 @@ impl Db {
         let mut session = self.session.clone();
         let mut sts = bind_script(
             text,
-            Dialect::CrossQl1,
             &mut cat,
             &mut session,
             &[],
@@ -417,7 +415,7 @@ impl Db {
                 Ok(Outcome::default())
             }
             Kind::Query | Kind::Change => {
-                let mut ir = crossdb_lower::lower(&st, Dialect::CrossQl1)
+                let mut ir = crossdb_lower::lower(&st)
                     .map_err(|e| internal(e.to_string()))?;
                 if returning {
                     let t = crossdb_ir::text::write(

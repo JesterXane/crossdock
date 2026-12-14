@@ -26,7 +26,6 @@ use crossdb_bind::metrics::{BindMetrics, bind_observed};
 use crossdb_bind::script::{ScriptError, bind_script};
 use crossdb_bind::{Session, print};
 use crossdb_catalog::MemoryCatalog;
-use crossdb_crossql::lex::Dialect;
 use crossdb_crossql::parse::parse;
 use crossdb_crossql_corpus::check::{self, Run};
 use crossdb_crossql_corpus::{catalogue, gates};
@@ -130,7 +129,6 @@ pub fn catalog() -> Result<MemoryCatalog, String> {
     let mut session = Session::default();
     bind_script(
         SCHEMA,
-        Dialect::CrossQl1,
         &mut cat,
         &mut session,
         &[],
@@ -156,7 +154,7 @@ pub fn bind_one(
     auth: &dyn Authorizer,
 ) -> Result<Statement, ScriptError> {
     let mut session = Session::default();
-    let mut all = bind_script(src, Dialect::CrossQl1, cat, &mut session, given, auth)?;
+    let mut all = bind_script(src, cat, &mut session, given, auth)?;
     Ok(all.pop().expect("a script with no error has a statement"))
 }
 
@@ -420,7 +418,7 @@ pub fn metrics_scene() -> Result<MetricsScene, String> {
     let mut statements = 0;
     for round in 0..ROUNDS {
         for (i, text) in work.iter().enumerate() {
-            let script = parse(text, Dialect::CrossQl1);
+            let script = parse(text);
             for st in &script.statements {
                 let mut session = Session::default();
                 // `$1` takes its type from `id`; the INSERT's arity is checked without changing the catalog.

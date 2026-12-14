@@ -10,7 +10,6 @@ use crossdb_bind::functions::Kind as FnKind;
 use crossdb_bind::{Session, bind_statement};
 use crossdb_catalog::Ident;
 use crossdb_crossql::ast::StatementBody;
-use crossdb_crossql::lex::Dialect;
 use crossdb_crossql::parse::parse;
 use crossdb_crossql::span::Span;
 use crossdb_types::ty::Type;
@@ -48,7 +47,7 @@ impl Wrapped<'_> {
         syntax: &'static str,
         bind: &'static str,
     ) -> Result<Statement, Error> {
-        let script = parse(&self.full, Dialect::CrossQl1);
+        let script = parse(&self.full);
         if let Some(d) = script.primary() {
             return Err(Error::crossql(
                 syntax,

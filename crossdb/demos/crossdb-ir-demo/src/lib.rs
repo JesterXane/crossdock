@@ -26,7 +26,6 @@ use crossdb_bind::auth::AllowAll;
 use crossdb_bind::bound::{Kind, Statement};
 use crossdb_bind::script::{ScriptError, bind_script};
 use crossdb_catalog::MemoryCatalog;
-use crossdb_crossql::lex::Dialect;
 use crossdb_crossql::parse::parse;
 use crossdb_crossql_corpus::check::{self, Run};
 use crossdb_crossql_corpus::{catalogue, gates};
@@ -119,7 +118,6 @@ pub fn catalog() -> Result<MemoryCatalog, String> {
     let mut session = Session::default();
     bind_script(
         SCHEMA,
-        Dialect::CrossQl1,
         &mut cat,
         &mut session,
         &[],
@@ -153,7 +151,6 @@ pub fn lower_one(src: &str, cat: &mut MemoryCatalog) -> Result<(Statement, Ir), 
     let mut session = Session::default();
     let mut all = bind_script(
         src,
-        Dialect::CrossQl1,
         cat,
         &mut session,
         &given(),
@@ -161,7 +158,7 @@ pub fn lower_one(src: &str, cat: &mut MemoryCatalog) -> Result<(Statement, Ir), 
     )
     .map_err(|e| render(&e, src))?;
     let st = all.pop().ok_or("no statement")?;
-    let ir = crossdb_lower::lower(&st, Dialect::CrossQl1).map_err(|e| e.to_string())?;
+    let ir = crossdb_lower::lower(&st).map_err(|e| e.to_string())?;
     Ok((st, ir))
 }
 
@@ -397,7 +394,6 @@ pub fn metrics_scene() -> Result<MetricsScene, String> {
         let mut session = Session::default();
         let mut all = bind_script(
             text,
-            Dialect::CrossQl1,
             &mut cat,
             &mut session,
             &given(),
@@ -409,7 +405,7 @@ pub fn metrics_scene() -> Result<MetricsScene, String> {
     let mut lowered: BTreeMap<(String, String), u64> = BTreeMap::new();
     for round in 0..ROUNDS {
         for (i, st) in bound.iter().enumerate() {
-            let ir = lower_observed(st, Dialect::CrossQl1, &obs.metrics, round + i)
+            let ir = lower_observed(st, &obs.metrics, round + i)
                 .map_err(|e| e.to_string())?;
             let kind = match st.kind {
                 Kind::Query => "query",

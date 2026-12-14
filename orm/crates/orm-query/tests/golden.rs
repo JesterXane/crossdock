@@ -12,7 +12,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crossdb_bind::{Session, bind_statement};
-use crossdb_crossql::lex::Dialect;
 use crossdb_crossql::parse::parse;
 use orm_query::{Refusal, code};
 
@@ -65,7 +64,7 @@ fn golden() {
                 expect_file(&dir().join(format!("{name}.sig")), &dump, write, name);
                 // Every run text binds against the schema-qualified catalog, to the same columns.
                 for q in checked.signatures.queries() {
-                    let script = parse(&q.run, Dialect::CrossQl1);
+                    let script = parse(&q.run);
                     assert!(script.is_ok(), "{name}.{}: {:?}", q.name, script.primary());
                     let given: Vec<_> = q
                         .params

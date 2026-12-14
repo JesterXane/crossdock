@@ -5,7 +5,6 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use crossdb_crossql::lex::Dialect;
 use crossdb_crossql::metrics::parse_observed;
 use crossdb_crossql::parse::parse;
 use crossdb_parse_demo::{
@@ -42,7 +41,7 @@ fn clip(s: &str, n: usize) -> String {
 fn scene_tree() -> bool {
     heading("1. One query over tables, a property graph and documents, parsed into one typed tree");
     source(TREE_QUERY);
-    let s = parse(TREE_QUERY, Dialect::CrossQl1);
+    let s = parse(TREE_QUERY);
     let [st] = s.statements.as_slice() else {
         println!("   {RED}FAIL{RESET} {:?}", s.diagnostics);
         return false;
@@ -104,7 +103,7 @@ fn scene_fingerprint() -> bool {
 fn scene_mistakes() -> bool {
     heading("3. A script of mistakes: each reported where it is, and the parser goes on");
     source(MISTAKES);
-    let s = parse(MISTAKES, Dialect::CrossQl1);
+    let s = parse(MISTAKES);
     for r in report(MISTAKES, &s) {
         println!();
         for line in r.lines() {

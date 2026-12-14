@@ -11,7 +11,6 @@ use crossdb_bind_demo::{
     MISTAKES, QUERY, Repl, STACK, authorizer_scene, bind_query, collation_of_name, corpus,
     metrics_scene, mistakes, types_scene,
 };
-use crossdb_crossql::lex::Dialect;
 
 const BOLD: &str = "\x1b[1m";
 const DIM: &str = "\x1b[2m";

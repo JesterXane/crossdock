@@ -5,7 +5,7 @@ use crossdb_bind::bound::{Column, Kind, RelOp, Statement};
 use crossdb_bind::{ScanPolicy, Session, bind_statement};
 use crossdb_catalog::MemoryCatalog;
 use crossdb_crossql::ast::{Param, StatementBody};
-use crossdb_crossql::lex::{Dialect, lex_script};
+use crossdb_crossql::lex::lex_script;
 use crossdb_crossql::parse::{ParsedStatement, param_of, parse};
 use crossdb_crossql::token::{P, Tok};
 use crossdb_opt::{Method, Planned, plan_statement};
@@ -134,7 +134,7 @@ pub fn check_text(
         (None, _) => Rows::None,
     };
     // 5. Plan under FORBID.
-    let ir = crossdb_lower::lower(&st, Dialect::CrossQl1).map_err(|e| {
+    let ir = crossdb_lower::lower(&st).map_err(|e| {
         Error::crossql(
             code::QUERY_PLAN,
             e.code,
@@ -214,7 +214,7 @@ pub fn check_text(
 /// Parses `qt` as exactly one statement.
 pub fn parse_one(qt: &QueryText) -> Result<ParsedStatement, Error> {
     let at = |offset: u32| text::pos(qt, offset as usize);
-    let script = parse(&qt.text, Dialect::CrossQl1);
+    let script = parse(&qt.text);
     if let Some(d) = script.primary() {
         return Err(Error::crossql(
             code::QUERY_SYNTAX,
@@ -254,7 +254,7 @@ fn allowed_body(b: &StatementBody) -> bool {
 /// `$1`) or a substituted one (`$$name`) is `query-params`.
 pub fn markers(qt: &QueryText) -> Result<Vec<(String, u32)>, Error> {
     let mut out = Vec::new();
-    for t in lex_script(&qt.text, Dialect::CrossQl1) {
+    for t in lex_script(&qt.text) {
         let s = t.span.start as usize..t.span.end as usize;
         let positional = || {
             Error::new(

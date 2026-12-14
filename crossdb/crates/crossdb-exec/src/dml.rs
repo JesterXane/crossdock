@@ -10,7 +10,6 @@ use crossdb_bind::Session;
 use crossdb_bind::auth::AllowAll;
 use crossdb_bind::script::bind_script;
 use crossdb_catalog::{Generated, MemoryCatalog, Table};
-use crossdb_crossql::lex::Dialect;
 use crossdb_ir::op::{Op, QName};
 use crossdb_ir::{ColId, Ir};
 use crossdb_types::ty::Type;
@@ -260,7 +259,6 @@ fn compile_list(def: &Table, texts: &[&str]) -> Result<(Vec<Calc>, Vec<ColId>)> 
                     .map_err(|e| ExecError::internal(format!("{e:?}")))?;
                 let st = bind_script(
                     &sql,
-                    Dialect::CrossQl1,
                     &mut cat,
                     &mut Session::default(),
                     &[],
@@ -269,7 +267,7 @@ fn compile_list(def: &Table, texts: &[&str]) -> Result<(Vec<Calc>, Vec<ColId>)> 
                 .map_err(|e| ExecError::internal(format!("{sql}: {e:?}")))?
                 .pop()
                 .ok_or_else(|| ExecError::internal("no statement"))?;
-                crossdb_lower::lower(&st, Dialect::CrossQl1)
+                crossdb_lower::lower(&st)
                     .map_err(|e| ExecError::internal(format!("{sql}: {e}")))
             })
             .map_err(|e| ExecError::internal(e.to_string()))?

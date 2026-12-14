@@ -6,7 +6,6 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use crossdb_crossql::lex::Dialect;
 use crossdb_ir::op::Op;
 use crossdb_ir_demo::{
     QUERY, ROUNDS, Repl, STACK, corpus, goldens, lower_query, metrics_scene, pairs,

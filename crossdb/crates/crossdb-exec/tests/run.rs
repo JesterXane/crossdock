@@ -10,7 +10,6 @@ use crossdb_bind::Session;
 use crossdb_bind::auth::AllowAll;
 use crossdb_bind::script::bind_script;
 use crossdb_catalog::{Catalog, MemoryCatalog};
-use crossdb_crossql::lex::Dialect;
 use crossdb_exec::cancel::CancelToken;
 use crossdb_exec::eval::expr::Env;
 use crossdb_exec::exec::{Options, execute};
@@ -57,7 +56,6 @@ impl Db {
         let mut session = Session::default();
         bind_script(
             SCHEMA,
-            Dialect::CrossQl1,
             &mut cat,
             &mut session,
             &[],
@@ -153,7 +151,6 @@ impl Db {
         let mut session = Session::default();
         let st = bind_script(
             sql,
-            Dialect::CrossQl1,
             &mut cat,
             &mut session,
             &[],
@@ -162,7 +159,7 @@ impl Db {
         .map_err(|e| ExecError::internal(format!("{e:?}")))?
         .pop()
         .unwrap();
-        let ir = crossdb_lower::lower(&st, Dialect::CrossQl1)
+        let ir = crossdb_lower::lower(&st)
             .map_err(|e| ExecError::internal(e.to_string()))?;
         let plan = crossdb_opt::plan(&ir, &cat).map_err(|e| ExecError::internal(e.to_string()))?;
         let mut res = match metrics {
@@ -767,7 +764,6 @@ fn runs_on_the_runtime_cores_with_progress() {
                 let mut session = Session::default();
                 let st = bind_script(
                     "SELECT grp, COUNT(*) FROM big WHERE val > 30 GROUP BY grp",
-                    Dialect::CrossQl1,
                     &mut cat,
                     &mut session,
                     &[],
@@ -776,7 +772,7 @@ fn runs_on_the_runtime_cores_with_progress() {
                 .unwrap()
                 .pop()
                 .unwrap();
-                let ir = crossdb_lower::lower(&st, Dialect::CrossQl1).unwrap();
+                let ir = crossdb_lower::lower(&st).unwrap();
                 let plan = crossdb_opt::plan(&ir, &cat).unwrap();
                 let mut r = execute(&ir, &plan, db2.tables.as_ref(), Env::default(), &w, o)
                     .await

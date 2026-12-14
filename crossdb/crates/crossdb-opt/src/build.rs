@@ -1101,8 +1101,7 @@ mod tests {
     use crossdb_bind::auth::AllowAll;
     use crossdb_bind::script::bind_script;
     use crossdb_catalog::MemoryCatalog;
-    use crossdb_crossql::lex::Dialect;
-
+    
     use super::*;
 
     /// Each level of the WITH chain references the one before twice, so the plan doubles per level.
@@ -1118,7 +1117,6 @@ SELECT x.id FROM d x JOIN d y ON x.id = y.id";
         let mut session = Session::default();
         let mut sts = bind_script(
             src,
-            Dialect::CrossQl1,
             &mut cat,
             &mut session,
             &[],
@@ -1126,7 +1124,7 @@ SELECT x.id FROM d x JOIN d y ON x.id = y.id";
         )
         .unwrap();
         let st = sts.pop().unwrap();
-        let ir = crossdb_lower::lower(&st, Dialect::CrossQl1).unwrap();
+        let ir = crossdb_lower::lower(&st).unwrap();
         let full = plan(&ir, &cat).unwrap();
         assert!(full.node_count() > 64, "{}", full.node_count());
         assert!(full.node_count() > ir.node_count());

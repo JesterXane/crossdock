@@ -10,7 +10,6 @@ use crossdb_bind::auth::AllowAll;
 use crossdb_bind::script::bind_script;
 use crossdb_bind::{ScanPolicy, Session};
 use crossdb_catalog::MemoryCatalog;
-use crossdb_crossql::lex::Dialect;
 use crossdb_opt::{Method, Planned, ScanCheck, plan_statement};
 use orm_compile::Model;
 use orm_compile::ddl::ident;
@@ -36,7 +35,6 @@ pub fn catalog(ddl: &str) -> MemoryCatalog {
     let mut session = Session::default();
     bind_script(
         ddl,
-        Dialect::CrossQl1,
         &mut cat,
         &mut session,
         &[],
@@ -78,7 +76,6 @@ pub fn plan_paths(model: &Model, cat: &MemoryCatalog) -> Vec<PathPlan> {
             let mut session = Session::default();
             let st = bind_script(
                 &statement,
-                Dialect::CrossQl1,
                 &mut c,
                 &mut session,
                 &[],
@@ -87,7 +84,7 @@ pub fn plan_paths(model: &Model, cat: &MemoryCatalog) -> Vec<PathPlan> {
             .unwrap_or_else(|e| panic!("{statement}: {e:?}"))
             .pop()
             .expect("one statement");
-            let ir = crossdb_lower::lower(&st, Dialect::CrossQl1)
+            let ir = crossdb_lower::lower(&st)
                 .unwrap_or_else(|e| panic!("{statement}: {e}"));
             let outcome = match plan_statement(&st, &ir, cat, ScanPolicy::Forbid) {
                 Ok(Planned::Run(plan)) => {

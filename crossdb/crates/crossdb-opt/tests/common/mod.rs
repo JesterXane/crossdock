@@ -6,7 +6,6 @@ use crossdb_bind::bound::Statement;
 use crossdb_bind::script::bind_script;
 use crossdb_bind::{ScanPolicy, Session};
 use crossdb_catalog::MemoryCatalog;
-use crossdb_crossql::lex::Dialect;
 use crossdb_ir::Ir;
 use crossdb_opt::{PlanError, Planned, plan_statement, write_rows};
 
@@ -16,7 +15,6 @@ pub fn prepare(setup: &str, statement: &str) -> (MemoryCatalog, Session, Stateme
     let mut session = Session::default();
     bind_script(
         setup,
-        Dialect::CrossQl1,
         &mut cat,
         &mut session,
         &[],
@@ -25,7 +23,6 @@ pub fn prepare(setup: &str, statement: &str) -> (MemoryCatalog, Session, Stateme
     .unwrap_or_else(|e| panic!("setup: {e:?}"));
     let mut sts = bind_script(
         statement,
-        Dialect::CrossQl1,
         &mut cat,
         &mut session,
         &[],
@@ -33,7 +30,7 @@ pub fn prepare(setup: &str, statement: &str) -> (MemoryCatalog, Session, Stateme
     )
     .unwrap_or_else(|e| panic!("{statement}: {e:?}"));
     let st = sts.pop().expect("one statement");
-    let ir = crossdb_lower::lower(&st, Dialect::CrossQl1).unwrap_or_else(|e| panic!("{e}"));
+    let ir = crossdb_lower::lower(&st).unwrap_or_else(|e| panic!("{e}"));
     (cat, session, st, ir)
 }
 

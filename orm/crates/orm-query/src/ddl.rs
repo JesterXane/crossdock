@@ -9,7 +9,6 @@ use crossdb_bind::auth::AllowAll;
 use crossdb_bind::bound::Kind;
 use crossdb_bind::{Session, bind_statement};
 use crossdb_catalog::MemoryCatalog;
-use crossdb_crossql::lex::Dialect;
 use crossdb_crossql::parse::parse;
 use orm_compile::Model;
 use orm_compile::ddl::{emit, emit_unqualified, ident};
@@ -26,7 +25,7 @@ pub fn bind(schema: &Schema, model: &Model, qualified: bool) -> Result<MemoryCat
         emit_unqualified(model)
     };
     let mut cat = MemoryCatalog::new();
-    let script = parse(&ddl, Dialect::CrossQl1);
+    let script = parse(&ddl);
     if let Some(d) = script.primary() {
         return Err(locate(
             schema,
