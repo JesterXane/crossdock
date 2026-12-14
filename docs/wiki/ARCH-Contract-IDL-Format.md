@@ -329,7 +329,7 @@ What differs from the Rust side:
 
 ### Location transparency (ARCH 8)
 
-_Approved by the user in ARCH 8 (JAM-675, decisions 1, 2, 6, 7, 9, 11, 13 to 16, 20 to 22 and 34 to 36) and built there._
+_Approved by the user in ARCH 8 (JAM-675, decisions 1, 2, 6, 7, 9, 11, 13 to 16, 20 to 22 and 34 to 37) and built there._
 
 Calling code uses the contract and never knows whether the callee runs in the same process, in another process over HTTP/2, or (C# calling Rust) as a native library loaded into the .NET process. The wire package adds, for each service:
 
@@ -352,14 +352,21 @@ Calling code uses the contract and never knows whether the callee runs in the sa
 
 - **C#: the analyzer `Crossdock.Rpc.Analyzers`** (decisions 7 and 14).
   - **CXRPC001** (error) is reported on a call to a contract method inside a loop. Its message is `chatty call: <Service>.<Method> is called inside a loop; use a @batch method`.
-  - A contract method is a method of an interface that `arch-idlgen` generated (marked `[GeneratedCode("arch-idlgen", …)]`), or a class method that implements one, such as the generated client, `<Service>Local` and the native client. A method whose interface method carries `[BatchApi]` is exempt.
+  - A contract method is a method of an interface that `arch-idlgen` generated (marked `[GeneratedCode("arch-idlgen", …)]`), or a class method that implements one, such as the generated client, `<Service>Local` and the native client. A method whose interface method carries `[BatchApi]` is exempt, and so is a call on the object itself (`GetAsync(…)`, `this.GetAsync(…)` or `base.GetAsync(…)`): an implementation calling its own method is never a remote call. A method group passed to a LINQ method (`skus.Select(catalog.GetBySkuAsync)`) counts as a call.
   - The loop is found by walking the call's syntax ancestors up to the enclosing member or local function. A lambda inside a loop counts. These count as a loop:
     - a `for` loop's body, condition and incrementors;
     - the body of `foreach` or `await foreach`, but not its collection expression;
     - the body and condition of `while` and `do`;
     - a lambda passed to a method of `System.Linq.Enumerable`, `System.Linq.Queryable` or `System.Linq.AsyncEnumerable`.
   - **CXRPC002** (error) is reported on two things: a `[SuppressMessage("Crossdock.Rpc", "CXRPC001")]` whose `Justification` is missing or blank, and a `#pragma warning disable CXRPC001`. An allowed call site gives its reason in the `Justification` (decision 36).
-  - Every C# project gets the analyzer, except the analyzer and its tests (decision 34). A ProjectReference does not pass an analyzer on to the projects that use it, so the reference can't come from the wire packages. `arch-fitness` refuses a conditional `ProjectReference`, so the reference can't go in `Directory.Build.props` either. Instead, before `CoreCompile`, a target in `Directory.Build.targets` builds `src/Crossdock.Rpc.Analyzers` with the MSBuild task and adds its assembly as an `Analyzer` item.
+  - Every C# project gets the analyzer, except the analyzer and its tests (decision 34). A ProjectReference does not pass an analyzer on to the projects that use it, so the reference can't come from the wire packages. Instead, the root `Directory.Build.props` holds the analyzer reference (decision 37):
+
+    ```xml
+    <ProjectReference Include="$(MSBuildThisFileDirectory)src/Crossdock.Rpc.Analyzers/Crossdock.Rpc.Analyzers.csproj"
+                      OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    ```
+
+    `arch-msbuild` reads exactly that `$(MSBuildThisFileDirectory)` prefix, resolved against the folder of the file that declares it, and `arch-fitness` counts a reference with `OutputItemType="Analyzer"` and `ReferenceOutputAssembly="false"` as a build tool, not a dependency, so no `service.cxd` lists it. `src/Crossdock.Rpc.Analyzers` and `tests/Crossdock.Rpc.Analyzers.Tests` have their own `Directory.Build.props` without it: MSBuild imports only the nearest one ([Customize your build by folder](https://learn.microsoft.com/en-us/visualstudio/msbuild/customize-by-directory)), so no `Condition` is needed. NuGet restore and build order work as for any ProjectReference, in single-project builds too.
   - Tests: `tests/Crossdock.Rpc.Analyzers.Tests` drives the analyzer through `CSharpCompilation`.
 - **Rust: `arch-chatty`** (`arch/tools/arch-chatty`; `cargo run -p arch-chatty -- check --root ..`, decisions 9, 15 and 35). It is a source checker with the standard library only, and has no type information, so it matches by name and await.
   - **Generated methods.** It reads the `pub async fn` methods of the `impl` blocks of every `<Service>Client`, `<Service>Local` and `<Service>Caller` in the crates under `arch/contracts/` whose package name ends in `-wire`. It leaves out the methods whose doc comment reads `Batch API (\`@batch\`): exempt from the chatty-interface check.`

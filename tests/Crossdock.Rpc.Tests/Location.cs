@@ -214,6 +214,7 @@ public sealed class LocationTests
     }
 
     [Fact]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Crossdock.Rpc", "CXRPC001", Justification = "Runs the same call once per path (in-process and remote), to compare the paths.")]
     public async Task The_minimum_budget_and_cancellation_apply_on_both_paths()
     {
         await using var server = await CatalogServer.StartAsync();
@@ -251,6 +252,7 @@ public sealed class LocationTests
     }
 
     [Fact]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Crossdock.Rpc", "CXRPC001", Justification = "Makes chatty calls on purpose, to test that strict mode refuses them on each path.")]
     public async Task Strict_mode_refuses_a_chatty_call_on_both_paths()
     {
         await using var server = await CatalogServer.StartAsync();
@@ -306,6 +308,7 @@ public sealed class LocationTests
     }
 
     [Fact]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Crossdock.Rpc", "CXRPC001", Justification = "Runs the same call once per binding table, to compare the bindings.")]
     public async Task The_binding_table_picks_the_path_and_the_actor_flows_both_ways()
     {
         await using var server = await CatalogServer.StartAsync(link: new TestLink());

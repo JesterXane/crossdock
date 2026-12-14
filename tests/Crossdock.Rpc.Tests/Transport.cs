@@ -317,6 +317,7 @@ public sealed class TransportTests
     }
 
     [Fact]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Crossdock.Rpc", "CXRPC001", Justification = "Starts 20 calls at once on purpose, to test that one connection runs them concurrently.")]
     public async Task Calls_run_concurrently_on_one_connection()
     {
         await using var server = await CatalogServer.StartAsync();
