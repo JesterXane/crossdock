@@ -374,7 +374,8 @@ pub fn metrics_scene() -> MetricsScene {
             ("crossql.parse.fingerprints.distinct", MetricValue::Gauge(n)) => {
                 scene.distinct_estimate = *n;
             }
-            ("crossql.parse.duration", MetricValue::Histogram(h)) => scene.timed = h.count,
+            // One series per construct (JAM-1057 decision 25cp).
+            ("crossql.parse.duration", MetricValue::Histogram(h)) => scene.timed += h.count,
             _ => {}
         }
     }

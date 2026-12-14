@@ -135,6 +135,7 @@ dependencies = [
  "crossdb-catalog",
  "crossdb-crossql",
  "crossdb-diag",
+ "crossdb-ffi",
  "crossdb-ir",
  "crossdb-lower",
  "crossdb-types",

@@ -1086,7 +1086,7 @@ pub unsafe extern "C" fn crossdb_explain(
             let rows = c
                 .shared
                 .db
-                .shared(|cat| crate::crossql::explain(text, cat, &session))
+                .shared(|cat| crate::crossql::explain(text, cat, &session, &c.shared.db.crossql))
                 .map_err(|f| f.traced(trace))?;
             let b = crate::batch::build(
                 &crate::crossql::plan_columns(),

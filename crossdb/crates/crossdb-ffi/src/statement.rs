@@ -67,7 +67,7 @@ pub fn prepare(language: u32, text: &str, conn: &ConnShared) -> Result<Prepared,
                 .clone();
             let p = conn
                 .db
-                .shared(|catalog| crossql::prepare(text, catalog, &session))?;
+                .shared(|catalog| crossql::prepare(text, catalog, &session, &conn.db.crossql))?;
             Ok(Prepared::CrossQl(p))
         }
         other => Err(Failure::invalid(format!(
@@ -109,6 +109,7 @@ pub fn run(p: &Prepared, params: &[Option<Param>], conn: &ConnShared) -> Result<
                     rows: db.rows.as_ref(),
                     params,
                     config: &db.run,
+                    metrics: &db.crossql,
                 };
                 crossql::execute(q, catalog, &mut session, &run)
             })?;

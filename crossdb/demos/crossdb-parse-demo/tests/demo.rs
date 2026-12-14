@@ -172,8 +172,13 @@ fn the_repl_records_each_statement_and_shows_the_metrics() {
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
+    // Two queries and one text with an error (JAM-1057 decisions 25cp and 25cq).
     assert!(
-        text.contains("metric=crossql.parse.duration count=3"),
+        text.contains("metric=crossql.parse.duration construct=query count=2"),
+        "{text}"
+    );
+    assert!(
+        text.contains("metric=crossql.parse.duration construct=unknown count=1"),
         "{text}"
     );
     assert!(

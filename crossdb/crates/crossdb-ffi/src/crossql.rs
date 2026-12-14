@@ -2,13 +2,20 @@
 //! database's in-memory catalog (decision 30). DDL changes the catalog, and the rows follow it, when it executes;
 //! `EXPLAIN` returns its plan as `crossdb-plan/3` rows; queries and data changes are planned under the session's
 //! scan policy and run by DB 41's executor on the database's [`RowStore`] (JAM-1057), and `EXPLAIN ANALYZE` runs its
-//! statement and returns the plan rows with `actual_rows` filled.
+//! statement and returns the plan rows with `actual_rows` filled. Every parse, bind, lowering and planning is recorded
+//! in the database's telemetry (JAM-1057 decision 25cs).
 
+use crossdb_bind::Session;
 use crossdb_bind::bound::Kind;
-use crossdb_bind::{Session, bind_statement};
+use crossdb_bind::metrics::{BindMetrics, bind_observed};
 use crossdb_catalog::MemoryCatalog;
-use crossdb_crossql::parse::{ParsedStatement, parse};
-use crossdb_opt::{PlanRow, Planned, plan_statement};
+use crossdb_crossql::metrics::{ParseMetrics, parse_observed};
+use crossdb_crossql::parse::ParsedStatement;
+use crossdb_diag::metrics::MetricsRegistry;
+use crossdb_ir::Ir;
+use crossdb_lower::metrics::{LowerMetrics, lower_observed};
+use crossdb_opt::metrics::{PlanMetrics, plan_observed};
+use crossdb_opt::{PlanRow, Planned};
 use crossdb_types::ty::Type;
 use crossdb_types::value::Value;
 
@@ -46,8 +53,53 @@ pub enum Outcome {
     },
 }
 
-fn one_statement(text: &str) -> Result<ParsedStatement, Failure> {
-    let script = parse(text);
+/// The CrossQL metrics of one database: parse, bind, lowering and planning, in its telemetry's registry (wiki
+/// CrossDB-CrossQL-Reference, "The `construct` attribute"; JAM-1057 decision 25cs).
+pub struct Metrics {
+    parse: ParseMetrics,
+    bind: BindMetrics,
+    lower: LowerMetrics,
+    plan: PlanMetrics,
+}
+
+impl Metrics {
+    /// Registers the four stages' metrics in `registry`.
+    pub fn new(registry: &MetricsRegistry) -> Metrics {
+        Metrics {
+            parse: ParseMetrics::new(registry),
+            bind: BindMetrics::new(registry),
+            lower: LowerMetrics::new(registry),
+            plan: PlanMetrics::new(registry),
+        }
+    }
+}
+
+/// The calling thread's metrics shard: each thread takes the next number when it first records, so threads that
+/// record at once spread over the shards (each recorder takes it modulo its shard count).
+fn shard() -> usize {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    thread_local! {
+        static SHARD: usize = NEXT.fetch_add(1, Ordering::Relaxed);
+    }
+    SHARD.with(|s| *s)
+}
+
+/// Binds as `bind_statement` does, recording the call.
+fn bind(
+    text: &str,
+    st: &ParsedStatement,
+    catalog: &MemoryCatalog,
+    session: &mut Session,
+    given: &[(String, Type)],
+    metrics: &Metrics,
+) -> Result<crossdb_bind::bound::Statement, Failure> {
+    bind_observed(text, st, catalog, session, given, &metrics.bind, shard())
+        .map_err(|e| bind_failure(text, e))
+}
+
+fn one_statement(text: &str, metrics: &Metrics) -> Result<ParsedStatement, Failure> {
+    let script = parse_observed(text, &metrics.parse, shard()).script;
     if let Some(d) = script.primary() {
         return Err(Failure::crossql(
             d.code.as_str(),
@@ -77,27 +129,37 @@ pub fn prepare(
     text: &str,
     catalog: &MemoryCatalog,
     session: &Session,
+    metrics: &Metrics,
 ) -> Result<Prepared, Failure> {
-    let st = one_statement(text)?;
+    let st = one_statement(text, metrics)?;
     let mut s = session.clone();
-    bind_statement(text, &st, catalog, &mut s, &[]).map_err(|e| bind_failure(text, e))?;
+    bind(text, &st, catalog, &mut s, &[], metrics)?;
     Ok(Prepared {
         text: text.to_string(),
     })
 }
 
-/// Plans a bound statement: `EXPLAIN` gives its rows; another statement is refused when its plan needs a forbidden
-/// full scan.
+/// Lowers and plans a bound statement: `EXPLAIN` gives its rows; another statement is refused when its plan needs a
+/// forbidden full scan. The IR comes back with the plan, for the executor.
 fn planned(
     text: &str,
     st: &crossdb_bind::bound::Statement,
     catalog: &MemoryCatalog,
     session: &Session,
-) -> Result<Planned, Failure> {
-    let ir = crossdb_lower::lower(st)
+    metrics: &Metrics,
+) -> Result<(Ir, Planned), Failure> {
+    let ir = lower_observed(st, &metrics.lower, shard())
         .map_err(|e| Failure::crossql(e.code, e.sqlstate, e.message.clone(), text, e.span))?;
-    plan_statement(st, &ir, catalog, session.scan_policy)
-        .map_err(|e| Failure::crossql(e.code, e.sqlstate, e.message.clone(), text, st.span))
+    let planned = plan_observed(
+        st,
+        &ir,
+        catalog,
+        session.scan_policy,
+        &metrics.plan,
+        shard(),
+    )
+    .map_err(|e| Failure::crossql(e.code, e.sqlstate, e.message.clone(), text, st.span))?;
+    Ok((ir, planned))
 }
 
 /// What a statement runs against besides the catalog and session: the rows, the bound parameters and how it runs.
@@ -106,6 +168,7 @@ pub struct Run<'a> {
     /// The ABI's parameters: index 0 is `$1` (and the first `?`).
     pub params: &'a [Option<Param>],
     pub config: &'a RunConfig,
+    pub metrics: &'a Metrics,
 }
 
 /// The ABI index of a bound parameter: `$N` and `?N` are index N-1. A named parameter (`$name`) can't be bound
@@ -136,14 +199,13 @@ fn bind_with_params(
     catalog: &MemoryCatalog,
     session: &mut Session,
     params: &[Option<Param>],
+    metrics: &Metrics,
 ) -> Result<(crossdb_bind::bound::Statement, Values), Failure> {
     // A first bind, on a copy of the session, names the parameters the statement uses.
     let mut probe = session.clone();
-    let first =
-        bind_statement(text, st, catalog, &mut probe, &[]).map_err(|e| bind_failure(text, e))?;
+    let first = bind(text, st, catalog, &mut probe, &[], metrics)?;
     if first.params.is_empty() {
-        let bound =
-            bind_statement(text, st, catalog, session, &[]).map_err(|e| bind_failure(text, e))?;
+        let bound = bind(text, st, catalog, session, &[], metrics)?;
         return Ok((bound, Ok(Vec::new())));
     }
     let mut given = Vec::with_capacity(first.params.len());
@@ -168,8 +230,7 @@ fn bind_with_params(
             }
         }
     }
-    let bound =
-        bind_statement(text, st, catalog, session, &given).map_err(|e| bind_failure(text, e))?;
+    let bound = bind(text, st, catalog, session, &given, metrics)?;
     Ok((bound, values))
 }
 
@@ -192,11 +253,11 @@ pub fn execute(
     run: &Run<'_>,
 ) -> Result<Outcome, Failure> {
     let text = p.text.as_str();
-    let st = one_statement(text)?;
-    let (bound, values) = bind_with_params(text, &st, catalog, session, run.params)?;
+    let st = one_statement(text, run.metrics)?;
+    let (bound, values) = bind_with_params(text, &st, catalog, session, run.params, run.metrics)?;
     let analyze = bound.explain.as_ref().is_some_and(|e| e.analyze);
     if bound.explain.is_some() && !analyze {
-        return match planned(text, &bound, catalog, session)? {
+        return match planned(text, &bound, catalog, session, run.metrics)?.1 {
             Planned::Explain(rows) => Ok(Outcome::Plan(rows)),
             Planned::Run(_) => unreachable!("a plain EXPLAIN plans to its rows"),
         };
@@ -238,13 +299,10 @@ pub fn execute(
                     u.span,
                 ));
             }
-            let plan = match planned(text, &bound, catalog, session)? {
-                Planned::Run(plan) => plan,
-                Planned::Explain(_) => unreachable!("only a plain EXPLAIN plans to its rows"),
+            let (ir, plan) = match planned(text, &bound, catalog, session, run.metrics)? {
+                (ir, Planned::Run(plan)) => (ir, plan),
+                (_, Planned::Explain(_)) => unreachable!("only a plain EXPLAIN plans to its rows"),
             };
-            let ir = crossdb_lower::lower(&bound).map_err(|e| {
-                Failure::crossql(e.code, e.sqlstate, e.message.clone(), text, e.span)
-            })?;
             let values = values.map_err(Failure::invalid)?;
             let tables = run.rows.tables()?;
             let env = Env {
@@ -290,18 +348,18 @@ pub fn explain(
     text: &str,
     catalog: &MemoryCatalog,
     session: &Session,
+    metrics: &Metrics,
 ) -> Result<Vec<PlanRow>, Failure> {
-    let st = one_statement(text)?;
+    let st = one_statement(text, metrics)?;
     let mut s = session.clone();
-    let mut bound =
-        bind_statement(text, &st, catalog, &mut s, &[]).map_err(|e| bind_failure(text, e))?;
+    let mut bound = bind(text, &st, catalog, &mut s, &[], metrics)?;
     // `crossdb_explain` never runs the statement, so `EXPLAIN ANALYZE` text gives its plain plan here.
     let span = bound.explain.as_ref().map_or(bound.span, |e| e.span);
     bound.explain = Some(crossdb_bind::bound::Explain {
         analyze: false,
         span,
     });
-    match planned(text, &bound, catalog, &s)? {
+    match planned(text, &bound, catalog, &s, metrics)?.1 {
         Planned::Explain(rows) => Ok(rows),
         Planned::Run(_) => unreachable!("an EXPLAIN plans to its rows"),
     }
@@ -381,8 +439,67 @@ mod tests {
                 rows: &NoRows,
                 params: &[],
                 config: &config,
+                metrics: &Metrics::new(&MetricsRegistry::new(1, 0)),
             },
         )
+    }
+
+    /// Prepares with metrics no test reads.
+    fn prepare(text: &str, cat: &MemoryCatalog, session: &Session) -> Result<Prepared, Failure> {
+        super::prepare(
+            text,
+            cat,
+            session,
+            &Metrics::new(&MetricsRegistry::new(1, 0)),
+        )
+    }
+
+    /// Decision 25cs: every parse, bind, lowering and planning is recorded, by construct.
+    #[test]
+    fn every_stage_run_is_recorded_by_construct() {
+        use crossdb_diag::error::Field;
+        use crossdb_diag::metrics::MetricValue;
+        let registry = MetricsRegistry::new(2, 0);
+        let metrics = Metrics::new(&registry);
+        let mut cat = MemoryCatalog::new();
+        let mut session = Session::default();
+        let config = config();
+        let p = super::prepare(DDL, &cat, &session, &metrics).expect("prepares");
+        let run = Run {
+            rows: &NoRows,
+            params: &[],
+            config: &config,
+            metrics: &metrics,
+        };
+        super::execute(&p, &mut cat, &mut session, &run).expect("runs");
+        super::explain("FROM t |> WHERE id = 1", &cat, &session, &metrics).expect("explains");
+        let snap = registry.snapshot(1).points;
+        let count = |name: &str, construct: &str| -> u64 {
+            snap.iter()
+                .filter(|p| {
+                    p.descriptor.name == name
+                        && p.attributes.contains(&Field::new("construct", construct))
+                })
+                .map(|p| match &p.value {
+                    MetricValue::Histogram(h) => h.count,
+                    v => panic!("{name}: {v:?}"),
+                })
+                .sum()
+        };
+        // The DDL is parsed at prepare and at execute; it is bound at prepare, then twice at execute (the first
+        // bind finds its parameters). DDL isn't lowered or planned.
+        assert_eq!(count("crossql.parse.duration", "ddl"), 2);
+        assert_eq!(count("crossql.bind.duration", "ddl"), 3);
+        assert_eq!(count("crossql.lower.duration", "ddl"), 0);
+        // crossdb_explain parses, binds, lowers and plans its query once each.
+        for name in [
+            "crossql.parse.duration",
+            "crossql.bind.duration",
+            "crossql.lower.duration",
+            "crossql.plan.duration",
+        ] {
+            assert_eq!(count(name, "query"), 1, "{name}");
+        }
     }
 
     const DDL: &str = "CREATE TABLE t (id BIGINT PRIMARY KEY, name TEXT NOT NULL)";

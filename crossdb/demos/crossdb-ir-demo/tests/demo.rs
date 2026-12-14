@@ -76,7 +76,9 @@ fn the_binary_runs_the_repl_from_a_pipe() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("= Scan table(customers)"), "{text}");
     assert!(
-        text.contains("metric=crossql.lower.duration kind=query model=relational count=1"),
+        text.contains(
+            "metric=crossql.lower.duration kind=query model=relational construct=query count=1"
+        ),
         "{text}"
     );
 }

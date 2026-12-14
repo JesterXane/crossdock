@@ -435,6 +435,8 @@ DB 27 reports through DB 11's telemetry facade (rule 8, decision 25). In 1.0 the
 | `ffi.poisoned` | counter, by `reason` | Handles poisoned: `connection` or `database`. |
 | `ffi.version.refusals` | counter | `crossdb_open` calls refused as `CROSSDB_VERSION_MISMATCH`. |
 
+**CrossQL metrics** (JAM-1057 decision 25cs). Each database also records CrossQL's parse, bind, lowering and planning metrics in its own telemetry ([CrossDB CrossQL Reference, "Plan metrics"](CrossDB-CrossQL-Reference#plan-metrics) and the parse and bind metrics there), each duration by its [`construct`](CrossDB-CrossQL-Reference#construct-attribute). Every stage the ABI runs is recorded: `crossdb_prepare` parses and binds, each execute parses, binds (twice: the first bind finds the statement's parameters), lowers and plans, and `crossdb_explain` does all four. The counts can therefore be higher than the number of statements run. `crossdb_metrics` doesn't list these metrics; DB 11's exporters do (`crates/crossdb-ffi/src/crossql.rs`, test `every_stage_run_is_recorded_by_construct`).
+
 ```c
 crossdb_status crossdb_metrics(crossdb_db *db, uint8_t *buffer, uint64_t capacity, uint64_t *out_len);
 ```

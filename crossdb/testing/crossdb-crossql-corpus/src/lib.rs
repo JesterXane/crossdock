@@ -14,7 +14,8 @@
 //!   into the wiki.
 //! - [`functions`] reads the built-in function list and writes the binder's overload table (DB 36).
 //! - [`binder`] runs the corpus through the binder (`crossdb-bind`, DB 36).
-#![forbid(unsafe_code)]
+// `run` calls the C ABI exports, so unsafe code is denied everywhere except there (rule 15).
+#![deny(unsafe_code)]
 
 pub mod analysis;
 pub mod anchors;
@@ -29,9 +30,11 @@ pub mod json;
 pub mod keywords;
 pub mod lex;
 pub mod lower;
+pub mod outcome;
 pub mod parser;
 pub mod recognize;
 pub mod render;
+pub mod run;
 pub mod script;
 pub mod value;
 pub mod withdrawn;

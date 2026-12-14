@@ -78,6 +78,8 @@ pub struct DbShared {
     pub rows: Box<dyn RowStore>,
     /// How CrossQL statements run: memory, workers and the spill directory (decisions 20 and 21).
     pub run: RunConfig,
+    /// CrossQL's parse, bind, lowering and planning metrics, in `telemetry`'s registry (decision 25cs).
+    pub crossql: crate::crossql::Metrics,
 }
 
 /// How a database runs its CrossQL statements (JAM-1057 decisions 20 and 21).
@@ -162,6 +164,7 @@ impl DbShared {
         run: RunConfig,
     ) -> DbShared {
         DbShared {
+            crossql: crate::crossql::Metrics::new(telemetry.metrics()),
             rows,
             run,
             engine: Mutex::new(Some(engine)),

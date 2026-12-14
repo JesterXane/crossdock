@@ -100,5 +100,8 @@ fn the_binary_runs_the_repl_from_a_pipe() {
         text.contains("result 1: customers.id TEXT NOT NULL"),
         "{text}"
     );
-    assert!(text.contains("crossql.bind.duration count=1"), "{text}");
+    assert!(
+        text.contains("crossql.bind.duration construct=query count=1"),
+        "{text}"
+    );
 }

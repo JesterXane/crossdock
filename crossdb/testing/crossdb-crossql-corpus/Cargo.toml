@@ -28,3 +28,6 @@ crossdb-catalog = { path = "../../crates/crossdb-catalog" }
 crossdb-lower = { path = "../../crates/crossdb-lower" }
 # The IR text that check-lower reads back (DB 37). Query layer.
 crossdb-ir = { path = "../../crates/crossdb-ir" }
+# The C ABI that check-results runs every case through (JAM-1057 decision 25ct), with DB 42's in-memory tables
+# until DB 18's durable ones exist (decision 14). Interfaces layer.
+crossdb-ffi = { path = "../../crates/crossdb-ffi", features = ["mem-rows"] }

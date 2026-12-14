@@ -215,6 +215,20 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Some("check-results") => {
+            let mut problems = Vec::new();
+            let files = check::load(&workspace_root().join(check::GOLDEN), &mut problems);
+            let scratch =
+                std::env::temp_dir().join(format!("crossql-results-{}", std::process::id()));
+            let run = crossdb_crossql_corpus::run::against_results(&files, &scratch, &mut problems);
+            let _ = std::fs::remove_dir_all(&scratch);
+            finish(&problems, || {
+                format!(
+                    "{} corpus cases ran through the C ABI with the expected outcome; {} equivalence pairs returned the same result",
+                    run.matched, run.pairs
+                )
+            })
+        }
         Some("render-grammar") if args.len() <= 2 => {
             let check = match args.get(1).map(String::as_str) {
                 None => false,
@@ -358,6 +372,7 @@ fn usage() -> ExitCode {
         "  check-parser            run the corpus through the CrossQL parser (crossdb-crossql): codes and spans",
         "  check-binder            run the corpus through the binder (crossdb-bind): codes, spans and result columns",
         "  check-lower             run the bound corpus through lowering (crossdb-lower): canonical IR or the lower code",
+        "  check-results           run every case through the C ABI (crossdb-ffi) and compare its outcome",
         "  gen-functions [--check] write crossdb-bind's overload table from functions-1.txt (or check it)",
         "  render-grammar [--check]  write the generated regions of CrossDB-CrossQL-Reference (or check them)",
         "  keywords                compute the NonReservedWord rule",
