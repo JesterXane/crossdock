@@ -362,3 +362,100 @@ fn rows_are_checked_and_kinds_are_not_confused() {
     let mut w = engine.begin_write().unwrap();
     assert!(KvTable::create(&mut w, def).is_err());
 }
+
+/// `cells(r TEXT, q TEXT, v INT64, x INT64, PRIMARY KEY (r, q, v DESC))`: a wide-column layout (decisions 259 and
+/// 260). The binder requires a TIMESTAMP version; the storage only needs the descending last key column.
+fn cells() -> TableDef {
+    TableDef {
+        columns: vec![
+            ColumnDef::new("r", Type::Text),
+            ColumnDef::new("q", Type::Text),
+            ColumnDef::new("v", Type::Int64),
+            ColumnDef::new("x", Type::Int64),
+        ],
+        primary_key: vec![
+            KeyPart::asc(0),
+            KeyPart::asc(1),
+            KeyPart {
+                descending: true,
+                ..KeyPart::asc(2)
+            },
+        ],
+        schema_version: 1,
+        node_class: 12,
+    }
+}
+
+fn cell(r: &str, q: &str, v: i64) -> Vec<Option<Value>> {
+    vec![
+        Some(Value::Text(r.into())),
+        Some(Value::Text(q.into())),
+        Some(Value::Int64(v)),
+        Some(Value::Int64(v * 10)),
+    ]
+}
+
+#[test]
+fn wide_column_cells_are_newest_first_and_max_versions_trims_the_oldest() {
+    let dir = scratch("cells");
+    let engine = open(&dir);
+    let mut w = engine.begin_write().unwrap();
+    let t = KvTable::create(&mut w, cells()).unwrap();
+    for v in [3, 1, 2] {
+        assert_eq!(t.insert_cell(&mut w, &cell("a", "x", v), None).unwrap(), 0);
+    }
+    w.commit().unwrap();
+
+    let versions = |engine: &Engine, r: &str, q: &str| -> Vec<i64> {
+        let rd = engine.begin_read();
+        let p = rd.pages().unwrap();
+        let group = vec![Some(Value::Text(r.into())), Some(Value::Text(q.into()))];
+        t.scan(
+            &p,
+            Bound::Included(&group),
+            Bound::Included(&group),
+            Direction::Forward,
+        )
+        .unwrap()
+        .map(|row| match row.unwrap()[2] {
+            Some(Value::Int64(v)) => v,
+            ref other => panic!("{other:?}"),
+        })
+        .collect()
+    };
+    // The descending version column keeps a (row key, qualifier)'s cells newest first.
+    assert_eq!(versions(&engine, "a", "x"), vec![3, 2, 1]);
+
+    let mut w = engine.begin_write().unwrap();
+    // A newer cell pushes out the oldest; another group is untouched.
+    assert_eq!(
+        t.insert_cell(&mut w, &cell("b", "x", 1), Some(3)).unwrap(),
+        0
+    );
+    assert_eq!(
+        t.insert_cell(&mut w, &cell("a", "x", 4), Some(3)).unwrap(),
+        1
+    );
+    // A cell older than the kept ones is inserted and at once trimmed.
+    assert_eq!(
+        t.insert_cell(&mut w, &cell("a", "x", 0), Some(3)).unwrap(),
+        1
+    );
+    // The same key twice is refused, as an insert is.
+    assert!(matches!(
+        t.insert_cell(&mut w, &cell("a", "x", 4), Some(3)),
+        Err(TableError::Unique { index: None })
+    ));
+    w.commit().unwrap();
+    assert_eq!(versions(&engine, "a", "x"), vec![4, 3, 2]);
+    assert_eq!(versions(&engine, "b", "x"), vec![1]);
+
+    // A rolled-back trim leaves the cells as they were.
+    let mut w = engine.begin_write().unwrap();
+    assert_eq!(
+        t.insert_cell(&mut w, &cell("a", "x", 9), Some(1)).unwrap(),
+        3
+    );
+    w.rollback().unwrap();
+    assert_eq!(versions(&engine, "a", "x"), vec![4, 3, 2]);
+}

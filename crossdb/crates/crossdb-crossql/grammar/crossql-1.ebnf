@@ -235,6 +235,7 @@ PipeOperator ::= 'SELECT' SetQuantifier? SelectList
                | PipeSetOperation
                | 'ORDER' 'BY' SortSpecification (',' SortSpecification)*
                | 'LIMIT' Expr ('OFFSET' Expr)?
+               | 'VERSIONS' Expr
                | 'TABLESAMPLE' Identifier '(' Expr ('PERCENT' | 'ROWS')? ')' ('REPEATABLE' '(' Expr ')')?
                | 'WITH' CommonTable (',' CommonTable)*
                | 'PIVOT' '(' PivotAggregate (',' PivotAggregate)* 'FOR' Additive 'IN' '(' PivotValue (',' PivotValue)* ')' ')' Alias?
@@ -318,7 +319,7 @@ OnCommit ::= 'ON' 'COMMIT' ('PRESERVE' | 'DELETE') 'ROWS'
 /* Table options (DB 18, JAM-745): WITH (MODEL = RELATIONAL | KEY_VALUE). The binder checks the option names and
    values, so neither MODEL nor KEY_VALUE is a keyword. */
 TableOptions ::= 'WITH' '(' TableOption (',' TableOption)* ')'
-TableOption ::= Identifier '=' Identifier
+TableOption ::= Identifier '=' (Identifier | EXACT_NUMBER)
 /* The name of a graph being created, right after GRAPH: there TYPE is the keyword (CREATE GRAPH TYPE), so a graph
    named type needs quotes. TYPE is a name everywhere else. */
 NewGraphName ::= (Identifier - 'TYPE') ('.' Identifier)* | '/' Identifier ('/' Identifier)*
@@ -342,7 +343,7 @@ ColumnConstraint ::= 'NOT' 'NULL' | 'NULL' | 'PRIMARY' 'KEY' | 'UNIQUE'
                    | 'REFERENCES' Name ('(' IdentifierList ')')? ReferentialAction*
                    | 'CHECK' '(' Expr ')'
                    | 'JSON' 'SCHEMA' CHARACTER_STRING
-TableConstraint ::= ('CONSTRAINT' Identifier)? ( 'PRIMARY' 'KEY' '(' IdentifierList ')'
+TableConstraint ::= ('CONSTRAINT' Identifier)? ( 'PRIMARY' 'KEY' '(' IndexColumn (',' IndexColumn)* ')'
                                               | 'UNIQUE' '(' IdentifierList ')'
                                               | 'FOREIGN' 'KEY' '(' IdentifierList ')' 'REFERENCES' Name ('(' IdentifierList ')')? ReferentialAction*
                                               | 'CHECK' '(' Expr ')'
@@ -749,7 +750,7 @@ NonReservedWord ::= 'ABSENT' | 'ACTION' | 'ADD' | 'AFTER' | 'AGGREGATE' | 'ALLOW
                   | 'RELEASE' | 'RENAME' | 'REPLACE' | 'RESET' | 'SCAN' | 'SCHEMA' | 'SEARCH' | 'SERIALIZABLE' | 'SETS'
                   | 'SHOW' | 'SOURCE' | 'START' | 'SUBSET' | 'TABLES' | 'TEE' | 'TEMP' | 'TEMPORARY' | 'TIES'
                   | 'TRUNCATE' | 'TSQL' | 'TYPE' | 'UNCOMMITTED' | 'UNCONDITIONAL' | 'UNDIRECTED' | 'UNIQUE'
-                  | 'UNMATCHED' | 'UNPIVOT' | 'UPDATE' | 'VARYING' | 'WITHIN' | 'WITHOUT' | 'WORK' | 'WRAPPER'
+                  | 'UNMATCHED' | 'UNPIVOT' | 'UPDATE' | 'VARYING' | 'VERSIONS' | 'WITHIN' | 'WITHOUT' | 'WORK' | 'WRAPPER'
                   | 'WRITE' | 'YIELD' | 'ZONE'
 IdentifierList ::= Identifier (',' Identifier)*
 Name ::= Identifier ('.' Identifier)*

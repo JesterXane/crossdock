@@ -377,7 +377,11 @@ impl Parser<'_> {
             loop {
                 let name = self.ident()?;
                 self.expect_p(P::Eq)?;
-                let value = self.ident()?;
+                let value = if self.peek() == Tok::Exact {
+                    TableOptionValue::Number(self.exact_number()?)
+                } else {
+                    TableOptionValue::Name(self.ident()?)
+                };
                 options.push(TableOption { name, value });
                 if !self.eat_p(P::Comma) {
                     break;
@@ -683,7 +687,17 @@ impl Parser<'_> {
         ])? {
             Kw::Primary => {
                 self.expect_kw(Kw::Key)?;
-                TableConstraintKind::PrimaryKey(self.paren_ident_list()?)
+                self.expect_p(P::LParen)?;
+                let mut columns = Vec::new();
+                loop {
+                    let c = self.ident()?;
+                    columns.push((c, self.direction()));
+                    if !self.eat_p(P::Comma) {
+                        break;
+                    }
+                }
+                self.expect_p(P::RParen)?;
+                TableConstraintKind::PrimaryKey(columns)
             }
             Kw::Unique => TableConstraintKind::Unique(self.paren_ident_list()?),
             Kw::Foreign => {

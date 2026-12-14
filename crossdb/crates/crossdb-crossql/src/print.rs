@@ -727,7 +727,10 @@ impl<'a> Printer<'a> {
             self.comma(&t.options, |p, o| {
                 p.ident(&o.name);
                 p.w("=");
-                p.ident(&o.value);
+                match &o.value {
+                    TableOptionValue::Name(v) => p.ident(v),
+                    TableOptionValue::Number(s) => p.w(p.text(*s)),
+                }
             });
             self.w(")");
         }
@@ -835,7 +838,12 @@ impl<'a> Printer<'a> {
         match &c.kind {
             TableConstraintKind::PrimaryKey(v) => {
                 self.kws(&[Kw::Primary, Kw::Key]);
-                self.paren_idents(v);
+                self.w("(");
+                self.comma(v, |p, (c, asc)| {
+                    p.ident(c);
+                    p.direction(*asc);
+                });
+                self.w(")");
             }
             TableConstraintKind::Unique(v) => {
                 self.kw(Kw::Unique);
@@ -1886,6 +1894,10 @@ impl<'a> Printer<'a> {
                     self.kw(Kw::Offset);
                     self.expr(*o);
                 }
+            }
+            PipeStep::Versions(n) => {
+                self.kw(Kw::Versions);
+                self.expr(*n);
             }
             PipeStep::TableSample(s) => self.table_sample(s),
             PipeStep::With(v) => {

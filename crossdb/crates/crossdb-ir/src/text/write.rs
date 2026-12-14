@@ -1256,6 +1256,7 @@ impl Printer<'_> {
                 columns,
                 constraints,
                 model,
+                max_versions,
             } => {
                 parts.push(format!("table({table})"));
                 flag(&mut parts, *temporary, "temporary");
@@ -1268,6 +1269,9 @@ impl Printer<'_> {
                 parts.push(format!("constraints({})", self.strings(constraints)));
                 if let Some(m) = model {
                     parts.push(format!("model({})", m.word()));
+                }
+                if let Some(n) = max_versions {
+                    parts.push(format!("max-versions({n})"));
                 }
             }
             Op::AlterTable { table, actions } => {

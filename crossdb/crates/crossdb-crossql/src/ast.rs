@@ -712,6 +712,8 @@ pub enum PipeStep {
         limit: Id<Expr>,
         offset: Option<Id<Expr>>,
     },
+    /// `VERSIONS n`: the newest `n` cells of each (row key, qualifier) of a wide-column table (DB 18 decision 262).
+    Versions(Id<Expr>),
     TableSample(TableSample),
     With(Vec<CommonTable>),
     Pivot {
@@ -1211,7 +1213,14 @@ pub struct CreateTable {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TableOption {
     pub name: Ident,
-    pub value: Ident,
+    pub value: TableOptionValue,
+}
+
+/// A table option's value: a name, or an unsigned `EXACT_NUMBER` (DB 18 decision 263).
+#[derive(Debug, Clone, PartialEq)]
+pub enum TableOptionValue {
+    Name(Ident),
+    Number(Span),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1292,7 +1301,8 @@ pub struct TableConstraint {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum TableConstraintKind {
-    PrimaryKey(Vec<Ident>),
+    /// Each column with its direction: `Some(true)` for `ASC`, `Some(false)` for `DESC` (DB 18 decision 258).
+    PrimaryKey(Vec<(Ident, Option<bool>)>),
     Unique(Vec<Ident>),
     ForeignKey {
         columns: Vec<Ident>,

@@ -48,6 +48,15 @@ impl Lowerer<'_> {
                             crossdb_catalog::TableModel::KeyValue => {
                                 Some(crossdb_ir::op::TableModel::KeyValue)
                             }
+                            crossdb_catalog::TableModel::WideColumn { .. } => {
+                                Some(crossdb_ir::op::TableModel::WideColumn)
+                            }
+                        },
+                        max_versions: match table.model {
+                            crossdb_catalog::TableModel::WideColumn { max_versions } => {
+                                max_versions
+                            }
+                            _ => None,
                         },
                     },
                     inputs,

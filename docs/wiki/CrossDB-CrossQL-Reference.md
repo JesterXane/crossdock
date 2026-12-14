@@ -111,7 +111,7 @@ Some common words stay reserved because a real ambiguity needs them:
 
 **Reserved words** (235): `ACYCLIC`, `ALL`, `AND`, `ANY`, `ARRAY`, `AS`, `ASC`, `ASYMMETRIC`, `AT`, `BETWEEN`, `BIGINT`, `BINARY`, `BINDING`, `BINDINGS`, `BLOB`, `BOOL`, `BOOLEAN`, `BOTH`, `BYTES`, `CALL`, `CASCADE`, `CASE`, `CAST`, `CHAR`, `CHARACTER`, `CLOB`, `COLLATE`, `COMMIT`, `CONNECTING`, `CROSS`, `CUBE`, `CURRENT_DATE`, `CURRENT_GRAPH`, `CURRENT_PROPERTY_GRAPH`, `CURRENT_TIME`, `CURRENT_TIMESTAMP`, `DATE`, `DATETIME`, `DAY`, `DEC`, `DECIMAL`, `DEFAULT`, `DELETE`, `DESC`, `DETACH`, `DIFFERENT`, `DISTINCT`, `DOCUMENT`, `DOUBLE`, `DROP`, `DURATION`, `EDGE`, `ELSE`, `END`, `ESCAPE`, `EXCEPT`, `EXISTS`, `EXTRACT`, `FALSE`, `FETCH`, `FILTER`, `FINISH`, `FLAG`, `FLOAT`, `FLOAT128`, `FLOAT16`, `FLOAT256`, `FLOAT32`, `FLOAT64`, `FOR`, `FROM`, `FULL`, `GRAPH`, `GRAPH_TABLE`, `GROUP`, `GROUPING`, `GROUPS`, `HAS`, `HAVING`, `HIERARCHY`, `HOME_GRAPH`, `HOME_PROPERTY_GRAPH`, `HOUR`, `IF`, `IGNORE`, `IN`, `INITIAL`, `INNER`, `INSERT`, `INT`, `INT128`, `INT16`, `INT256`, `INT32`, `INT64`, `INT8`, `INTEGER`, `INTERSECT`, `INTERVAL`, `IS`, `JOIN`, `JSON`, `JSON_ARRAY`, `JSON_ARRAYAGG`, `JSON_EXISTS`, `JSON_OBJECT`, `JSON_OBJECTAGG`, `JSON_QUERY`, `JSON_SCALAR`, `JSON_SERIALIZE`, `JSON_TABLE`, `JSON_VALUE`, `KEY`, `KEYS`, `LABEL`, `LABELS`, `LATERAL`, `LAX`, `LEADING`, `LEFT`, `LET`, `LIKE`, `LIKE_REGEX`, `LIMIT`, `LIST`, `LOCAL`, `LOCALTIME`, `LOCALTIMESTAMP`, `MATCH`, `MEASURES`, `MINUTE`, `MONTH`, `MULTISET`, `NATURAL`, `NESTED`, `NODE`, `NODETACH`, `NOT`, `NULL`, `NULLS`, `NUMERIC`, `OBJECT`, `OF`, `OFFSET`, `ON`, `ONE`, `OPTIONAL`, `OR`, `ORDER`, `OVERLAPS`, `OVERLAY`, `PARTITION`, `PATH`, `PATTERN`, `PERMUTE`, `PLACING`, `PRECISION`, `PROPERTY`, `RANGE`, `REAL`, `RECORD`, `RECURSIVE`, `RELATIONSHIP`, `REMOVE`, `REPEATABLE`, `RESPECT`, `RESTRICT`, `RETURN`, `RETURNING`, `RIGHT`, `ROLLBACK`, `ROLLUP`, `ROW`, `ROWS`, `SAVEPOINT`, `SCALAR`, `SECOND`, `SEEK`, `SELECT`, `SESSION`, `SET`, `SHORTEST`, `SIMILAR`, `SIMPLE`, `SKIP`, `SMALLINT`, `SOME`, `STRICT`, `STRING`, `SUBSTRING`, `SYMMETRIC`, `TABLE`, `TABLESAMPLE`, `TEXT`, `THEN`, `TIME`, `TIMESTAMP`, `TIMEZONE_HOUR`, `TIMEZONE_MINUTE`, `TO`, `TRAIL`, `TRAILING`, `TRANSACTION`, `TRIM`, `TRUE`, `TYPED`, `UBIGINT`, `UINT`, `UINT128`, `UINT16`, `UINT256`, `UINT32`, `UINT64`, `UINT8`, `UNBOUNDED`, `UNION`, `UNKNOWN`, `UNNEST`, `USE`, `USING`, `USMALLINT`, `UUID`, `VALUE`, `VALUES`, `VARBINARY`, `VARCHAR`, `VERTEX`, `WALK`, `WHEN`, `WHERE`, `WINDOW`, `WITH`, `XOR`, `YEAR`, `ZONED`.
 
-**Non-reserved words** (149): `ABSENT`, `ACTION`, `ADD`, `AFTER`, `AGGREGATE`, `ALLOW`, `ALTER`, `ALWAYS`, `ANALYZE`, `ANCESTOR`, `ANCESTORS`, `ASCENDING`, `ASSERT`, `ATOMIC`, `BREADTH`, `BUSINESS`, `BY`, `CHAIN`, `CHARACTERISTICS`, `CHECK`, `CLOSE`, `COLUMN`, `COLUMNS`, `COMMITTED`, `COMPRESSION`, `CONDITIONAL`, `CONSTRAINT`, `COPY`, `CORRESPONDING`, `CREATE`, `CROSSQL`, `CURRENT`, `CURRENT_SCHEMA`, `CYCLE`, `DATA`, `DEFINE`, `DEPENDENCY`, `DEPTH`, `DESCENDANT`, `DESCENDANTS`, `DESCENDING`, `DESCRIBE`, `DESTINATION`, `DIALECT`, `DIRECTED`, `EDGES`, `ELEMENT`, `ELEMENTS`, `ELSEIF`, `EMPTY`, `ERROR`, `EXCLUDE`, `EXPLAIN`, `EXPORT`, `EXTEND`, `FIRST`, `FOLLOWING`, `FORBID`, `FOREIGN`, `FORK`, `FORMAT`, `FUNCTIONAL`, `GENERATED`, `GQL`, `HOME_SCHEMA`, `IDENTITY`, `INCLUDE`, `INCLUSIVE`, `INDEX`, `INTO`, `ISOLATION`, `KEEP`, `LABELED`, `LARGE`, `LAST`, `LEVEL`, `MATCHED`, `MATCHES`, `MATCH_RECOGNIZE`, `MAX`, `MERGE`, `MULTIVALUED`, `NAME`, `NAVIGATE`, `NEXT`, `NO`, `NULLABLE`, `OMIT`, `ONLY`, `ORDINALITY`, `OTHERS`, `OTHERWISE`, `OUTER`, `OVER`, `OVERWRITE`, `PARAMETER`, `PARAMETERS`, `PASSING`, `PAST`, `PATHS`, `PER`, `PERCENT`, `PIVOT`, `POLICY`, `PRECEDING`, `PRESERVE`, `PRIMARY`, `PROPERTIES`, `QUOTES`, `READ`, `REASON`, `REFERENCES`, `RELATIONSHIPS`, `RELEASE`, `RENAME`, `REPLACE`, `RESET`, `SCAN`, `SCHEMA`, `SEARCH`, `SERIALIZABLE`, `SETS`, `SHOW`, `SOURCE`, `START`, `SUBSET`, `TABLES`, `TEE`, `TEMP`, `TEMPORARY`, `TIES`, `TRUNCATE`, `TSQL`, `TYPE`, `UNCOMMITTED`, `UNCONDITIONAL`, `UNDIRECTED`, `UNIQUE`, `UNMATCHED`, `UNPIVOT`, `UPDATE`, `VARYING`, `WITHIN`, `WITHOUT`, `WORK`, `WRAPPER`, `WRITE`, `YIELD`, `ZONE`.
+**Non-reserved words** (150): `ABSENT`, `ACTION`, `ADD`, `AFTER`, `AGGREGATE`, `ALLOW`, `ALTER`, `ALWAYS`, `ANALYZE`, `ANCESTOR`, `ANCESTORS`, `ASCENDING`, `ASSERT`, `ATOMIC`, `BREADTH`, `BUSINESS`, `BY`, `CHAIN`, `CHARACTERISTICS`, `CHECK`, `CLOSE`, `COLUMN`, `COLUMNS`, `COMMITTED`, `COMPRESSION`, `CONDITIONAL`, `CONSTRAINT`, `COPY`, `CORRESPONDING`, `CREATE`, `CROSSQL`, `CURRENT`, `CURRENT_SCHEMA`, `CYCLE`, `DATA`, `DEFINE`, `DEPENDENCY`, `DEPTH`, `DESCENDANT`, `DESCENDANTS`, `DESCENDING`, `DESCRIBE`, `DESTINATION`, `DIALECT`, `DIRECTED`, `EDGES`, `ELEMENT`, `ELEMENTS`, `ELSEIF`, `EMPTY`, `ERROR`, `EXCLUDE`, `EXPLAIN`, `EXPORT`, `EXTEND`, `FIRST`, `FOLLOWING`, `FORBID`, `FOREIGN`, `FORK`, `FORMAT`, `FUNCTIONAL`, `GENERATED`, `GQL`, `HOME_SCHEMA`, `IDENTITY`, `INCLUDE`, `INCLUSIVE`, `INDEX`, `INTO`, `ISOLATION`, `KEEP`, `LABELED`, `LARGE`, `LAST`, `LEVEL`, `MATCHED`, `MATCHES`, `MATCH_RECOGNIZE`, `MAX`, `MERGE`, `MULTIVALUED`, `NAME`, `NAVIGATE`, `NEXT`, `NO`, `NULLABLE`, `OMIT`, `ONLY`, `ORDINALITY`, `OTHERS`, `OTHERWISE`, `OUTER`, `OVER`, `OVERWRITE`, `PARAMETER`, `PARAMETERS`, `PASSING`, `PAST`, `PATHS`, `PER`, `PERCENT`, `PIVOT`, `POLICY`, `PRECEDING`, `PRESERVE`, `PRIMARY`, `PROPERTIES`, `QUOTES`, `READ`, `REASON`, `REFERENCES`, `RELATIONSHIPS`, `RELEASE`, `RENAME`, `REPLACE`, `RESET`, `SCAN`, `SCHEMA`, `SEARCH`, `SERIALIZABLE`, `SETS`, `SHOW`, `SOURCE`, `START`, `SUBSET`, `TABLES`, `TEE`, `TEMP`, `TEMPORARY`, `TIES`, `TRUNCATE`, `TSQL`, `TYPE`, `UNCOMMITTED`, `UNCONDITIONAL`, `UNDIRECTED`, `UNIQUE`, `UNMATCHED`, `UNPIVOT`, `UPDATE`, `VARYING`, `VERSIONS`, `WITHIN`, `WITHOUT`, `WORK`, `WRAPPER`, `WRITE`, `YIELD`, `ZONE`.
 
 <!-- crossql:end keywords -->
 
@@ -371,10 +371,26 @@ DB 18 (JAM-745) adds JSON Schema Draft 2020-12 ([Core](https://json-schema.org/d
 DB 18 (JAM-745) adds table options to CrossQL 1 as a minor revision: `CREATE TABLE t (elements) WITH (MODEL = KEY_VALUE)` makes a **key-value table** (decisions 53, 236 and 253 to 256). `WITH` was already a keyword. `MODEL`, `RELATIONAL` and `KEY_VALUE` are not keywords: the grammar reads `WITH (name = name, …)` and the binder checks the words, matched as identifiers (so `model = key_value` is the same).
 
 - `WITH` comes after the element list and before `ON COMMIT`, in the pipe `CREATE TABLE` too.
-- The only option is `MODEL`, given at most once: `RELATIONAL` (the default, the same as no `WITH`) or `KEY_VALUE`. Any other option name or model, or a repeated option, is `CQ-DDL-0011` (22023).
+- The options are `MODEL`, given at most once: `RELATIONAL` (the default, the same as no `WITH`), `KEY_VALUE` or `WIDE_COLUMN` ([wide-column tables](#wide-column-tables)); and `MAX_VERSIONS`, on a wide-column table only. Any other option name or model, or a repeated option, is `CQ-DDL-0011` (22023). An option's value is a name or, for `MAX_VERSIONS`, an unsigned number.
 - A key-value table's rows are stored in one B+tree clustered by its primary key, with no UID and no Locator entry (wiki [CrossDB Storage Format](CrossDB-Storage-Format), leaf kind 7). So it has only its key and its values (decision 252): it needs a `PRIMARY KEY`, and a `UNIQUE` constraint or `BUSINESS KEY` on other columns than the primary key's, a `CREATE INDEX` on it, and its use as a vertex or edge table of a property graph are `CQ-DDL-0010` (42P16). An `ALTER TABLE` that would break these rules is refused the same way. `CHECK`, `NOT NULL`, `JSON SCHEMA` and foreign keys from the table are allowed.
 - It is queried with the ordinary forms (decision 236): `FROM kv |> WHERE k = $1` is a get and a key-range `WHERE` is a scan, both read through the primary key [access path](#access-paths). `INSERT`, `UPDATE` and `DELETE` work as on any table. A put that inserts or replaces in one step comes with the pipe `UPSERT` step (JAM-1057, planned).
-- The storage is `crossdb-table`'s `KvTable` (wiki CrossDB Architecture, "Key-value tables"). The executor's in-memory tables run a key-value table like any table; the durable executor path over `crossdb-table` comes with JAM-1057 (planned).
+- The storage is `crossdb-table`'s `KvTable` (wiki CrossDB Architecture, "Key-value tables"). The executor's in-memory tables run a key-value table like any table; running the executor on `crossdb-table`'s durable storage is planned.
+
+### Wide-column tables
+
+DB 18 (JAM-745) adds **wide-column tables** (column families) to CrossQL 1 as a minor revision (decisions 54 and 257 to 268). A wide-column table is an ordinary `CREATE TABLE` with `WITH (MODEL = WIDE_COLUMN)`:
+
+```
+CREATE TABLE metrics (host TEXT, metric TEXT, taken TIMESTAMP, reading BIGINT,
+                      PRIMARY KEY (host, metric, taken DESC))
+  WITH (MODEL = WIDE_COLUMN, MAX_VERSIONS = 3)
+```
+
+- **Key order.** `PRIMARY KEY (…)` takes `ASC` or `DESC` after each column, on every table, as `CREATE INDEX` does (decision 258). `ASC` is the default.
+- **Shape.** The primary key is one or more row-key columns, then one qualifier column, then one version column sorted `DESC`, and the table has exactly one other column, the value, of any type (decision 259). The version column is a `TIMESTAMP` or `TIMESTAMP WITH TIME ZONE` that the application supplies on `INSERT`; the engine reads no clock for it (decision 264). A table of another shape is `CQ-DDL-0010` (42P16).
+- **Storage.** Its cells are stored as a key-value table's rows (leaf kind 7, no UID, no Locator entry; decision 260), so one (row key, qualifier)'s cells are contiguous, newest first. It has the same limits as a key-value table, with the same code: no index, no `UNIQUE` or business key beyond the primary key, no property-graph use (decision 261).
+- **Retention.** `MAX_VERSIONS = n` (1 to 4294967295) keeps at most n cells per (row key, qualifier): an `INSERT` that leaves more deletes the oldest in the same statement, a new cell that is itself among the oldest included (decision 263). `MAX_VERSIONS` on another model, or a count out of range, is `CQ-DDL-0011` (22023). Retention by age is planned with the retention policy (CLAUDE.md rule 6's declarative policies), since it needs a clock.
+- **Reads.** The pipe step `|> VERSIONS n` keeps the newest n cells of each (row key, qualifier) (decision 262). `VERSIONS` is a non-reserved word. Its input is the table, with only `WHERE` steps before it, for example `FROM metrics |> WHERE host = 'h1' |> VERSIONS 1` (decision 265); any other input is `CQ-PIPE-0009` (42601). n is an integer expression evaluated once, as `LIMIT`'s count is: a negative n is `CQ-RUN-0016` (2201W), 0 keeps no cell and `NULL` keeps every cell (decisions 266 and 268). It means `ROW_NUMBER() OVER (PARTITION BY` the row key and qualifier `ORDER BY` the version `DESC) <= n`, and the binder plans it so (decision 267); a `WHERE` on the row key before it is still read through the primary key [access path](#access-paths).
 
 ### The pipe CREATE TABLE
 
@@ -682,6 +698,7 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-PIPE-0006` | `42601` | bind | - | an IF condition is TRUE, FALSE, a BOOLEAN parameter, or NOT of one of those |
 | `CQ-PIPE-0007` | `0A000` | bind | - | EXPORT DATA needs CrossDB FS (DB 127) and the file formats (DB 85) |
 | `CQ-PIPE-0008` | `42704` | bind | - | no file format or compression codec has this name |
+| `CQ-PIPE-0009` | `42601` | bind | relational | VERSIONS needs a wide-column table's rows, with only WHERE steps before it |
 | `CQ-PLAN-0001` | `42Z01` | plan | relational | SCAN POLICY FORBID refuses a full scan of a permanent table: add an index or an exempt path |
 | `CQ-PLAN-0002` | `54001` | plan | - | the statement's plan would have more than 1,000,000 nodes |
 | `CQ-PLAN-0003` | `0A000` | bind | - | EXPLAIN ANALYZE isn't available yet (DB 46b) |
@@ -1116,6 +1133,7 @@ PipeOperator ::= 'SELECT' SetQuantifier? SelectList
                | PipeSetOperation
                | 'ORDER' 'BY' SortSpecification (',' SortSpecification)*
                | 'LIMIT' Expr ('OFFSET' Expr)?
+               | 'VERSIONS' Expr
                | 'TABLESAMPLE' Identifier '(' Expr ('PERCENT' | 'ROWS')? ')' ('REPEATABLE' '(' Expr ')')?
                | 'WITH' CommonTable (',' CommonTable)*
                | 'PIVOT' '(' PivotAggregate (',' PivotAggregate)* 'FOR' Additive 'IN' '(' PivotValue (',' PivotValue)* ')' ')' Alias?
@@ -1205,7 +1223,7 @@ OnCommit ::= 'ON' 'COMMIT' ('PRESERVE' | 'DELETE') 'ROWS'
 /* Table options (DB 18, JAM-745): WITH (MODEL = RELATIONAL | KEY_VALUE). The binder checks the option names and
    values, so neither MODEL nor KEY_VALUE is a keyword. */
 TableOptions ::= 'WITH' '(' TableOption (',' TableOption)* ')'
-TableOption ::= Identifier '=' Identifier
+TableOption ::= Identifier '=' (Identifier | EXACT_NUMBER)
 /* The name of a graph being created, right after GRAPH: there TYPE is the keyword (CREATE GRAPH TYPE), so a graph
    named type needs quotes. TYPE is a name everywhere else. */
 NewGraphName ::= (Identifier - 'TYPE') ('.' Identifier)* | '/' Identifier ('/' Identifier)*
@@ -1229,7 +1247,7 @@ ColumnConstraint ::= 'NOT' 'NULL' | 'NULL' | 'PRIMARY' 'KEY' | 'UNIQUE'
                    | 'REFERENCES' Name ('(' IdentifierList ')')? ReferentialAction*
                    | 'CHECK' '(' Expr ')'
                    | 'JSON' 'SCHEMA' CHARACTER_STRING
-TableConstraint ::= ('CONSTRAINT' Identifier)? ( 'PRIMARY' 'KEY' '(' IdentifierList ')'
+TableConstraint ::= ('CONSTRAINT' Identifier)? ( 'PRIMARY' 'KEY' '(' IndexColumn (',' IndexColumn)* ')'
                                               | 'UNIQUE' '(' IdentifierList ')'
                                               | 'FOREIGN' 'KEY' '(' IdentifierList ')' 'REFERENCES' Name ('(' IdentifierList ')')? ReferentialAction*
                                               | 'CHECK' '(' Expr ')'
@@ -1659,7 +1677,7 @@ NonReservedWord ::= 'ABSENT' | 'ACTION' | 'ADD' | 'AFTER' | 'AGGREGATE' | 'ALLOW
                   | 'RELEASE' | 'RENAME' | 'REPLACE' | 'RESET' | 'SCAN' | 'SCHEMA' | 'SEARCH' | 'SERIALIZABLE' | 'SETS'
                   | 'SHOW' | 'SOURCE' | 'START' | 'SUBSET' | 'TABLES' | 'TEE' | 'TEMP' | 'TEMPORARY' | 'TIES'
                   | 'TRUNCATE' | 'TSQL' | 'TYPE' | 'UNCOMMITTED' | 'UNCONDITIONAL' | 'UNDIRECTED' | 'UNIQUE'
-                  | 'UNMATCHED' | 'UNPIVOT' | 'UPDATE' | 'VARYING' | 'WITHIN' | 'WITHOUT' | 'WORK' | 'WRAPPER'
+                  | 'UNMATCHED' | 'UNPIVOT' | 'UPDATE' | 'VARYING' | 'VERSIONS' | 'WITHIN' | 'WITHOUT' | 'WORK' | 'WRAPPER'
                   | 'WRITE' | 'YIELD' | 'ZONE'
 IdentifierList ::= Identifier (',' Identifier)*
 Name ::= Identifier ('.' Identifier)*
@@ -1879,3 +1897,4 @@ DB 36 (JAM-763) built CrossQL 1's semantic analysis, in `crossdb/crates/crossdb-
 | CrossQL 1, minor revision | DB 46 (JAM-773) | [Plans and EXPLAIN](#plans-and-explain): `EXPLAIN [ANALYZE]`, `SET SESSION SCAN POLICY FORBID \| ALLOW`, `PATH … ALLOW SCAN '…'`, the `plan` stage and `CQ-PLAN-0001` to `CQ-PLAN-0004`. New non-reserved words: `ALLOW`, `ANALYZE`, `EXPLAIN`, `FORBID`, `POLICY`, `SCAN`. Corpus file `plan-01.cqc`. |
 | CrossQL 1, minor revision | DB 18 (JAM-745) | [JSON Schemas](#json-schemas): `CREATE JSON SCHEMA`, `DROP JSON SCHEMA`, the `JSON SCHEMA` column constraint and `JSON_SCHEMA_VALID`; codes `CQ-DDL-0006` to `CQ-DDL-0009`, `CQ-DML-0009` and `CQ-NAME-0006`. No new words. |
 | CrossQL 1, minor revision | DB 18 (JAM-745) | [Key-value tables](#key-value-tables): `WITH (MODEL = RELATIONAL \| KEY_VALUE)` on `CREATE TABLE`; codes `CQ-DDL-0010` and `CQ-DDL-0011`. No new words. Corpus file `ddl-04.cqc`. |
+| CrossQL 1, minor revision | DB 18 (JAM-745) | [Wide-column tables](#wide-column-tables): `MODEL = WIDE_COLUMN` and `MAX_VERSIONS = n`; `ASC` and `DESC` in `PRIMARY KEY (…)`; the pipe step `VERSIONS n`; code `CQ-PIPE-0009`. One new non-reserved word, `VERSIONS`. Corpus file `ddl-05.cqc`. |

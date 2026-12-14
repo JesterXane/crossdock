@@ -1418,6 +1418,17 @@ impl Reader {
                     .opt("model")
                     .map(|c| self.word_of(c, TableModel::from_word, "table model"))
                     .transpose()?;
+                let max_versions = f
+                    .opt("max-versions")
+                    .map(|mut c| -> Result<u32, ReadError> {
+                        let n = c.number()?;
+                        c.end()?;
+                        u32::try_from(n)
+                            .ok()
+                            .filter(|n| *n > 0)
+                            .ok_or_else(|| c.error("max-versions is from 1 to 4294967295"))
+                    })
+                    .transpose()?;
                 Op::CreateTable {
                     table,
                     temporary,
@@ -1427,6 +1438,7 @@ impl Reader {
                     columns,
                     constraints,
                     model,
+                    max_versions,
                 }
             }
             "AlterTable" => {

@@ -274,6 +274,10 @@ impl Parser<'_> {
                 };
                 PipeStep::Limit { limit, offset }
             }
+            Kw::Versions => {
+                self.bump();
+                PipeStep::Versions(self.expr()?)
+            }
             Kw::Tablesample => PipeStep::TableSample(self.table_sample()?),
             Kw::With => {
                 self.bump();

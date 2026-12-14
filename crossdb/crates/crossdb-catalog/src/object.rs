@@ -66,6 +66,9 @@ pub struct JsonSchema {
 pub struct Key {
     pub name: Option<Ident>,
     pub columns: Vec<usize>,
+    /// Which columns sort descending, one flag per column, for a primary key written with `DESC` (DB 18 decision
+    /// 258); empty when every column is ascending, as for every unique constraint and business key.
+    pub descending: Vec<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,6 +139,17 @@ pub enum TableModel {
     /// `UNIQUE` constraint or business key beyond the primary key and no use in a property graph (decisions 53, 251
     /// and 252).
     KeyValue,
+    /// A wide-column table (a column family): the key-value storage, keyed by (row key columns, qualifier, version
+    /// `DESC`) with one value column; `MAX_VERSIONS` keeps at most that many cells per (row key, qualifier)
+    /// (decisions 54 and 257 to 264).
+    WideColumn { max_versions: Option<u32> },
+}
+
+impl TableModel {
+    /// Whether rows are stored in a key-value tree with no UIDs: `KEY_VALUE` and `WIDE_COLUMN` (decision 260).
+    pub fn is_keyed(self) -> bool {
+        !matches!(self, TableModel::Relational)
+    }
 }
 
 impl Table {

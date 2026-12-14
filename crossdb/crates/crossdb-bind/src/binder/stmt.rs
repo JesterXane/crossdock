@@ -553,11 +553,13 @@ impl Binder<'_> {
                         t.primary_key = Some(Key {
                             name: cn.as_ref().map(ident),
                             columns: vec![k],
+                            descending: Vec::new(),
                         });
                     }
                     ColumnConstraint::Unique => t.unique.push(Key {
                         name: cn.as_ref().map(ident),
                         columns: vec![k],
+                        descending: Vec::new(),
                     }),
                     ColumnConstraint::JsonSchema(l) => {
                         c.json_schema = Some(self.column_json_schema(&ty, l)?);
@@ -664,13 +666,20 @@ impl Binder<'_> {
         let n = tc.name.as_ref().map(ident);
         match &tc.kind {
             TableConstraintKind::PrimaryKey(cols) => {
-                let ks = self.table_columns(t, cols)?;
+                let names: Vec<ast::Ident> = cols.iter().map(|(c, _)| c.clone()).collect();
+                let ks = self.table_columns(t, &names)?;
                 for k in &ks {
                     t.columns[*k].nullable = false;
                 }
+                let descending = if cols.iter().any(|(_, asc)| *asc == Some(false)) {
+                    cols.iter().map(|(_, asc)| *asc == Some(false)).collect()
+                } else {
+                    Vec::new()
+                };
                 t.primary_key = Some(Key {
                     name: n,
                     columns: ks,
+                    descending,
                 });
             }
             TableConstraintKind::Unique(cols) => {
@@ -678,6 +687,7 @@ impl Binder<'_> {
                 t.unique.push(Key {
                     name: n,
                     columns: ks,
+                    descending: Vec::new(),
                 });
             }
             TableConstraintKind::ForeignKey {
@@ -698,6 +708,7 @@ impl Binder<'_> {
                     t.rule5.business_keys.push(Key {
                         name: n,
                         columns: ks,
+                        descending: Vec::new(),
                     });
                 }
                 ast::Rule5Declaration::FunctionalDependency { from, to } => {
@@ -828,68 +839,111 @@ impl Binder<'_> {
         Ok(t)
     }
 
-    /// `WITH (name = value, ...)` (DB 18 decisions 236, 253 and 256): only `MODEL`, once, as `RELATIONAL` or
-    /// `KEY_VALUE`; any other name or value, or a repeated option, is `CQ-DDL-0011`. Names and values are matched as
+    /// `WITH (name = value, ...)` (DB 18 decisions 236, 253, 256, 257 and 263): `MODEL` as `RELATIONAL`, `KEY_VALUE`
+    /// or `WIDE_COLUMN`, and `MAX_VERSIONS` as a whole number from 1 to 2^32 - 1 on a `WIDE_COLUMN` table, each at
+    /// most once. Any other name or value, or a repeated option, is `CQ-DDL-0011`. Names and values are matched as
     /// identifiers, so `model = key_value` is the same.
     fn table_options(&self, ct: &ast::CreateTable, t: &mut Table) -> Result<()> {
-        let mut seen = false;
+        const TAKES: &str =
+            "WITH takes MODEL = RELATIONAL, KEY_VALUE or WIDE_COLUMN, and MAX_VERSIONS = n";
+        let mut model: Option<TableModel> = None;
+        let mut max_versions: Option<(u32, Span)> = None;
         for o in &ct.options {
-            let at = Span::new(o.name.span.start, o.value.span.end);
-            if !Ident::new("MODEL").matches(&ident(&o.name)) {
-                return Err(self.err(
-                    Code::Ddl0011,
-                    o.name.span,
-                    format!(
-                        "{} isn't a table option: WITH takes MODEL = RELATIONAL or KEY_VALUE",
-                        ident(&o.name)
-                    ),
-                ));
-            }
-            if seen {
-                return Err(self.err(Code::Ddl0011, at, "MODEL is given twice"));
-            }
-            seen = true;
-            let v = ident(&o.value);
-            t.model = if Ident::new("RELATIONAL").matches(&v) {
-                TableModel::Relational
-            } else if Ident::new("KEY_VALUE").matches(&v) {
-                TableModel::KeyValue
+            let (value_span, word) = match &o.value {
+                ast::TableOptionValue::Name(v) => (v.span, Some(ident(v))),
+                ast::TableOptionValue::Number(s) => (*s, None),
+            };
+            let at = Span::new(o.name.span.start, value_span.end);
+            let name = ident(&o.name);
+            if Ident::new("MODEL").matches(&name) {
+                if model.is_some() {
+                    return Err(self.err(Code::Ddl0011, at, "MODEL is given twice"));
+                }
+                let m = match &word {
+                    Some(v) if Ident::new("RELATIONAL").matches(v) => TableModel::Relational,
+                    Some(v) if Ident::new("KEY_VALUE").matches(v) => TableModel::KeyValue,
+                    Some(v) if Ident::new("WIDE_COLUMN").matches(v) => {
+                        TableModel::WideColumn { max_versions: None }
+                    }
+                    _ => {
+                        return Err(self.err(
+                            Code::Ddl0011,
+                            value_span,
+                            format!(
+                                "{} isn't a table model: MODEL takes RELATIONAL, KEY_VALUE or WIDE_COLUMN",
+                                self.text(value_span)
+                            ),
+                        ));
+                    }
+                };
+                model = Some(m);
+            } else if Ident::new("MAX_VERSIONS").matches(&name) {
+                if max_versions.is_some() {
+                    return Err(self.err(Code::Ddl0011, at, "MAX_VERSIONS is given twice"));
+                }
+                let n = match word {
+                    None => self.text(value_span).parse::<u32>().ok().filter(|n| *n > 0),
+                    Some(_) => None,
+                };
+                let Some(n) = n else {
+                    return Err(self.err(
+                        Code::Ddl0011,
+                        value_span,
+                        format!(
+                            "{} isn't a version count: MAX_VERSIONS takes a whole number from 1 to 4294967295",
+                            self.text(value_span)
+                        ),
+                    ));
+                };
+                max_versions = Some((n, at));
             } else {
                 return Err(self.err(
                     Code::Ddl0011,
-                    o.value.span,
-                    format!("{v} isn't a table model: MODEL takes RELATIONAL or KEY_VALUE"),
+                    o.name.span,
+                    format!("{name} isn't a table option: {TAKES}"),
                 ));
-            };
+            }
+        }
+        t.model = model.unwrap_or_default();
+        if let Some((n, at)) = max_versions {
+            match &mut t.model {
+                TableModel::WideColumn { max_versions } => *max_versions = Some(n),
+                _ => {
+                    return Err(self.err(
+                        Code::Ddl0011,
+                        at,
+                        "MAX_VERSIONS needs MODEL = WIDE_COLUMN",
+                    ));
+                }
+            }
         }
         Ok(())
     }
 
-    /// `CQ-DDL-0010` when `t` is a `KEY_VALUE` table (DB 18 decision 252): it has no UIDs, which indexes and graph
-    /// adjacency name rows by.
+    /// `CQ-DDL-0010` when `t` is a `KEY_VALUE` or `WIDE_COLUMN` table (DB 18 decisions 252 and 261): it has no UIDs,
+    /// which indexes and graph adjacency name rows by.
     fn not_key_value(&self, t: &Table, span: Span, what: &str) -> Result<()> {
-        if t.model == TableModel::KeyValue {
+        if t.model.is_keyed() {
             return Err(self.err(
                 Code::Ddl0010,
                 span,
-                format!("KEY_VALUE table {} {what}", t.name),
+                format!("{} table {} {what}", model_word(t.model), t.name),
             ));
         }
         Ok(())
     }
 
-    /// A `KEY_VALUE` table's limits (DB 18 decisions 252 and 255): a primary key, no `UNIQUE` constraint and no
-    /// business key other than the primary key's columns (`CQ-DDL-0010`).
+    /// A `KEY_VALUE` or `WIDE_COLUMN` table's limits (DB 18 decisions 252, 255, 258, 259, 261 and 264): a primary key,
+    /// no `UNIQUE` constraint and no business key other than the primary key's columns; a `WIDE_COLUMN` table's shape
+    /// besides (`CQ-DDL-0010`).
     pub(super) fn check_key_value(&self, t: &Table, span: Span) -> Result<()> {
-        if t.model != TableModel::KeyValue {
+        if !t.model.is_keyed() {
             return Ok(());
         }
+        let m = model_word(t.model);
+        let refuse = |msg: String| Err(self.err(Code::Ddl0010, span, msg));
         let Some(pk) = &t.primary_key else {
-            return Err(self.err(
-                Code::Ddl0010,
-                span,
-                format!("KEY_VALUE table {} needs a PRIMARY KEY", t.name),
-            ));
+            return refuse(format!("{m} table {} needs a PRIMARY KEY", t.name));
         };
         let same = |cols: &[usize]| {
             let mut a = cols.to_vec();
@@ -899,24 +953,45 @@ impl Binder<'_> {
             a == b
         };
         if t.unique.iter().any(|k| !same(&k.columns)) {
-            return Err(self.err(
-                Code::Ddl0010,
-                span,
-                format!(
-                    "KEY_VALUE table {} takes no UNIQUE constraint beyond its primary key",
-                    t.name
-                ),
+            return refuse(format!(
+                "{m} table {} takes no UNIQUE constraint beyond its primary key",
+                t.name
             ));
         }
         if t.rule5.business_keys.iter().any(|k| !same(&k.columns)) {
-            return Err(self.err(
-                Code::Ddl0010,
-                span,
-                format!(
-                    "KEY_VALUE table {} takes no business key other than its primary key",
-                    t.name
-                ),
+            return refuse(format!(
+                "{m} table {} takes no business key other than its primary key",
+                t.name
             ));
+        }
+        if matches!(t.model, TableModel::WideColumn { .. }) {
+            let n = pk.columns.len();
+            if n < 3 {
+                return refuse(format!(
+                    "WIDE_COLUMN table {}'s primary key is (row key columns, qualifier, version DESC): it needs at least three columns",
+                    t.name
+                ));
+            }
+            let version = &t.columns[pk.columns[n - 1]];
+            if pk.descending.get(n - 1) != Some(&true) {
+                return refuse(format!(
+                    "WIDE_COLUMN table {}'s version column {} must be the primary key's last column, sorted DESC",
+                    t.name, version.name
+                ));
+            }
+            if !matches!(version.ty, Type::Timestamp | Type::TimestampTz) {
+                return refuse(format!(
+                    "WIDE_COLUMN table {}'s version column {} must be a TIMESTAMP or TIMESTAMP WITH TIME ZONE",
+                    t.name, version.name
+                ));
+            }
+            let values = t.columns.len() - n;
+            if values != 1 {
+                return refuse(format!(
+                    "WIDE_COLUMN table {} needs exactly one column besides its primary key, not {values}",
+                    t.name
+                ));
+            }
         }
         Ok(())
     }
@@ -1864,6 +1939,7 @@ fn drop_column(t: &mut Table, k: usize) {
                 shift(&key.columns).map(|columns| Key {
                     name: key.name,
                     columns,
+                    descending: key.descending,
                 })
             })
             .collect();
@@ -1873,6 +1949,7 @@ fn drop_column(t: &mut Table, k: usize) {
         t.primary_key = shift(&pk.columns).map(|columns| Key {
             name: pk.name,
             columns,
+            descending: pk.descending,
         });
     }
     keys(&mut t.unique);
@@ -1911,4 +1988,13 @@ fn drop_column(t: &mut Table, k: usize) {
         .filter_map(|parts| parts.iter().map(|p| shift(p)).collect::<Option<Vec<_>>>())
         .collect();
     t.rule5.join = joins;
+}
+
+/// The `MODEL` word of a table model, for messages.
+fn model_word(m: TableModel) -> &'static str {
+    match m {
+        TableModel::Relational => "RELATIONAL",
+        TableModel::KeyValue => "KEY_VALUE",
+        TableModel::WideColumn { .. } => "WIDE_COLUMN",
+    }
 }

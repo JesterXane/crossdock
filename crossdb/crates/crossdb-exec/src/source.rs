@@ -826,7 +826,99 @@ impl MemTables {
         for row in &ch.insert {
             t.check_row(row)?;
         }
-        let new: Vec<&Row> = updates.iter().map(|(_, r)| r).chain(&ch.insert).collect();
+        // A wide-column table's MAX_VERSIONS (DB 18 decision 263): the cells beyond the newest n of each (row key,
+        // qualifier) that an insert touches are deleted by the same statement, the new cells among them.
+        let mut trimmed_new: HashSet<usize> = HashSet::new();
+        if let Some(def) = &t.def
+            && let crossdb_catalog::TableModel::WideColumn {
+                max_versions: Some(max),
+            } = def.model
+            && !ch.insert.is_empty()
+            && let Some(pk) = &def.primary_key
+            && let Some((version, group)) = pk.columns.split_last()
+        {
+            enum Member {
+                Old(usize),
+                Updated(usize),
+                New(usize),
+            }
+            let gkeys = t.key_columns(group);
+            let vkeys = t.key_columns(std::slice::from_ref(version));
+            let one = |row: &Row, cols: &[usize], keys: &[KeyColumn]| -> Result<Option<Vec<u8>>> {
+                Ok(encode_keys(std::iter::once(row), cols, keys)?.pop())
+            };
+            let mut touched = HashSet::new();
+            for row in &ch.insert {
+                if let Some(g) = one(row, group, &gkeys)? {
+                    touched.insert(g);
+                }
+            }
+            let mut groups: std::collections::HashMap<Vec<u8>, Vec<(Vec<u8>, Member)>> =
+                std::collections::HashMap::new();
+            let mut member = |row: &Row, m: Member| -> Result<()> {
+                if let Some(g) = one(row, group, &gkeys)?
+                    && touched.contains(&g)
+                {
+                    let v = one(row, std::slice::from_ref(version), &vkeys)?.unwrap_or_default();
+                    groups.entry(g).or_default().push((v, m));
+                }
+                Ok(())
+            };
+            for (r, row) in rows.iter().enumerate() {
+                if let Some(row) = row
+                    && !removed.contains(&r)
+                {
+                    member(row, Member::Old(r))?;
+                }
+            }
+            for (i, (_, row)) in updates.iter().enumerate() {
+                member(row, Member::Updated(i))?;
+            }
+            for (j, row) in ch.insert.iter().enumerate() {
+                member(row, Member::New(j))?;
+            }
+            let mut dropped_updates = HashSet::new();
+            for cells in groups.values_mut() {
+                // Newest first: the version's ascending key bytes, reversed.
+                cells.sort_by(|a, b| b.0.cmp(&a.0));
+                for (_, m) in cells.iter().skip(max as usize) {
+                    match m {
+                        Member::Old(r) => {
+                            removed.insert(*r);
+                            deletes.push(*r);
+                        }
+                        Member::Updated(i) => {
+                            dropped_updates.insert(*i);
+                        }
+                        Member::New(j) => {
+                            trimmed_new.insert(*j);
+                        }
+                    }
+                }
+            }
+            if !dropped_updates.is_empty() {
+                let mut kept = Vec::new();
+                for (i, (r, row)) in updates.into_iter().enumerate() {
+                    if dropped_updates.contains(&i) {
+                        deletes.push(r);
+                    } else {
+                        kept.push((r, row));
+                    }
+                }
+                updates = kept;
+            }
+        }
+        let new: Vec<&Row> = updates
+            .iter()
+            .map(|(_, r)| r)
+            .chain(
+                ch.insert
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, _)| !trimmed_new.contains(j))
+                    .map(|(_, r)| r),
+            )
+            .collect();
 
         if let Some(def) = &t.def {
             // Primary and unique keys, against the table as the changes leave it.
@@ -941,13 +1033,18 @@ impl MemTables {
             rows[r] = Some(row);
         }
         let mut ids = Vec::with_capacity(ch.insert.len());
-        for row in ch.insert {
+        for (j, row) in ch.insert.into_iter().enumerate() {
             let r = rows.len();
+            ids.push(r as RowId);
+            if trimmed_new.contains(&j) {
+                // Inserted and at once past MAX_VERSIONS: the slot stays empty, as for a deleted row.
+                rows.push(None);
+                continue;
+            }
             for i in idx.iter_mut() {
                 i.add(&row, r as u32)?;
             }
             rows.push(Some(row));
-            ids.push(r as RowId);
         }
         Ok(ids)
     }
@@ -1122,10 +1219,12 @@ mod tests {
         parts.primary_key = Some(Key {
             name: None,
             columns: vec![0],
+            descending: Vec::new(),
         });
         parts.unique = vec![Key {
             name: Some(Ident::new("parts_name")),
             columns: vec![1],
+            descending: Vec::new(),
         }];
         let mut orders = Table::new(
             Name::simple("orders"),
@@ -1138,6 +1237,7 @@ mod tests {
         orders.primary_key = Some(Key {
             name: None,
             columns: vec![0],
+            descending: Vec::new(),
         });
         orders.foreign_keys = vec![
             ForeignKey {

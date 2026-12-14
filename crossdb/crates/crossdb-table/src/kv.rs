@@ -90,6 +90,49 @@ impl KvTable {
         Ok(())
     }
 
+    /// Inserts a wide-column cell (DB 18 decisions 260 and 263): `row` is (row key columns, qualifier, version,
+    /// value) as the primary key orders them, with the version sorted descending, so a (row key, qualifier)'s cells
+    /// are contiguous and newest first. With `max_versions`, the oldest cells beyond that many for the row's (row key,
+    /// qualifier) are deleted in the same transaction. Returns how many were deleted. Refused with `UniqueViolation`
+    /// when the table already holds the cell's key.
+    pub fn insert_cell(
+        &self,
+        w: &mut WriteTxn<'_>,
+        row: &[Option<Value>],
+        max_versions: Option<u32>,
+    ) -> Result<usize, TableError> {
+        self.insert(w, row)?;
+        let Some(max) = max_versions else {
+            return Ok(0);
+        };
+        let parts = &self.def.primary_key;
+        if parts.len() < 2 {
+            return Err(TableError::row(
+                "a wide-column table's primary key has a version column after its row key and qualifier",
+            ));
+        }
+        let group: Vec<Option<Value>> = parts[..parts.len() - 1]
+            .iter()
+            .map(|p| row[p.column].clone())
+            .collect();
+        let old: Vec<Vec<Option<Value>>> = {
+            let pages = w.pages();
+            self.scan(
+                &pages,
+                std::ops::Bound::Included(&group),
+                std::ops::Bound::Included(&group),
+                Direction::Forward,
+            )?
+            .skip(max as usize)
+            .collect::<Result<_, _>>()?
+        };
+        for r in &old {
+            let k: Vec<Option<Value>> = parts.iter().map(|p| r[p.column].clone()).collect();
+            self.delete(w, &k)?;
+        }
+        Ok(old.len())
+    }
+
     /// Inserts a row, or replaces the row with the same key (a put). Returns whether a row was replaced.
     pub fn put(&self, w: &mut WriteTxn<'_>, row: &[Option<Value>]) -> Result<bool, TableError> {
         self.write(w, row, true)

@@ -69,6 +69,7 @@ codes! {
     Pipe0006 "CQ-PIPE-0006" "42601" "-" "an IF condition is TRUE, FALSE, a BOOLEAN parameter, or NOT of one of those";
     Pipe0007 "CQ-PIPE-0007" "0A000" "-" "EXPORT DATA needs CrossDB FS (DB 127) and the file formats (DB 85)";
     Pipe0008 "CQ-PIPE-0008" "42704" "-" "no file format or compression codec has this name";
+    Pipe0009 "CQ-PIPE-0009" "42601" "relational" "VERSIONS needs a wide-column table's rows, with only WHERE steps before it";
     Plan0003 "CQ-PLAN-0003" "0A000" "-" "EXPLAIN ANALYZE isn't available yet (DB 46b)";
     Plan0004 "CQ-PLAN-0004" "42601" "-" "EXPLAIN can't explain another EXPLAIN";
     Qry0001 "CQ-QRY-0001" "42803" "relational" "the column must be grouped or used in an aggregate";

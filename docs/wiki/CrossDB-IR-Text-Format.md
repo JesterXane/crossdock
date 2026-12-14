@@ -344,7 +344,7 @@ Every statement lowers into the IR (DB 37 decision 10).
 
 | Operator | Inputs | Fields |
 | -- | -- | -- |
-| `CreateTable` | 0, or 1 for a pipe `CREATE TABLE` (its rows fill the table) | `table(t)`, `temporary`, `replace`, `if-not-exists`, `on-commit(preserve|delete)?`, `columns('…', …)`, `constraints('…', …)`, `model(key-value)?` (DB 18; absent for a relational table) |
+| `CreateTable` | 0, or 1 for a pipe `CREATE TABLE` (its rows fill the table) | `table(t)`, `temporary`, `replace`, `if-not-exists`, `on-commit(preserve|delete)?`, `columns('…', …)`, `constraints('…', …)`, `model(key-value|wide-column)?` (DB 18; absent for a relational table), `max-versions(n)?` (DB 18, a wide-column table's `MAX_VERSIONS`, 1 to 4294967295) |
 | `AlterTable` | 0 | `table(t)`, `actions('…', …)` |
 | `DropTable`, `DropIndex`, `DropPropertyGraph`, `DropSchema` | 0 | `name(n)`, `if-exists`, `cascade|restrict` |
 | `CreateIndex` | 0 | `name(n)`, `table(t)`, `keys('…', …)`, `unique`, `if-not-exists`, `include('…', …)?`, `where('…')?` |

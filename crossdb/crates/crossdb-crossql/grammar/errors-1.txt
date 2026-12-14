@@ -83,6 +83,7 @@ CQ-PIPE-0005 42601 bind - FORK, FINISH, CREATE TABLE, INSERT and EXPORT DATA mus
 CQ-PIPE-0006 42601 bind - an IF condition is TRUE, FALSE, a BOOLEAN parameter, or NOT of one of those
 CQ-PIPE-0007 0A000 bind - EXPORT DATA needs CrossDB FS (DB 127) and the file formats (DB 85)
 CQ-PIPE-0008 42704 bind - no file format or compression codec has this name
+CQ-PIPE-0009 42601 bind relational VERSIONS needs a wide-column table's rows, with only WHERE steps before it
 CQ-PLAN-0001 42Z01 plan relational SCAN POLICY FORBID refuses a full scan of a permanent table: add an index or an exempt path
 CQ-PLAN-0002 54001 plan - the statement's plan would have more than 1,000,000 nodes
 CQ-PLAN-0003 0A000 bind - EXPLAIN ANALYZE isn't available yet (DB 46b)

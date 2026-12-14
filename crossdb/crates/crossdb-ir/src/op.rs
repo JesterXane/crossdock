@@ -478,7 +478,7 @@ word_enum!(
 );
 word_enum!(
     /// `CreateTable`'s `model`, for a table that isn't relational (DB 18, JAM-745).
-    TableModel { KeyValue = "key-value" }
+    TableModel { KeyValue = "key-value", WideColumn = "wide-column" }
 );
 word_enum!(
     /// `Transaction`'s `action`.
@@ -844,8 +844,10 @@ pub enum Op {
         on_commit: Option<OnCommit>,
         columns: Vec<String>,
         constraints: Vec<String>,
-        /// `WITH (MODEL = KEY_VALUE)`; `None` for a relational table.
+        /// `WITH (MODEL = KEY_VALUE | WIDE_COLUMN)`; `None` for a relational table.
         model: Option<TableModel>,
+        /// `MAX_VERSIONS = n` on a wide-column table (DB 18 decision 263).
+        max_versions: Option<u32>,
     },
     AlterTable {
         table: QName,
