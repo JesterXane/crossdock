@@ -52,6 +52,11 @@ unsafe fn text(ptr: *const u8, len: u64) -> String {
     String::from_utf8_lossy(unsafe { bytes(ptr, len) }).into_owned()
 }
 
+// SAFETY: the C ABI lets a database handle be shared and a connection move between threads between calls (wiki
+// CrossDB-C-ABI, "Handles and threads"). `Db` owns both and is not `Sync`, so only the thread that holds it calls
+// through it, one call at a time.
+unsafe impl Send for Db {}
+
 impl Db {
     /// Opens a fresh database in `dir` (emptied first).
     pub fn open(dir: &Path) -> Result<Db, String> {

@@ -19,12 +19,8 @@ crossdb-md5 = { path = "../crossdb-md5" }
 crossdb-prims = { path = "../../crates/crossdb-prims" }
 # The `logic.mismatch` event and its sinks.
 crossdb-sys = { path = "../../crates/crossdb-sys" }
-# CrossDB as an engine under test (DB 42 decision 3): parser, binder, lowering, planner, executor and the catalog.
-crossdb-crossql = { path = "../../crates/crossdb-crossql" }
-crossdb-bind = { path = "../../crates/crossdb-bind" }
-crossdb-lower = { path = "../../crates/crossdb-lower" }
-crossdb-opt = { path = "../../crates/crossdb-opt" }
-crossdb-exec = { path = "../../crates/crossdb-exec" }
-crossdb-catalog = { path = "../../crates/crossdb-catalog" }
-crossdb-ir = { path = "../../crates/crossdb-ir" }
+# CrossDB as an engine under test (DB 42 decision 3), through the C ABI's exports (JAM-1057 decision 11): the
+# corpus crate's in-process driver (`run::Db`), so the test crates share one `unsafe` ABI driver. Test layer.
+crossdb-crossql-corpus = { path = "../crossdb-crossql-corpus" }
+# Decoding the C ABI's row-record/1 values by their column descriptors. Platform layer.
 crossdb-types = { path = "../../crates/crossdb-types" }

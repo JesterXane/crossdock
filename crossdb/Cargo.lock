@@ -387,15 +387,9 @@ dependencies = [
 name = "crossdb-logic"
 version = "0.1.0"
 dependencies = [
- "crossdb-bind",
- "crossdb-catalog",
- "crossdb-crossql",
- "crossdb-exec",
+ "crossdb-crossql-corpus",
  "crossdb-fuzz",
- "crossdb-ir",
- "crossdb-lower",
  "crossdb-md5",
- "crossdb-opt",
  "crossdb-prims",
  "crossdb-sys",
  "crossdb-types",

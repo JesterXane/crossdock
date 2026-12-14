@@ -1,42 +1,30 @@
-//! CrossDB as an engine under test (DB 42 decision 3): statements run through DB 36's parser and binder, DB 37's
-//! lowering, DB 46's planner and DB 41/42's executor, on DB 42's in-memory tables.
+//! CrossDB as an engine under test (DB 42 decision 3). Since JAM-1057 (decision 11), every statement goes through
+//! crossdb-ffi's C ABI exports (prepare, execute, fetch) on a database of its own, as a C or C# caller's would:
+//! parsing, binding, lowering, planning and execution all run behind the ABI, on DB 42's in-memory tables until DB
+//! 18's durable ones exist. The corpus crate's in-process driver ([`crossdb_crossql_corpus::run::Db`]) makes the
+//! calls, so the test crates share one ABI driver.
 //!
-//! The catalog lives across statements, so `CREATE TABLE`, `CREATE INDEX` and `DROP` change what later statements
-//! see; after each DDL statement the in-memory tables follow the catalog. Each statement runs on a thread with room
-//! for the parser.
+//! The database lives across statements, so `CREATE TABLE`, `CREATE INDEX` and `DROP` change what later statements
+//! see. The session allows full scans, as the oracles' generated queries need. Each statement runs on a thread with
+//! room for the parser.
 
-use std::sync::Arc;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crossdb_bind::Session;
-use crossdb_bind::auth::AllowAll;
-use crossdb_bind::bound::Kind;
-use crossdb_bind::script::bind_script;
-use crossdb_catalog::{Catalog, MemoryCatalog};
-use crossdb_exec::cancel::CancelToken;
-use crossdb_exec::eval::expr::Env;
-use crossdb_exec::exec::{Options, execute};
-use crossdb_exec::grant::QueryMemory;
-use crossdb_exec::progress::{Progress, QueryStats};
-use crossdb_exec::sched::{ThreadWorkers, block_on};
-use crossdb_exec::source::{MemTable, MemTables};
-use crossdb_exec::spill::SpillDir;
-use crossdb_ir::op::QName;
+use crossdb_crossql_corpus::outcome::{TBatch, TValue};
+use crossdb_crossql_corpus::run::Db;
+use crossdb_types::record::decode_value;
+use crossdb_types::ty::Type;
 use crossdb_types::value::Value as Cv;
 
 use crate::ast::{Dialect, Statement};
 use crate::engine::{Engine, EngineError};
 use crate::value::{Row, Value};
 
-/// The memory each statement may use.
-const MEMORY: u64 = 256 << 20;
-
-/// CrossDB on in-memory tables.
+/// CrossDB through its C ABI.
 pub struct CrossDb {
-    cat: MemoryCatalog,
-    session: Session,
-    tables: Arc<MemTables>,
-    workers: usize,
+    db: Option<Db>,
+    dir: PathBuf,
 }
 
 impl Default for CrossDb {
@@ -46,136 +34,99 @@ impl Default for CrossDb {
 }
 
 impl CrossDb {
-    /// An empty database, run on two workers (so the parallel paths run too).
+    /// An empty database in a directory of its own, whose session allows full scans.
     pub fn new() -> CrossDb {
-        CrossDb {
-            cat: MemoryCatalog::new(),
-            session: Session::default(),
-            tables: Arc::new(MemTables::new()),
-            workers: 2,
-        }
+        // Engines on parallel test threads never share a directory.
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let dir = std::env::temp_dir().join(format!(
+            "crossdb-logic-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut e = CrossDb { db: None, dir };
+        e.open();
+        e
+    }
+
+    /// Opens a fresh database (a failure shows on the next statement).
+    fn open(&mut self) {
+        self.db = None;
+        let dir = self.dir.clone();
+        self.db = on_big_stack(move || {
+            let db = Db::open(&dir).ok()?;
+            db.run("SET SESSION SCAN POLICY ALLOW", &[]).ok()?;
+            Some(db)
+        });
     }
 
     /// Runs CrossQL text (one statement); a query returns its rows, other statements none.
     pub fn sql(&mut self, sql: &str) -> Result<Vec<Row>, EngineError> {
+        let db = self
+            .db
+            .take()
+            .ok_or_else(|| EngineError::new("the database didn't open"))?;
         let sql = sql.to_owned();
-        std::thread::scope(|s| {
-            std::thread::Builder::new()
-                .stack_size(32 << 20)
-                .spawn_scoped(s, || self.run(&sql))
-                .map_err(EngineError::from)?
-                .join()
-                .unwrap_or_else(|_| Err(EngineError::new("CrossDB panicked")))
-        })
-    }
-
-    fn run(&mut self, sql: &str) -> Result<Vec<Row>, EngineError> {
-        // Bind against a copy, so a statement that fails leaves the catalog as it was.
-        let mut cat = self.cat.clone();
-        let mut session = self.session.clone();
-        let mut sts = bind_script(sql, &mut cat, &mut session, &[], &AllowAll)
-            .map_err(|e| EngineError::new(format!("{} {e:?}", e.code())))?;
-        let st = sts.pop().ok_or_else(|| EngineError::new("no statement"))?;
-        match &st.kind {
-            Kind::Ddl(_) => {
-                self.cat = cat;
-                self.session = session;
-                self.sync()?;
-                Ok(Vec::new())
-            }
-            Kind::Transaction(_) | Kind::Session(_) => {
-                self.session = session;
-                Ok(Vec::new())
-            }
-            Kind::Query | Kind::Change => {
-                let ir = crossdb_lower::lower(&st).map_err(|e| EngineError::new(e.to_string()))?;
-                let plan = crossdb_opt::plan(&ir, &self.cat)
-                    .map_err(|e| EngineError::new(e.to_string()))?;
-                let mut res = block_on(execute(
-                    &ir,
-                    &plan,
-                    self.tables.as_ref(),
-                    Env::default(),
-                    &ThreadWorkers(self.workers),
-                    options(),
-                ))
-                .map_err(|e| EngineError::new(e.to_string()))?;
-                let Some(last) = res.pop() else {
-                    return Ok(Vec::new());
-                };
-                if matches!(st.kind, Kind::Change) && last.columns.is_empty() {
-                    return Ok(Vec::new());
-                }
-                let rows = last
-                    .rows
-                    .values()
-                    .map_err(|e| EngineError::new(e.to_string()))?;
-                Ok(rows
-                    .into_iter()
-                    .map(|r| r.into_iter().map(value).collect())
-                    .collect())
-            }
+        let (db, result) = on_big_stack(move || {
+            let r = db.run(&sql, &[]);
+            (db, r)
+        });
+        self.db = Some(db);
+        match result {
+            Ok((batches, _)) => rows(&batches),
+            Err(e) => Err(EngineError::new(format!(
+                "{} {}: {}",
+                e.sqlstate,
+                e.crossql_code.as_deref().unwrap_or(&e.code),
+                e.message.as_deref().unwrap_or("")
+            ))),
         }
-    }
-
-    /// Makes the in-memory tables follow the catalog: new tables, dropped tables and new indexes.
-    fn sync(&mut self) -> Result<(), EngineError> {
-        let names: Vec<QName> = self.cat.tables().map(|t| qname(&t.name)).collect();
-        for n in self.tables.names() {
-            if !names.contains(&n) {
-                self.tables.remove(&n);
-            }
-        }
-        for t in self.cat.tables() {
-            let q = qname(&t.name);
-            let indexes: Vec<crossdb_catalog::Index> = self
-                .cat
-                .indexes_on(&t.name)
-                .iter()
-                .map(|x| (**x).clone())
-                .collect();
-            // A table dropped and created again under the same name is a new table.
-            let same = self
-                .tables
-                .get(&q)
-                .is_some_and(|m| m.definition().is_some_and(|d| **d == **t));
-            if !same {
-                let m = MemTable::for_table(t, &indexes)
-                    .map_err(|e| EngineError::new(e.to_string()))?;
-                self.tables.insert(q, Arc::new(m));
-                continue;
-            }
-            for i in &indexes {
-                let cols: Vec<usize> = i.columns.iter().map(|c| c.0).collect();
-                if !self.tables.has_index(&q, &cols)
-                    && let Some(m) = self.tables.get(&q)
-                {
-                    m.add_index(cols)
-                        .map_err(|e| EngineError::new(e.to_string()))?;
-                }
-            }
-        }
-        Ok(())
     }
 }
 
-fn qname(n: &crossdb_catalog::Name) -> QName {
-    QName(n.parts.iter().map(|p| p.text.clone()).collect())
+/// Runs `f` on a thread with room for CrossDB's parser, which runs on the calling thread behind the ABI.
+fn on_big_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .stack_size(32 << 20)
+            .spawn_scoped(s, f)
+            .expect("a thread")
+            .join()
+            .expect("no panic")
+    })
 }
 
-fn options() -> Options {
-    // Each statement spills under its own query number, so engines on parallel test threads never share a file.
-    static QUERY: AtomicU64 = AtomicU64::new(1);
-    let dir = std::env::temp_dir().join(format!("crossdb-logic-spill-{}", std::process::id()));
-    Options {
-        memory: QueryMemory::fixed(MEMORY),
-        spill: SpillDir::new(dir, QUERY.fetch_add(1, Ordering::Relaxed)),
-        cancel: CancelToken::default(),
-        progress: Progress::new(),
-        stats: QueryStats::new(),
-        forbid_scans: false,
-        analyze: None,
+/// The batches' rows, each value decoded by its column's type.
+fn rows(batches: &[TBatch]) -> Result<Vec<Row>, EngineError> {
+    let mut out = Vec::new();
+    for b in batches {
+        let mut types = Vec::with_capacity(b.columns.len());
+        for c in &b.columns {
+            let (ty, _) = Type::decode_descriptor(&c.descriptor, 0)
+                .map_err(|e| EngineError::new(format!("column {}: {e:?}", c.name)))?;
+            types.push(ty);
+        }
+        for r in &b.rows {
+            let mut row = Vec::with_capacity(r.len());
+            for (v, ty) in r.iter().zip(&types) {
+                row.push(match v {
+                    TValue::Null => Value::Null,
+                    // Decision 35's types come as their canonical text.
+                    TValue::Bytes { text: Some(t), .. } => match Cv::parse(ty, t) {
+                        Ok(v) => value(Some(v)),
+                        Err(_) => Value::Text(t.clone()),
+                    },
+                    TValue::Bytes { bytes, text: None } => {
+                        value(Some(decode_value(ty, bytes).map_err(|e| {
+                            EngineError::new(format!("a {} value: {e:?}", ty.name()))
+                        })?))
+                    }
+                    TValue::Element { .. } => Value::Text(format!("{v:?}")),
+                });
+            }
+            out.push(row);
+        }
     }
+    Ok(out)
 }
 
 /// A CrossDB value as the oracles compare it: integers as integers, other numbers as reals, booleans as 0 or 1,
@@ -222,11 +173,11 @@ impl Engine for CrossDb {
     }
 
     fn reset(&mut self) -> Result<(), EngineError> {
-        *self = CrossDb {
-            workers: self.workers,
-            ..CrossDb::new()
-        };
-        Ok(())
+        self.open();
+        match self.db {
+            Some(_) => Ok(()),
+            None => Err(EngineError::new("the database didn't open")),
+        }
     }
 }
 
@@ -241,5 +192,12 @@ impl crate::slt::SqlEngine for CrossDb {
 
     fn fresh(&mut self) -> Result<(), EngineError> {
         Engine::reset(self)
+    }
+}
+
+impl Drop for CrossDb {
+    fn drop(&mut self) {
+        // The driver closes the database and removes its directory.
+        self.db = None;
     }
 }
