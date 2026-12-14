@@ -41,8 +41,12 @@ pub fn apply(cat: &mut MemoryCatalog, ddl: &Ddl) -> Result<(), CatalogError> {
             if_exists,
             cascade,
         } => {
-            if !*cascade && cat.table(name).is_some() {
-                cat.depended(name)?;
+            if cat.table(name).is_some() {
+                if *cascade {
+                    cat.drop_dependents(name);
+                } else {
+                    cat.depended(name)?;
+                }
             }
             quiet(cat.drop_table(name).map(|_| ()), false, *if_exists)
         }

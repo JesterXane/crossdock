@@ -93,6 +93,36 @@ impl MemoryCatalog {
         }
     }
 
+    /// Removes what depends on the table `name`, for `DROP TABLE ... CASCADE` (JAM-1057 decision 25de, PostgreSQL's
+    /// meaning): every other table's foreign keys that reference it (those tables and their rows stay), and every
+    /// property graph that maps it. Returns the tables changed and the graphs dropped, in catalog order.
+    pub fn drop_dependents(&mut self, name: &Name) -> (Vec<Name>, Vec<Name>) {
+        let mut changed = Vec::new();
+        for list in [&mut self.tables, &mut self.temporary] {
+            for t in list.iter_mut() {
+                if !t.name.matches(name) && t.foreign_keys.iter().any(|k| k.table.matches(name)) {
+                    let mut table = Table::clone(t);
+                    table.foreign_keys.retain(|k| !k.table.matches(name));
+                    changed.push(table.name.clone());
+                    *t = Arc::new(table);
+                }
+            }
+        }
+        let mut dropped = Vec::new();
+        self.graphs.retain(|g| {
+            let uses = g
+                .vertices
+                .iter()
+                .chain(&g.edges)
+                .any(|e| e.table.matches(name));
+            if uses {
+                dropped.push(g.name.clone());
+            }
+            !uses
+        });
+        (changed, dropped)
+    }
+
     /// Replaces the table with the same name and kind (temporary or permanent), keeping its place; adds it when
     /// there is none. `ALTER TABLE` and `CREATE OR REPLACE TABLE` use it.
     pub fn replace_table(&mut self, table: Table) {
@@ -240,7 +270,7 @@ mod tests {
 
     use super::*;
     use crate::name::Ident;
-    use crate::object::Column;
+    use crate::object::{Column, ElementTable, ForeignKey};
 
     fn orders(temporary: bool) -> Table {
         let mut t = Table::new(
@@ -285,5 +315,55 @@ mod tests {
         assert_eq!(c.indexes_on(&Name::simple("sales")).len(), 1);
         c.drop_table(&Name::simple("sales")).unwrap();
         assert!(c.index(&Name::simple("orders_id")).is_none());
+    }
+
+    #[test]
+    fn cascade_removes_foreign_keys_and_graphs_but_keeps_the_tables() {
+        let mut c = MemoryCatalog::new();
+        c.create_table(orders(false)).unwrap();
+        let mut lines = Table::new(
+            Name::simple("lines"),
+            vec![Column::new(Ident::new("order_id"), Type::Int64)],
+        );
+        lines.foreign_keys.push(ForeignKey {
+            name: None,
+            columns: vec![0],
+            table: Name::simple("orders"),
+            referenced: Vec::new(),
+        });
+        c.create_table(lines).unwrap();
+        let element = |table: &str| ElementTable {
+            alias: Ident::new(table),
+            table: Name::simple(table),
+            key: vec![0],
+            labels: Vec::new(),
+            endpoints: None,
+        };
+        c.create_graph(PropertyGraph {
+            name: Name::simple("sales"),
+            vertices: vec![element("orders")],
+            edges: Vec::new(),
+        })
+        .unwrap();
+        c.create_graph(PropertyGraph {
+            name: Name::simple("other"),
+            vertices: vec![element("lines")],
+            edges: Vec::new(),
+        })
+        .unwrap();
+        let orders = Name::simple("orders");
+        assert!(matches!(
+            c.depended(&orders),
+            Err(CatalogError::Depended { .. })
+        ));
+        assert_eq!(
+            c.drop_dependents(&orders),
+            (vec![Name::simple("lines")], vec![Name::simple("sales")])
+        );
+        assert_eq!(c.depended(&orders), Ok(()));
+        let lines = c.table(&Name::simple("lines")).unwrap();
+        assert!(lines.foreign_keys.is_empty());
+        assert!(c.graph(&Name::simple("other")).is_some());
+        assert!(c.graph(&Name::simple("sales")).is_none());
     }
 }

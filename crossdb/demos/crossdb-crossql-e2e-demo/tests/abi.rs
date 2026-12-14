@@ -232,3 +232,21 @@ fn a_failed_alter_leaves_the_catalog_and_rows_as_they_were() {
         );
     });
 }
+
+#[test]
+fn drop_refuses_a_table_with_dependents_and_cascade_drops_the_foreign_keys() {
+    with_conn("cascade", |c| {
+        setup(c);
+        let f = query(c, "DROP TABLE customers", &[]).unwrap_err();
+        assert_eq!(f.crossql_code, "CQ-DDL-0003", "{}", f.line());
+        assert_eq!(f.sqlstate, "2BP01", "{}", f.line());
+        // Decision 25de: CASCADE drops the table and the foreign key that references it; orders and its rows stay.
+        run(c, "DROP TABLE customers CASCADE");
+        assert!(query(c, "FROM customers |> SELECT id", &[]).is_err());
+        run(c, "VALUES (13, 99, 5) |> INSERT INTO orders");
+        assert_eq!(
+            run(c, "FROM orders |> ORDER BY id |> SELECT id, customer"),
+            ["10|1", "11|1", "12|2", "13|99"]
+        );
+    });
+}

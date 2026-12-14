@@ -402,6 +402,16 @@ Schema definition keeps SQL's shape (decision 25x): `CREATE`, `ALTER` and `DROP`
 - Creating and dropping it are change-logged like any schema change. Changes to its rows are not: they are session scratch data that never becomes shared state. This is the one exception to rule 7 for tables.
 - ISO SQL's `GLOBAL` and `LOCAL` temporary tables are not in CrossQL 1.
 
+### DROP TABLE
+
+`DROP TABLE [IF EXISTS] t [RESTRICT | CASCADE]` drops t, its rows, and its own indexes and constraints.
+
+- `RESTRICT` is the default. If another object depends on t, the statement fails with `CQ-DDL-0003` and nothing changes. The dependents are another table's foreign key that references t, and a property graph that maps t.
+- `CASCADE` also drops those dependents, as PostgreSQL does (JAM-1057 decision 25de):
+  - each foreign key in another table that references t is dropped. That table and its rows stay, and its rows are no longer checked against t;
+  - each property graph that maps t is dropped.
+- `IF EXISTS` makes a missing t a no-op.
+
 ### CREATE OR REPLACE
 
 `CREATE OR REPLACE [TEMPORARY] TABLE t ...` runs, in one transaction, `DROP TABLE t RESTRICT` (if t exists) and then `CREATE TABLE t ...`. If another object depends on t, such as another table's foreign key or a property graph's mapping, the statement fails with `CQ-DDL-0003` and nothing changes. t's own indexes and constraints are dropped with it. `OR REPLACE` and `IF NOT EXISTS` can't be used together.
