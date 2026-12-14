@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use crossdb_types::key::{self, KeyColumn};
 use crossdb_types::num::F16;
+use crossdb_types::record;
 use crossdb_types::time::{Date, IntervalDs, IntervalYm, Time, TimeTz, Timestamp, TimestampTz};
 use crossdb_types::ty::Type;
 use crossdb_types::uuid::Uuid;
@@ -649,14 +650,27 @@ impl Vector {
     }
 }
 
-/// The `row-key/1` bytes of a value held encoded.
+/// Whether `ty` has no `row-key/1` encoding, so its vectors hold `row-record/1` variable-width bytes instead
+/// (CrossDB-Storage-Format, "Variable-width values"): `JSON` and `DOCUMENT`, which are never sort or group keys.
+fn record_bytes(ty: &Type) -> bool {
+    matches!(ty, Type::Json | Type::Document)
+}
+
+/// The bytes of a value held encoded: its `row-key/1` bytes, or for `JSON` and `DOCUMENT` its `row-record/1`
+/// variable-width bytes.
 pub fn encode_value(ty: &Type, v: &Value) -> Result<Vec<u8>, ExecError> {
+    if record_bytes(ty) {
+        return record::encode_value(ty, v).map_err(|e| ExecError::internal(e.to_string()));
+    }
     key::encode(&[KeyColumn::asc(ty.clone())], &[Some(v.clone())])
         .map_err(|e| ExecError::internal(e.to_string()))
 }
 
 /// The value of encoded bytes.
 pub fn decode_value(ty: &Type, bytes: &[u8]) -> Result<Value, ExecError> {
+    if record_bytes(ty) {
+        return record::decode_value(ty, bytes).map_err(|e| ExecError::internal(e.to_string()));
+    }
     let mut vs = key::decode(&[KeyColumn::asc(ty.clone())], bytes)
         .map_err(|e| ExecError::internal(e.to_string()))?;
     vs.pop()

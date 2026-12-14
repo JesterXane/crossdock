@@ -234,3 +234,31 @@ fn returning_reads_the_rows_as_written() {
     assert_eq!(n, 1);
     assert_eq!(rows, vec![vec![l(2), t("b"), l(10), l(20)]]);
 }
+
+/// A `DOCUMENT` column is stored and read back, and `NAVIGATE` reads the stored document (JAM-1057: vectors hold
+/// `JSON` and `DOCUMENT` values as their `row-record/1` bytes, since `row-key/1` has no encoding for them).
+#[test]
+fn documents_are_stored_and_read_back() {
+    let db = Db::new("CREATE TABLE docs (id INT32 PRIMARY KEY, doc DOCUMENT, raw JSON)");
+    assert_eq!(
+        change(
+            &db,
+            "VALUES (1, CAST('{\"zip\": \"Y1\", \"lines\": [1, 2]}' AS DOCUMENT), CAST('{\"a\": 1}' AS JSON)) \
+             |> INSERT INTO docs"
+        ),
+        1
+    );
+    assert_eq!(
+        q(
+            &db,
+            "FROM docs |> SELECT id, doc NAVIGATE zip AS TEXT AS zip, doc HAS lines AS has_lines, \
+             CAST(raw AS TEXT) AS raw"
+        ),
+        vec![vec![
+            Some(crossdb_types::value::Value::Int32(1)),
+            t("Y1"),
+            Some(crossdb_types::value::Value::Boolean(true)),
+            t("{\"a\": 1}"),
+        ]]
+    );
+}
