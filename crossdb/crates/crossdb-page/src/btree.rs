@@ -1536,7 +1536,7 @@ mod tests {
         value[8] = 2;
         p.insert(&5u64.to_be_bytes(), &value).unwrap();
         assert_eq!(p.insert(b"short", &value), Err(NodeError::Key { len: 5 }));
-        for (at, v) in [(8, 0u8), (8, 7), (9, 1), (15, 1)] {
+        for (at, v) in [(8, 0u8), (8, 8), (9, 1), (15, 1)] {
             let mut bad = value.clone();
             bad[at] = v;
             assert_eq!(
@@ -1683,7 +1683,7 @@ mod tests {
         // Fences: high "key:z" at 4088, low "key:a" at 4080. Entries: "b" at 4056, "c" at 4032 (24 bytes each:
         // header 8, suffix "b" padded to 8, UID 8).
         assert!(BtreePage::open(sealed(|_| {}), id(), 0).is_ok());
-        assert_eq!(field(sealed(|b| b[73] = 7)), (73, "leaf kind"));
+        assert_eq!(field(sealed(|b| b[73] = 8)), (73, "leaf kind"));
         assert_eq!(field(sealed(|b| b[72] = 1)), (73, "leaf kind"));
         assert_eq!(field(sealed(|b| b[74] = 2)), (74, "codec"));
         assert_eq!(field(sealed(|b| b[75] = 4)), (75, "node flags"));
