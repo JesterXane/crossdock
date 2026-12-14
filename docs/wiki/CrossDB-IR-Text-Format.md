@@ -184,7 +184,7 @@ Scalar expressions are written in one prefix form, so each has exactly one spell
 | `json_array` | zero or more values; then a word `null_on_null` or `absent_on_null` |
 | `json_serialize`, `json_scalar` | one |
 | `json_parse` | text, then the word `unique` |
-| `default` | none: a column's default in `Insert`, `Update` and `Merge` |
+| `default` | none: a column's default in `Insert`, `Update` and `Merge`. It may also be a whole cell of a `Values` node whose rows reach an `Insert` or `Merge` only through `Project`s that pass the column or cast it: that row then doesn't give the column, and its default or identity value fills it (JAM-1057 decision 25da). The executor reads such a node's cells from the IR, so this doesn't depend on row order. A `default` anywhere else fails when it runs |
 | `doc_set` | a document; one or more member names; the new value. The document with the member at that path replaced, or added: `UPDATE t SET doc.a.b = v` (DB 37 decision 52) |
 | `fn.<name>` | a built-in function of `grammar/functions-1.txt` (DB 36 decision 11) |
 

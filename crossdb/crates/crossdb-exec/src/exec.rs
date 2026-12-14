@@ -672,8 +672,14 @@ impl<'a> Exec<'a> {
                 map,
                 returning,
             } => {
-                let flow = self.node(inputs[0], cx).await?;
-                self.insert(n, table, map, returning, flow, cx).await
+                let input = match self.direct_values(self.ir_node(inputs[0]), cx)? {
+                    Some(d) => d,
+                    None => {
+                        let flow = self.node(inputs[0], cx).await?;
+                        Direct::of(self.change_input(flow, cx).await?)
+                    }
+                };
+                self.insert(n, table, map, returning, input, cx)
             }
             Op::Update {
                 table,
@@ -701,7 +707,13 @@ impl<'a> Exec<'a> {
                 returning,
             } => {
                 let target = self.node(inputs[0], cx).await?;
-                let source = self.node(inputs[1], cx).await?;
+                let source = match self.direct_values(self.ir_node(inputs[1]), cx)? {
+                    Some(d) => d,
+                    None => {
+                        let flow = self.node(inputs[1], cx).await?;
+                        Direct::of(self.change_input(flow, cx).await?)
+                    }
+                };
                 self.merge(n, table, *rowid, *on, when, returning, target, source, cx)
                     .await
             }
@@ -1059,17 +1071,141 @@ impl<'a> Exec<'a> {
         Ok((rows.values()?, layout, types))
     }
 
-    /// Compiles `e` over `layout` and evaluates it for each value it is asked for, cast to column `p`'s type.
-    fn column_value(
+    /// Whether `e` is `default`, cast or not (JAM-1057 decision 25cz).
+    fn is_default(&self, e: ExprId) -> bool {
+        match self.ir.expr(e) {
+            Expr::Call {
+                func: Func::Default,
+                ..
+            } => true,
+            Expr::Cast { arg, .. } => self.is_default(*arg),
+            _ => false,
+        }
+    }
+
+    /// The input column `e` passes, cast or not.
+    fn passed(&self, e: ExprId) -> Option<ColId> {
+        match self.ir.expr(e) {
+            Expr::Col(c) => Some(*c),
+            Expr::Cast { arg, .. } => self.passed(*arg),
+            _ => None,
+        }
+    }
+
+    /// A value a change gives a column: `default`, or `e` compiled over `layout` with the position of the input
+    /// column it passes, if it passes one.
+    fn set_value(&self, e: ExprId, layout: &[ColId]) -> Result<SetValue> {
+        if self.is_default(e) {
+            return Ok(SetValue::Default);
+        }
+        let at = self
+            .passed(e)
+            .and_then(|c| layout.iter().position(|x| *x == c));
+        Ok(SetValue::Expr(self.compile(e, layout)?, at))
+    }
+
+    /// Column `p`'s value from `v` for `row`, cast to the column's type; `None` when the column takes its default:
+    /// `v` is `default`, or it passes an input column that `defaults` marks (decision 25da).
+    fn set_column(
         &self,
         rules: &TableRules,
         p: usize,
-        prog: &Program,
+        v: &SetValue,
         row: &Row,
+        defaults: Option<&[bool]>,
         cx: &Cx<'_>,
-    ) -> Result<Option<Value>> {
-        let v = prog.eval(row, &cx.shared.env)?;
-        rules.to_column(p, v, prog.ty(), &cx.shared.env)
+    ) -> Result<Option<Option<Value>>> {
+        match v {
+            SetValue::Default => Ok(None),
+            SetValue::Expr(_, Some(at)) if defaults.is_some_and(|d| d[*at]) => Ok(None),
+            SetValue::Expr(prog, _) => {
+                let v = prog.eval(row, &cx.shared.env)?;
+                Ok(Some(rules.to_column(p, v, prog.ty(), &cx.shared.env)?))
+            }
+        }
+    }
+
+    /// Decision 25da: the rows of a change's input, read straight from the IR, when they come from a `Values` node
+    /// with a `default` cell through `Project`s that pass or cast its columns. Each row also says which columns it
+    /// leaves to their default. `None` when the input isn't such a node, or no cell is `default`.
+    fn direct_values(&self, node: NodeId, cx: &Cx<'_>) -> Result<Option<Direct>> {
+        let mut projects = Vec::new();
+        let mut at = node;
+        let (cols, cells) = loop {
+            let n = self.ir.node(at);
+            match &n.op {
+                Op::Project { out } => {
+                    projects.push(out);
+                    at = n.inputs[0];
+                }
+                Op::Values { cols, rows } => break (cols, rows),
+                _ => return Ok(None),
+            }
+        };
+        if !cells.iter().flatten().any(|e| self.is_default(*e)) {
+            return Ok(None);
+        }
+        let mut layout = cols.clone();
+        let mut types: Vec<Type> = cols.iter().map(|c| self.ir.column(*c).ty.clone()).collect();
+        let mut rows = Vec::with_capacity(cells.len());
+        let mut defaults = Vec::with_capacity(cells.len());
+        for row in cells {
+            let mut vals = Vec::with_capacity(row.len());
+            let mut mask = Vec::with_capacity(row.len());
+            for e in row {
+                if self.is_default(*e) {
+                    vals.push(None);
+                    mask.push(true);
+                } else {
+                    vals.push(self.constant(*e, cx)?);
+                    mask.push(false);
+                }
+            }
+            rows.push(vals);
+            defaults.push(mask);
+        }
+        for out in projects.into_iter().rev() {
+            let mut next_rows = vec![Vec::with_capacity(out.len()); rows.len()];
+            let mut next_defaults = vec![Vec::with_capacity(out.len()); rows.len()];
+            for item in out {
+                let (prog, from) = match item.expr {
+                    None => (None, layout.iter().position(|c| *c == item.col)),
+                    Some(e) => (
+                        Some(self.compile(e, &layout)?),
+                        self.passed(e)
+                            .and_then(|c| layout.iter().position(|x| *x == c)),
+                    ),
+                };
+                for (r, row) in rows.iter().enumerate() {
+                    let default = from.is_some_and(|i| defaults[r][i]);
+                    let v = match (&prog, from) {
+                        _ if default => None,
+                        (Some(p), _) => p.eval(row, &cx.shared.env)?,
+                        (None, Some(i)) => row[i].clone(),
+                        (None, None) => {
+                            return Err(ExecError::internal(
+                                "a projected column isn't in the input",
+                            ));
+                        }
+                    };
+                    next_rows[r].push(v);
+                    next_defaults[r].push(default);
+                }
+            }
+            layout = out.iter().map(|i| i.col).collect();
+            types = layout
+                .iter()
+                .map(|c| self.ir.column(*c).ty.clone())
+                .collect();
+            rows = next_rows;
+            defaults = next_defaults;
+        }
+        Ok(Some(Direct {
+            rows,
+            defaults,
+            layout,
+            types,
+        }))
     }
 
     /// RETURNING (decision 20): evaluated over the input row, with the target table's columns replaced by the
@@ -1172,18 +1308,22 @@ impl<'a> Exec<'a> {
         *self.affected.lock().unwrap_or_else(|p| p.into_inner()) = Some(n as u64);
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn insert(
+    fn insert(
         &self,
         n: NodeId,
         table: &QName,
         map: &[(ColId, String)],
         returning: &[OutItem],
-        flow: Flow,
+        input: Direct,
         cx: &Cx<'_>,
     ) -> Result<Flow> {
         let (sink, rules) = self.target(table)?;
-        let (input, layout, types) = self.change_input(flow, cx).await?;
+        let Direct {
+            rows: input,
+            defaults,
+            layout,
+            types,
+        } = input;
         let mut mapped = Vec::with_capacity(map.len());
         for (c, name) in map {
             let i = layout
@@ -1194,9 +1334,12 @@ impl<'a> Exec<'a> {
         }
         let env = &cx.shared.env;
         let mut new = Vec::with_capacity(input.len());
-        for row in &input {
+        for (r, row) in input.iter().enumerate() {
             let mut given: Vec<Option<Option<Value>>> = vec![None; rules.types().len()];
             for (i, p) in &mapped {
+                if defaults.get(r).is_some_and(|d| d[*i]) {
+                    continue;
+                }
                 given[*p] = Some(rules.to_column(*p, row[*i].clone(), &types[*i], env)?);
             }
             new.push(rules.insert(sink, given, env)?);
@@ -1234,17 +1377,17 @@ impl<'a> Exec<'a> {
             .ok_or_else(|| ExecError::internal("the row id isn't in the input"))?;
         let mut sets = Vec::with_capacity(set.len());
         for (name, e) in set {
-            sets.push((rules.position(name)?, self.compile(*e, &layout)?));
+            sets.push((rules.position(name)?, self.set_value(*e, &layout)?));
         }
         let ids = row_ids(&input, rid)?;
         let old = sink.rows(table, &ids)?;
         let mut update = Vec::with_capacity(input.len());
         for ((row, old), id) in input.iter().zip(old).zip(&ids) {
             let mut vals = Vec::with_capacity(sets.len());
-            for (p, prog) in &sets {
-                vals.push((*p, self.column_value(&rules, *p, prog, row, cx)?));
+            for (p, v) in &sets {
+                vals.push((*p, self.set_column(&rules, *p, v, row, None, cx)?));
             }
-            update.push((*id, rules.update(old, vals, &cx.shared.env)?));
+            update.push((*id, rules.update(sink, old, vals, &cx.shared.env)?));
         }
         let new: Vec<Row> = update.iter().map(|(_, r)| r.clone()).collect();
         self.write(
@@ -1316,13 +1459,13 @@ impl<'a> Exec<'a> {
         when: &[MergeWhen],
         returning: &[OutItem],
         target: Flow,
-        source: Flow,
+        source: Direct,
         cx: &Cx<'_>,
     ) -> Result<Flow> {
         enum Act {
-            Update(Vec<(usize, Program)>),
+            Update(Vec<(usize, SetValue)>),
             Delete,
-            Insert(Vec<(usize, Program)>),
+            Insert(Vec<(usize, SetValue)>),
         }
         struct Clause {
             matched: bool,
@@ -1331,13 +1474,26 @@ impl<'a> Exec<'a> {
         }
         /// What one row of the merge does, in order, until the target rows it changes are read.
         enum Step {
-            Update(RowId, Vec<(usize, Option<Value>)>, Row),
+            Update(RowId, Vec<(usize, Option<Option<Value>>)>, Row),
             Delete(RowId, Row),
             Insert(Row, Row),
         }
         let (sink, rules) = self.target(table)?;
         let (trows, tlayout, ttypes) = self.change_input(target, cx).await?;
-        let (srows, slayout, stypes) = self.change_input(source, cx).await?;
+        let Direct {
+            rows: srows,
+            defaults: sdefaults,
+            layout: slayout,
+            types: stypes,
+        } = source;
+        // Which columns of a merge row (target, then source) a source row leaves to their default (decision 25da).
+        let mask = |si: usize| -> Option<Vec<bool>> {
+            sdefaults.get(si).map(|d| {
+                std::iter::repeat_n(false, tlayout.len())
+                    .chain(d.iter().copied())
+                    .collect()
+            })
+        };
         let layout: Vec<ColId> = tlayout.iter().chain(&slayout).copied().collect();
         let types: Vec<Type> = ttypes.iter().chain(&stypes).cloned().collect();
         let rid = tlayout
@@ -1346,9 +1502,9 @@ impl<'a> Exec<'a> {
             .ok_or_else(|| ExecError::internal("the row id isn't in the target"))?;
         let env = &cx.shared.env;
         let on = self.compile(on, &layout)?;
-        let compile_set = |set: &[(String, ExprId)]| -> Result<Vec<(usize, Program)>> {
+        let compile_set = |set: &[(String, ExprId)]| -> Result<Vec<(usize, SetValue)>> {
             set.iter()
-                .map(|(name, e)| Ok((rules.position(name)?, self.compile(*e, &layout)?)))
+                .map(|(name, e)| Ok((rules.position(name)?, self.set_value(*e, &layout)?)))
                 .collect()
         };
         let mut clauses = Vec::with_capacity(when.len());
@@ -1391,9 +1547,13 @@ impl<'a> Exec<'a> {
                     let id = row_id(t, rid)?;
                     match &c.action {
                         Act::Update(set) => {
+                            let m = mask(si);
                             let mut vals = Vec::with_capacity(set.len());
-                            for (p, prog) in set {
-                                vals.push((*p, self.column_value(&rules, *p, prog, &row, cx)?));
+                            for (p, v) in set {
+                                vals.push((
+                                    *p,
+                                    self.set_column(&rules, *p, v, &row, m.as_deref(), cx)?,
+                                ));
                             }
                             steps.push(Step::Update(id, vals, row));
                         }
@@ -1420,9 +1580,10 @@ impl<'a> Exec<'a> {
                         "a WHEN NOT MATCHED clause doesn't insert",
                     ));
                 };
+                let m = mask(si);
                 let mut given: Vec<Option<Option<Value>>> = vec![None; rules.types().len()];
-                for (p, prog) in set {
-                    given[*p] = Some(self.column_value(&rules, *p, prog, &row, cx)?);
+                for (p, v) in set {
+                    given[*p] = self.set_column(&rules, *p, v, &row, m.as_deref(), cx)?;
                 }
                 let new = rules.insert(sink, given, env)?;
                 steps.push(Step::Insert(row, new));
@@ -1446,7 +1607,7 @@ impl<'a> Exec<'a> {
                     let o = old
                         .next()
                         .ok_or_else(|| ExecError::internal("a missing target row"))?;
-                    let new = rules.update(o, vals, env)?;
+                    let new = rules.update(sink, o, vals, env)?;
                     changes.update.push((id, new.clone()));
                     pairs.push((row, new));
                 }
@@ -2869,4 +3030,31 @@ fn document_elements(d: crossdb_types::document::Document) -> Result<Vec<Option<
             "UNNEST needs a document array, and this document isn't one",
         )),
     }
+}
+
+/// A change's input rows, with the columns each leaves to their default (JAM-1057 decision 25da).
+struct Direct {
+    rows: Vec<Row>,
+    /// Per row, per column of `layout`: `true` where the row's `Values` cell is `default`. Empty when the input
+    /// isn't a `Values` node with a `default` cell.
+    defaults: Vec<Vec<bool>>,
+    layout: Vec<ColId>,
+    types: Vec<Type>,
+}
+
+impl Direct {
+    fn of((rows, layout, types): (Vec<Row>, Vec<ColId>, Vec<Type>)) -> Direct {
+        Direct {
+            rows,
+            defaults: Vec::new(),
+            layout,
+            types,
+        }
+    }
+}
+
+/// A value a change gives a column: `default`, or an expression with the position of the input column it passes.
+enum SetValue {
+    Default,
+    Expr(Program, Option<usize>),
 }

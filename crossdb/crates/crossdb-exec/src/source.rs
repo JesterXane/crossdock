@@ -582,11 +582,12 @@ impl MemTables {
             .ok_or_else(|| ExecError::internal(format!("no table {}", name.0.join("."))))
     }
 
-    /// The table a foreign key references and the referenced table positions.
+    /// The table a foreign key references and the referenced table positions; `None` when no such table exists
+    /// (the binder checks a `REFERENCES` target only when the catalog has it, JAM-1057 decision 25cy).
     fn parent(
         all: &[Arc<MemTable>],
         fk: &crossdb_catalog::ForeignKey,
-    ) -> Result<(Arc<MemTable>, Vec<usize>)> {
+    ) -> Result<Option<(Arc<MemTable>, Vec<usize>)>> {
         let found = all.iter().find(|m| {
             m.def.as_ref().is_some_and(|d| {
                 d.name.matches(&fk.table)
@@ -594,10 +595,7 @@ impl MemTables {
             })
         });
         let Some(p) = found else {
-            return Err(ExecError::internal(format!(
-                "the referenced table {} isn't loaded",
-                fk.table.last()
-            )));
+            return Ok(None);
         };
         let def = p.def.as_ref().expect("found by its definition");
         let cols = if fk.referenced.is_empty() {
@@ -616,7 +614,7 @@ impl MemTables {
                 })
                 .collect::<Result<_>>()?
         };
-        Ok((p.clone(), cols))
+        Ok(Some((p.clone(), cols)))
     }
 
     fn apply(&self, t: &Arc<MemTable>, ch: Changes) -> Result<Vec<RowId>> {
@@ -672,7 +670,20 @@ impl MemTables {
             }
             // This table's foreign keys: every new key must be in the parent as the changes leave it.
             for fk in &def.foreign_keys {
-                let (p, pcols) = MemTables::parent(&all, fk)?;
+                let Some((p, pcols)) = MemTables::parent(&all, fk)? else {
+                    // Decision 25cy: a key with no null in it references no row of a table that doesn't exist.
+                    if new
+                        .iter()
+                        .any(|r| fk.columns.iter().all(|c| r[*c].is_some()))
+                    {
+                        return Err(ExecError::foreign_key_violation(format!(
+                            "{} would reference no row of {}, which doesn't exist",
+                            constraint_name(&fk.name, def, "foreign key"),
+                            fk.table.last()
+                        )));
+                    }
+                    continue;
+                };
                 let pkeys = p.key_columns(&pcols);
                 let same = Arc::ptr_eq(&p, t);
                 let own: HashSet<Vec<u8>> = if same {
@@ -705,7 +716,9 @@ impl MemTables {
             for c in &all {
                 let Some(cdef) = &c.def else { continue };
                 for fk in &cdef.foreign_keys {
-                    let (p, pcols) = MemTables::parent(&all, fk)?;
+                    let Some((p, pcols)) = MemTables::parent(&all, fk)? else {
+                        continue;
+                    };
                     if !Arc::ptr_eq(&p, t) {
                         continue;
                     }

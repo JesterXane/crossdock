@@ -52,7 +52,7 @@ impl Binder<'_> {
             })?,
             ast::QuerySource::Values(rows) => {
                 let hint = self.insert_hint(qq);
-                let r = self.values_rows(rows, hint.as_deref(), span)?;
+                let r = self.values_rows(rows, hint.as_deref(), hint.is_some(), span)?;
                 if top && self.depth == 0 {
                     self.values_row = rows.first().map(|row| (r, row.span));
                 }
@@ -369,9 +369,12 @@ impl Binder<'_> {
     /// first step is not an `INSERT` or names an unknown table or column; the `INSERT` step reports those.
     fn insert_hint(&self, qq: &ast::Query) -> Option<Vec<Type>> {
         let first = qq.pipes.first()?;
-        let ast::PipeStep::Change(ast::ChangeStep::Insert { table, columns }) = &self.ast[*first]
-        else {
-            return None;
+        let (table, columns) = match &self.ast[*first] {
+            ast::PipeStep::Change(ast::ChangeStep::Insert { table, columns }) => {
+                (table, &columns[..])
+            }
+            ast::PipeStep::Change(ast::ChangeStep::Upsert { table, .. }) => (table, &[][..]),
+            _ => return None,
         };
         let t = self.catalog.table(&name(table))?;
         if columns.is_empty() {
@@ -383,11 +386,13 @@ impl Binder<'_> {
             .collect()
     }
 
-    /// `VALUES (row), ...`. `hint`: the types a bare `NULL` or `DEFAULT` takes, column by column (decision 25bp).
+    /// `VALUES (row), ...`. `hint`: the types a bare `NULL` or `DEFAULT` takes, column by column (decision 25bp);
+    /// `defaults`: the next step is `INSERT` or `UPSERT`, so a cell may be `DEFAULT` (decision 25cz).
     pub fn values_rows(
         &mut self,
         rows: &[ast::ValuesRow],
         hint: Option<&[Type]>,
+        defaults: bool,
         span: Span,
     ) -> Result<RelId> {
         let first = rows.first().map_or(&[][..], |r| &r.items[..]);
@@ -429,7 +434,7 @@ impl Binder<'_> {
             }
             let mut b = Vec::new();
             for (k, (e, _)) in row.items.iter().enumerate() {
-                let x = self.expr(*e, Cx::plain())?;
+                let x = self.cell(*e, defaults)?;
                 let x = match hint.and_then(|h| h.get(k)) {
                     Some(t) if *self.ty(x) == Ty::Unknown => self.coerce(x, t)?,
                     _ => x,

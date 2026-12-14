@@ -188,31 +188,47 @@ impl TableRules {
                     self.refuse_given(p)?;
                     row[p] = v;
                 }
-                None => {
-                    row[p] = match &self.fills[p] {
-                        Fill::Null | Fill::Generated(_) => None,
-                        Fill::Default(c) => {
-                            let v = c.eval(&row, env)?;
-                            let ty = c.ty(&self.types).clone();
-                            self.to_column(p, v, &ty, env)?
-                        }
-                        Fill::Identity { .. } => {
-                            let n = sink.next_identity(&self.table, p)?;
-                            self.to_column(p, Some(Value::Int64(n)), &Type::Int64, env)?
-                        }
-                    };
-                }
+                None => row[p] = self.fill(sink, p, &row, env)?,
             }
         }
         self.finish(row, env)
     }
 
+    /// Column `p`'s value when a row doesn't give one: its default, its next identity value, or NULL (a generated
+    /// column is computed afterwards).
+    fn fill(&self, sink: &dyn TableSink, p: usize, row: &Row, env: &Env) -> Result<Option<Value>> {
+        match &self.fills[p] {
+            Fill::Null | Fill::Generated(_) => Ok(None),
+            Fill::Default(c) => {
+                let v = c.eval(row, env)?;
+                let ty = c.ty(&self.types).clone();
+                self.to_column(p, v, &ty, env)
+            }
+            Fill::Identity { .. } => {
+                let n = sink.next_identity(&self.table, p)?;
+                self.to_column(p, Some(Value::Int64(n)), &Type::Int64, env)
+            }
+        }
+    }
+
     /// An updated row: the old row with the columns `set` (by table position, already of the column's type)
-    /// replaced, then the generated columns, then the checks.
-    pub fn update(&self, mut row: Row, set: Vec<(usize, Option<Value>)>, env: &Env) -> Result<Row> {
+    /// replaced, then the generated columns, then the checks. A `None` value is `SET col = DEFAULT` (JAM-1057
+    /// decision 25cz): the column takes the value a new row would.
+    pub fn update(
+        &self,
+        sink: &dyn TableSink,
+        mut row: Row,
+        set: Vec<(usize, Option<Option<Value>>)>,
+        env: &Env,
+    ) -> Result<Row> {
         for (p, v) in set {
-            self.refuse_given(p)?;
-            row[p] = v;
+            row[p] = match v {
+                Some(v) => {
+                    self.refuse_given(p)?;
+                    v
+                }
+                None => self.fill(sink, p, &row, env)?,
+            };
         }
         self.finish(row, env)
     }

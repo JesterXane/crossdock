@@ -131,7 +131,8 @@ impl Binder<'_> {
             match s {
                 ast::SetClause::Path { target, value } => {
                     let k = self.table_column(t, &target[0])?;
-                    let x = self.expr(*value, Cx::plain())?;
+                    // A whole column may be set to its default; a document path inside it may not.
+                    let x = self.cell(*value, target.len() == 1)?;
                     let x = if target.len() == 1 {
                         self.assign(x, &t.columns[k].ty)?
                     } else {
@@ -288,7 +289,7 @@ impl Binder<'_> {
                         }
                         let mut xs = Vec::new();
                         for (v, k) in vs.iter().zip(&targets) {
-                            let x = b.expr(*v, Cx::plain())?;
+                            let x = b.cell(*v, true)?;
                             let x = b.assign(x, &t.columns[*k].ty)?;
                             exprs.push(x);
                             xs.push(x);

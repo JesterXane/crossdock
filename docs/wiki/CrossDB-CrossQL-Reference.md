@@ -383,6 +383,8 @@ FROM staged AS s |> MERGE INTO orders AS o ON o.id = s.id
 - **`UPDATE` and `DELETE`** change the rows of the pipe's one source table, joins and filters included. A pipe that doesn't start `FROM` a table is `CQ-DML-0011`. Between `FROM t` and the change only row-keeping steps may stand: `WHERE`, `AS`, `EXTEND`, `ORDER BY`, `LIMIT`, and `JOIN` with t on the left (`INNER`, `LEFT`, `CROSS`, `LATERAL`). Any other step is `CQ-DML-0009`, naming that step (decisions 25bh and 25bm). When a join matches one row of t to several rows, `UPDATE` fails when it runs with `CQ-DML-0008` (`21000`) and changes nothing; `DELETE` deletes the row once (decision 25bi).
 - **`UPSERT`'s key** must be t's primary key or a unique key; with no `ON KEY`, the primary key. Otherwise it is `CQ-DML-0010` (`42P10`). On a match, every input column except the key overwrites the row's value, and columns the input doesn't have keep theirs; anything finer uses `MERGE` (decisions 25u and 25v).
 - **Changed rows** (decision 25s). Every change step passes on the rows it changed, with their new values; `DELETE` passes the old ones. Read steps may follow, as SQL's `RETURNING` does. With nothing after the change, no rows are returned. `crossdb_changes` gives the number of rows changed (decision 19).
+- **`DEFAULT`** (decision 25cz) stands only as a whole value that a column takes. It can be a cell of a `VALUES` step whose next step is `INSERT` or `UPSERT`, a value of `MERGE`'s `INSERT ... VALUES`, or the right side of a `SET` that sets a whole column, in `UPDATE` or `MERGE`. It gives that column's default, or its next identity value, row by row, as ISO SQL's `INSERT ... VALUES` does. Anywhere else, including inside a larger expression, it is `CQ-DML-0013` (`42601`) at bind.
+- **A foreign key whose table doesn't exist yet** (decision 25cy). The binder checks a `REFERENCES` target only when the catalog has it (see [Binder](#binder)). A row with a non-null value in such a key references no row, so the change fails when it runs with `CQ-DML-0004` (`23503`), as it would for any missing parent row.
 - **One change per statement** (decision 25t). A second change step is `CQ-DML-0009`. A chain of [graph writes](#graph-writes) counts as one change. A change step stands only in the statement's own pipeline, never in a subquery, a `WITH` table or a subpipeline (`CQ-PIPE-0005`, decision 25bg).
 - **`TRUNCATE [TABLE] t`** stays a statement (decision 25w). It removes every row of t, and `crossdb_changes` counts them (decision 25cm). It is refused at bind with `CQ-DML-0012` whenever another table's foreign key references t, even if no row refers to it; there is no `CASCADE` (decision 25cl).
 
@@ -698,6 +700,7 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-DML-0010` | `42P10` | bind | relational | UPSERT's key isn't the table's primary key or a unique key |
 | `CQ-DML-0011` | `42601` | bind | relational | UPDATE and DELETE need a pipe that starts FROM a table |
 | `CQ-DML-0012` | `0A000` | bind | relational | TRUNCATE: another table's foreign key references the table |
+| `CQ-DML-0013` | `42601` | bind | relational | DEFAULT outside a value a column takes |
 | `CQ-DOC-0001` | `2203A` | run | document | STRICT path: the member doesn't exist |
 | `CQ-DOC-0002` | `22033` | run | document | STRICT path: the subscript is out of range |
 | `CQ-DOC-0003` | `22034` | run | document | the path found more than one item where its type needs one |
@@ -946,6 +949,7 @@ The grammar accepts a little more than CrossQL in a few places, to stay LL(1) or
 | One change step per statement, and only row-keeping steps between `FROM t` and `UPDATE` or `DELETE` (decisions 25t and 25bh) | `CQ-DML-0009` |
 | `UPSERT`'s key is the primary key or a unique key (decision 25u) | `CQ-DML-0010` |
 | `UPDATE` and `DELETE` are on a pipe that starts `FROM` a table (decision 25q) | `CQ-DML-0011` |
+| `DEFAULT` is a whole value a column takes (decision 25cz) | `CQ-DML-0013` |
 | `VALUES` rows have the same number of values, and later rows name no column differently (decision 25bt) | `CQ-QRY-0010` |
 | `ORDER BY` a position names a column of the step's input (decision 25bu) | `CQ-QRY-0005` |
 | `IF` conditions are known before the statement runs | `CQ-PIPE-0006` |

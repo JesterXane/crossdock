@@ -509,6 +509,25 @@ impl Binder<'_> {
     }
 
     /// Binds an expression.
+    /// A value a column takes (decision 25cz): a cell of a `VALUES` step right before `INSERT` or `UPSERT`, a
+    /// value of `MERGE`'s `INSERT`, or a `SET`'s right side, where a bare `DEFAULT` is the column's default.
+    pub fn cell(&mut self, id: ast::Id<ast::Expr>, default: bool) -> Result<ExprId> {
+        if default && matches!(self.ast[id], ast::Expr::Default) {
+            let span = self.ast.span(id);
+            return Ok(self.mk(
+                ExprKind::Op {
+                    op: Op::Default,
+                    args: vec![],
+                    negated: false,
+                },
+                Ty::Unknown,
+                true,
+                span,
+            ));
+        }
+        self.expr(id, Cx::plain())
+    }
+
     pub fn expr(&mut self, id: ast::Id<ast::Expr>, cx: Cx) -> Result<ExprId> {
         use ast::Expr as E;
         let span = self.ast.span(id);
@@ -926,15 +945,12 @@ impl Binder<'_> {
                 ))
             }
             E::Exists(q) => self.exists(*q, span),
-            E::Default => Ok(self.mk(
-                ExprKind::Op {
-                    op: Op::Default,
-                    args: vec![],
-                    negated: false,
-                },
-                Ty::Unknown,
-                true,
+            // Decision 25cz: DEFAULT stands only as a whole value where a column takes it (see `cell`).
+            E::Default => Err(self.err(
+                Code::Dml0013,
                 span,
+                "DEFAULT is only valid as a value of a VALUES step right before INSERT or UPSERT, of MERGE's \
+                 INSERT, or of a SET",
             )),
             E::Document(x) => {
                 // DOCUMENT(text) behaves as CAST(text AS DOCUMENT) (decision 25au).

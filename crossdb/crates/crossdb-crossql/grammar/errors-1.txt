@@ -32,6 +32,7 @@ CQ-DML-0009 42601 bind relational a statement makes one change: a change step fo
 CQ-DML-0010 42P10 bind relational UPSERT's key isn't the table's primary key or a unique key
 CQ-DML-0011 42601 bind relational UPDATE and DELETE need a pipe that starts FROM a table
 CQ-DML-0012 0A000 bind relational TRUNCATE: another table's foreign key references the table
+CQ-DML-0013 42601 bind relational DEFAULT outside a value a column takes
 CQ-DOC-0001 2203A run document STRICT path: the member doesn't exist
 CQ-DOC-0002 22033 run document STRICT path: the subscript is out of range
 CQ-DOC-0003 22034 run document the path found more than one item where its type needs one
