@@ -612,9 +612,12 @@ pub enum RelOp {
         whens: Vec<MergeWhen>,
     },
     /// A graph write step. With no input (a statement that starts `ADD NODE`), one row with no columns feeds it.
+    /// A graph write. `tables` are the catalog tables it names: the written table or tables first, in the
+    /// order of the write's table indexes, then, for `CONNECT`, its source's and destination's node tables.
     GraphWrite {
         graph: Arc<PropertyGraph>,
         write: GraphWrite,
+        tables: Vec<Arc<Table>>,
     },
     /// The pipe's `CREATE TABLE`: the input's rows go into the new table.
     CreateTableAs {

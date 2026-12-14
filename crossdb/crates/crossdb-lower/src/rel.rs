@@ -125,7 +125,6 @@ impl Lowerer<'_> {
                 recursive: true, ..
             } => self.recursive(r, rel),
             RelOp::Unnest { ordinality, outer } => self.unnest(rel, *ordinality, *outer),
-            RelOp::Let => self.extend(rel),
             RelOp::Pivot { aggs, group } => self.pivot(rel, *aggs, group),
             RelOp::Unpivot {
                 include_nulls,
@@ -151,24 +150,44 @@ impl Lowerer<'_> {
                 Ok((p, vec![]))
             }
             RelOp::If => self.choose(rel),
-            RelOp::JsonTable(d) => self.json_table(rel, d),
             RelOp::Insert { table, columns } => self.insert(rel, table, columns),
             RelOp::Update { table, set } => self.update(rel, table, set),
             RelOp::Delete { table } => self.delete(rel, table),
             RelOp::Truncate { table } => self.truncate(rel, table),
             RelOp::Merge { table, on, whens } => self.merge(rel, table, *on, whens),
-            RelOp::Match {
+            RelOp::Upsert {
+                table,
+                columns,
+                key,
+            } => self.upsert(rel, table, columns, key),
+            RelOp::NodeScan {
                 graph,
-                elements,
-                pattern,
+                node,
                 optional,
-            } => self.match_rel(r, rel, graph, elements, pattern, *optional),
-            RelOp::GraphChange {
+            } => self.node_scan(r, rel, graph, node, *optional),
+            RelOp::Expand {
                 graph,
-                action,
-                items,
-                detach,
-            } => self.graph_change(rel, graph, *action, items, *detach),
+                from,
+                edge,
+                via,
+                edge_where,
+                to,
+                to_node,
+                optional,
+            } => self.expand(
+                r,
+                rel,
+                graph,
+                (*from, edge, *via, *edge_where),
+                (*to, to_node),
+                *optional,
+            ),
+            RelOp::PathSearch { graph, .. } => self.path_search(r, rel, graph),
+            RelOp::GraphWrite {
+                graph,
+                write,
+                tables,
+            } => self.graph_write(rel, graph, write, tables),
             other => Err(internal(
                 span,
                 format!("lowering {} isn't built yet", op_word(other)),
@@ -589,9 +608,17 @@ impl Lowerer<'_> {
             cols.push(item.col);
             out.push(item);
         }
+        // A change's target row id passes through every projection over its scan, up to the change.
+        let mut through = cols.clone();
+        for r in self.rowids.clone() {
+            if visible.contains(r) && !through.contains(&r) {
+                out.push(OutItem { col: r, expr: None });
+                through.push(r);
+            }
+        }
         // A projection that passes its input's columns through in order is the input: a pipe's `FROM` and
-        // `SELECT *` add none, so a pipe query prints as its SQL equivalent does (decision 21).
-        if out.iter().all(|o| o.expr.is_none()) && cols == self.outputs(input) {
+        // `SELECT *` add none.
+        if out.iter().all(|o| o.expr.is_none()) && through == self.outputs(input) {
             return Ok((input, cols));
         }
         let n = self.node(Op::Project { out }, vec![input], span)?;

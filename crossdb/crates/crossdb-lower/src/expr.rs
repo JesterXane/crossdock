@@ -3,9 +3,9 @@
 //! whose expression holds them (decisions 9 and 38).
 
 use crossdb_bind::bound::{
-    self, DocPath, DocStep, ExprId as BExpr, ExprKind, JsonDetail, JsonOn, Op as BOp, SubqueryKind,
+    self, DocPath, DocStep, ExprId as BExpr, ExprKind, Op as BOp, SubqueryKind,
 };
-use crossdb_crossql::lex::{Dialect, lex_script};
+use crossdb_crossql::lex::lex_script;
 use crossdb_crossql::literal;
 use crossdb_crossql::token::Tok;
 use crossdb_ir::expr::{Arg, PathStep};
@@ -81,6 +81,10 @@ impl Lowerer<'_> {
             }
             ExprKind::Column { rel, index, .. } => {
                 let c = self.rel_col(*rel, *index, x.span)?;
+                self.add(Expr::Col(c), e)
+            }
+            ExprKind::Local { rel, index } => {
+                let c = self.local_col(*rel, *index, x.span)?;
                 self.add(Expr::Col(c), e)
             }
             ExprKind::Current => {
@@ -318,7 +322,6 @@ impl Lowerer<'_> {
             BOp::IsTrue => simple(F::IsTrue),
             BOp::IsFalse => simple(F::IsFalse),
             BOp::IsUnknown => simple(F::IsUnknown),
-            BOp::IsDirected => simple(F::IsDirected),
             BOp::IsSourceOf => simple(F::IsSourceOf),
             BOp::IsDestinationOf => simple(F::IsDestinationOf),
             BOp::IsAncestorOf => simple(F::IsAncestor),
@@ -336,7 +339,6 @@ impl Lowerer<'_> {
             BOp::Row => simple(F::Row),
             BOp::Array => simple(F::Array),
             BOp::List => simple(F::List),
-            BOp::Path => simple(F::Path),
             BOp::Between { symmetric } => simple(if *symmetric {
                 F::BetweenSymmetric
             } else {
@@ -363,20 +365,9 @@ impl Lowerer<'_> {
                     };
                     return self.call(f, Type::Boolean, a, e);
                 }
-                BOp::IsJson { kind, unique } => {
-                    let mut a = self.exprs(args, input)?;
-                    a.push(Arg::Word(
-                        kind.as_deref().unwrap_or("VALUE").to_ascii_lowercase(),
-                    ));
-                    if *unique {
-                        a.push(Arg::Word("unique".into()));
-                    }
-                    self.call(F::IsJson, Type::Boolean, a, e)?
-                }
-                BOp::Labeled(text) => {
-                    let mut a = self.exprs(args, input)?;
-                    a.push(Arg::Name(text.clone()));
-                    self.call(F::IsLabeled, Type::Boolean, a, e)?
+                BOp::Labeled(tree) => {
+                    let x = self.expr_opt(args[0], input)?;
+                    self.labeled(x, tree, e)?
                 }
                 BOp::IsTyped(t) => {
                     let mut a = self.exprs(args, input)?;
@@ -439,9 +430,6 @@ impl Lowerer<'_> {
                         }
                     };
                     self.add(x, e)?
-                }
-                BOp::Json { name, detail } => {
-                    self.json(name, detail, args, ty.clone(), e, input)?
                 }
                 BOp::Typed { value, .. } => {
                     let text = value
@@ -571,151 +559,6 @@ impl Lowerer<'_> {
         Ok(out)
     }
 
-    /// `ON EMPTY` / `ON ERROR` as an option group.
-    fn json_on(
-        &mut self,
-        group: &str,
-        on: Option<JsonOn>,
-        input: &mut Option<NodeId>,
-    ) -> Result<Option<Arg>> {
-        let Some(on) = on else {
-            return Ok(None);
-        };
-        let words = match on {
-            JsonOn::Error => vec![Arg::Word("error".into())],
-            JsonOn::Null => vec![Arg::Word("null".into())],
-            JsonOn::EmptyArray => vec![Arg::Word("empty_array".into())],
-            JsonOn::EmptyObject => vec![Arg::Word("empty_object".into())],
-            JsonOn::True => vec![Arg::Word("true".into())],
-            JsonOn::False => vec![Arg::Word("false".into())],
-            JsonOn::Unknown => vec![Arg::Word("unknown".into())],
-            JsonOn::Default(d) => vec![
-                Arg::Word("default".into()),
-                Arg::Expr(self.expr_opt(d, input)?),
-            ],
-        };
-        Ok(Some(Arg::Group(group.into(), words)))
-    }
-
-    /// A value argument of `JSON_OBJECT` or `JSON_ARRAY`: `format_json(v)` when written with `FORMAT JSON`.
-    fn json_arg(&mut self, x: BExpr, d: &JsonDetail, input: &mut Option<NodeId>) -> Result<Arg> {
-        let v = self.expr_opt(x, input)?;
-        if d.format_json.contains(&x) {
-            let t = self.ty(x);
-            return Ok(Arg::Expr(self.call(
-                Func::FormatJson,
-                t,
-                vec![Arg::Expr(v)],
-                x,
-            )?));
-        }
-        Ok(Arg::Expr(v))
-    }
-
-    fn json(
-        &mut self,
-        name: &str,
-        d: &JsonDetail,
-        args: &[BExpr],
-        ty: Type,
-        e: BExpr,
-        input: &mut Option<NodeId>,
-    ) -> Result<ExprId> {
-        let span = self.bexpr(e).span;
-        match name {
-            "JSON_VALUE" | "JSON_QUERY" | "JSON_EXISTS" => {
-                let mut a = vec![
-                    Arg::Expr(self.expr_opt(args[0], input)?),
-                    Arg::Expr(self.expr_opt(args[1], input)?),
-                ];
-                if d.format_json.contains(&args[0]) {
-                    a.push(Arg::Word("format_json".into()));
-                }
-                for (n, x) in d.passing.iter().zip(&args[2..]) {
-                    let v = self.expr_opt(*x, input)?;
-                    a.push(Arg::Group(
-                        "passing".into(),
-                        vec![Arg::Name(n.clone()), Arg::Expr(v)],
-                    ));
-                }
-                if name == "JSON_QUERY" {
-                    if let Some(w) = &d.wrapper {
-                        a.push(Arg::Group(
-                            "wrapper".into(),
-                            vec![Arg::Word(w.to_ascii_lowercase())],
-                        ));
-                    }
-                    if let Some(k) = d.keep_quotes {
-                        let w = if k { "keep" } else { "omit" };
-                        a.push(Arg::Group("quotes".into(), vec![Arg::Word(w.into())]));
-                    }
-                }
-                if name != "JSON_EXISTS"
-                    && let Some(g) = self.json_on("on_empty", d.on_empty, input)?
-                {
-                    a.push(g);
-                }
-                if let Some(g) = self.json_on("on_error", d.on_error, input)? {
-                    a.push(g);
-                }
-                let f = match name {
-                    "JSON_VALUE" => Func::JsonValue,
-                    "JSON_QUERY" => Func::JsonQuery,
-                    _ => Func::JsonExists,
-                };
-                self.call(f, ty, a, e)
-            }
-            "JSON_OBJECT" => {
-                let mut a = Vec::new();
-                for x in args {
-                    a.push(self.json_arg(*x, d, input)?);
-                }
-                // NULL ON NULL is JSON_OBJECT's default (ISO/IEC 9075-2; PostgreSQL's JSON functions agree).
-                let w = if d.null_on_null.unwrap_or(true) {
-                    "null_on_null"
-                } else {
-                    "absent_on_null"
-                };
-                a.push(Arg::Word(w.into()));
-                if d.unique_keys == Some(true) {
-                    a.push(Arg::Word("unique".into()));
-                }
-                self.call(Func::JsonObject, ty, a, e)
-            }
-            "JSON_ARRAY" => {
-                let mut a = Vec::new();
-                for x in args {
-                    a.push(self.json_arg(*x, d, input)?);
-                }
-                // ABSENT ON NULL is JSON_ARRAY's default.
-                let w = if d.null_on_null.unwrap_or(false) {
-                    "null_on_null"
-                } else {
-                    "absent_on_null"
-                };
-                a.push(Arg::Word(w.into()));
-                self.call(Func::JsonArray, ty, a, e)
-            }
-            "JSON_SERIALIZE" | "JSON_SCALAR" => {
-                let a = vec![self.json_arg(args[0], d, input)?];
-                let f = if name == "JSON_SCALAR" {
-                    Func::JsonScalar
-                } else {
-                    Func::JsonSerialize
-                };
-                self.call(f, ty, a, e)
-            }
-            "JSON" => {
-                let mut a = vec![Arg::Expr(self.expr_opt(args[0], input)?)];
-                if d.unique_keys == Some(true) {
-                    a.push(Arg::Word("unique".into()));
-                }
-                self.call(Func::JsonParse, ty, a, e)
-            }
-            _ => Err(internal(span, format!("{name} outside an Aggregate"))),
-        }
-    }
-
     /// An aggregate call as `Aggregate`'s `aggs` (or a `Pivot` cell) writes it, defining `col`.
     pub fn agg_call(&mut self, e: BExpr, col: ColId, input: &mut NodeId) -> Result<AggCall> {
         let x = self.bexpr(e).clone();
@@ -746,42 +589,6 @@ impl Lowerer<'_> {
                     args: a,
                     distinct: *distinct,
                     filter,
-                    order,
-                })
-            }
-            ExprKind::Op {
-                op: BOp::Json { name, detail },
-                args,
-                ..
-            } if matches!(*name, "JSON_OBJECTAGG" | "JSON_ARRAYAGG") => {
-                let n = if *name == "JSON_OBJECTAGG" { 2 } else { 1 };
-                let mut a = Vec::new();
-                let mut o = Some(*input);
-                for x in &args[..n] {
-                    a.push(self.json_arg(*x, detail, &mut o)?);
-                }
-                *input = o.expect("an aggregate's input");
-                let objectagg = *name == "JSON_OBJECTAGG";
-                let null_on_null = detail.null_on_null.unwrap_or(objectagg);
-                a.push(Arg::Word(
-                    if null_on_null {
-                        "null_on_null"
-                    } else {
-                        "absent_on_null"
-                    }
-                    .into(),
-                ));
-                if objectagg && detail.unique_keys == Some(true) {
-                    a.push(Arg::Word("unique".into()));
-                }
-                let keys: Vec<&bound::SortKey> = detail.order_by.iter().collect();
-                let order = self.sort_keys(&keys, input)?;
-                Ok(AggCall {
-                    col,
-                    func: name.to_ascii_lowercase(),
-                    args: a,
-                    distinct: false,
-                    filter: None,
                     order,
                 })
             }
@@ -844,8 +651,7 @@ impl Lowerer<'_> {
         let toks = self.tokens(text);
         match toks.first().map(|t| t.0) {
             Some(Tok::BinaryString) => {
-                let parts: Vec<&str> = toks.iter().map(|t| t.1).collect();
-                let bytes = literal::binary(parts)
+                let bytes = literal::binary(first.trim_end())
                     .map_err(|_| internal(x.span, "a binary string the binder accepted"))?;
                 if ty == Type::Binary {
                     self.lit(ty, Some(Value::Binary(bytes)), e)
@@ -854,7 +660,7 @@ impl Lowerer<'_> {
                     self.add(Expr::Cast { arg: b, ty }, e)
                 }
             }
-            Some(Tok::String | Tok::NationalString | Tok::UnicodeString) => {
+            Some(Tok::String | Tok::UnicodeString) => {
                 let s = self.string_value(text, x.span)?;
                 self.typed_value(&ty, &s, e)
             }
@@ -867,22 +673,16 @@ impl Lowerer<'_> {
 
     /// The tokens of a literal's text, with their text.
     fn tokens<'t>(&self, text: &'t str) -> Vec<(Tok, &'t str)> {
-        let d = if self.gql {
-            Dialect::Gql
-        } else {
-            Dialect::CrossQl1
-        };
-        lex_script(text, d)
+        lex_script(text)
             .into_iter()
             .filter(|t| t.kind != Tok::Eof)
             .map(|t| (t.kind, t.span.text(text)))
             .collect()
     }
 
-    /// The value of a string literal's text (one or more adjacent parts).
+    /// The value of a string literal's text.
     pub fn string_value(&self, text: &str, span: crate::Span) -> Result<String> {
-        let toks = self.tokens(text);
-        literal::string_parts(toks.iter().map(|t| t.1), self.gql)
+        literal::string(text.trim())
             .map_err(|_| internal(span, "a string the binder accepted doesn't decode"))
     }
 

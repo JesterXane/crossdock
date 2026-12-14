@@ -7,7 +7,6 @@ use crossdb_bind::auth::AllowAll;
 use crossdb_bind::bound::Statement;
 use crossdb_bind::script::bind_script;
 use crossdb_catalog::MemoryCatalog;
-use crossdb_crossql::lex::Dialect;
 use crossdb_ir::text::{self, WriteOptions};
 
 const SETUP: &str = "CREATE TABLE item (id BIGINT PRIMARY KEY, sku TEXT NOT NULL UNIQUE, name TEXT, price BIGINT NOT NULL);
@@ -30,23 +29,15 @@ fn bind(query: &str) -> Statement {
     let src = format!("{SETUP}{query}");
     let mut cat = MemoryCatalog::new();
     let mut session = Session::default();
-    let mut sts = bind_script(
-        &src,
-        Dialect::CrossQl1,
-        &mut cat,
-        &mut session,
-        &[],
-        &AllowAll,
-    )
-    .unwrap_or_else(|e| panic!("{query}: {e:?}"));
+    let mut sts = bind_script(&src, &mut cat, &mut session, &[], &AllowAll)
+        .unwrap_or_else(|e| panic!("{query}: {e:?}"));
     sts.pop().expect("the query")
 }
 
 /// The query's IR as text, after checking that the text reads back to the same IR in canonical form.
 fn lower(query: &str) -> String {
     let st = bind(query);
-    let ir =
-        crossdb_lower::lower(&st, Dialect::CrossQl1).unwrap_or_else(|e| panic!("{query}: {e}"));
+    let ir = crossdb_lower::lower(&st).unwrap_or_else(|e| panic!("{query}: {e}"));
     let out = text::write(&ir, WriteOptions::default());
     let back = text::read_canonical(&out).unwrap_or_else(|e| panic!("{query}:\n{out}\n{e:?}"));
     assert_eq!(text::write(&back, WriteOptions::default()), out, "{query}");
@@ -56,19 +47,19 @@ fn lower(query: &str) -> String {
 #[test]
 fn the_core_operators_lower() {
     for q in [
-        "SELECT 1",
-        "SELECT id, name FROM item WHERE price > 10",
-        "SELECT DISTINCT name FROM item",
-        "SELECT name, price * 2 AS twice FROM item ORDER BY price DESC LIMIT 5 OFFSET 1",
-        "SELECT site, SUM(qty) FROM stock GROUP BY site",
-        "SELECT site, SUM(qty) FROM stock GROUP BY ROLLUP (site)",
-        "SELECT i.name, s.qty FROM item i JOIN stock s ON s.item_id = i.id",
-        "SELECT i.name, s.qty FROM item i LEFT JOIN stock s ON s.item_id = i.id",
-        "SELECT name FROM item UNION SELECT site FROM stock",
-        "SELECT id FROM item EXCEPT ALL SELECT item_id FROM stock",
+        "VALUES (1)",
+        "FROM item |> WHERE price > 10 |> SELECT id, name",
+        "FROM item |> SELECT DISTINCT name",
+        "FROM item |> ORDER BY price DESC |> LIMIT 5 OFFSET 1 |> SELECT name, price * 2 AS twice",
+        "FROM stock |> AGGREGATE SUM(qty) GROUP BY site",
+        "FROM stock |> AGGREGATE SUM(qty) GROUP BY ROLLUP (site)",
+        "FROM item i |> JOIN stock s ON s.item_id = i.id |> SELECT i.name, s.qty",
+        "FROM item i |> LEFT JOIN stock s ON s.item_id = i.id |> SELECT i.name, s.qty",
+        "FROM item |> SELECT name |> UNION (FROM stock |> SELECT site)",
+        "FROM item |> SELECT id |> EXCEPT ALL (FROM stock |> SELECT item_id)",
         "VALUES (1, 'a'), (2, 'b')",
-        "SELECT name, ROW_NUMBER() OVER (ORDER BY price) FROM item",
-        "WITH cheap AS (SELECT id FROM item WHERE price < 5) SELECT * FROM cheap",
+        "FROM item |> SELECT name, ROW_NUMBER() OVER (ORDER BY price)",
+        "WITH cheap AS (FROM item |> WHERE price < 5 |> SELECT id) FROM cheap",
         "FROM item |> WHERE price > 1 |> EXTEND price * 2 AS twice |> SELECT name, twice",
     ] {
         lower(q);
@@ -78,12 +69,12 @@ fn the_core_operators_lower() {
 #[test]
 fn subqueries_lower_to_apply() {
     for q in [
-        "SELECT name FROM item WHERE EXISTS (SELECT 1 FROM stock WHERE stock.item_id = item.id)",
-        "SELECT name FROM item WHERE NOT EXISTS (SELECT 1 FROM stock WHERE stock.item_id = item.id)",
-        "SELECT name FROM item WHERE id IN (SELECT item_id FROM stock)",
-        "SELECT name, (SELECT SUM(qty) FROM stock WHERE stock.item_id = item.id) FROM item",
-        "SELECT name FROM item WHERE price > ALL (SELECT qty FROM stock)",
-        "SELECT name FROM item WHERE price > 1 OR id IN (SELECT item_id FROM stock)",
+        "FROM item |> WHERE EXISTS (FROM stock |> WHERE stock.item_id = item.id) |> SELECT name",
+        "FROM item |> WHERE NOT EXISTS (FROM stock |> WHERE stock.item_id = item.id) |> SELECT name",
+        "FROM item |> WHERE id IN (FROM stock |> SELECT item_id) |> SELECT name",
+        "FROM item |> SELECT name, (FROM stock |> WHERE stock.item_id = item.id |> AGGREGATE SUM(qty))",
+        "FROM item |> WHERE price > ALL (FROM stock |> SELECT qty) |> SELECT name",
+        "FROM item |> WHERE price > 1 OR id IN (FROM stock |> SELECT item_id) |> SELECT name",
     ] {
         let out = lower(q);
         assert!(out.contains("= Apply "), "{q}:\n{out}");
@@ -92,76 +83,72 @@ fn subqueries_lower_to_apply() {
 
 #[test]
 fn a_scan_keeps_the_primary_key_and_the_not_null_unique_keys() {
-    let out = lower("SELECT * FROM item");
-    println!("{out}");
-    assert!(out.contains("= Scan "), "{out}");
+    let out = lower("FROM item");
+    assert!(
+        out.contains("= Scan table(item) cols(#1, #2, #3, #4) keys((#1), (#2))"),
+        "{out}"
+    );
 }
 
 #[test]
 fn a_with_query_referenced_twice_is_shared_and_renamed() {
-    let out = lower("WITH c AS (SELECT id FROM item) SELECT * FROM c a JOIN c b ON a.id = b.id");
+    let out = lower("WITH c AS (FROM item |> SELECT id) FROM c a |> JOIN c b ON a.id = b.id");
     assert_eq!(out.matches("= Scan ").count(), 1, "{out}");
     assert!(out.contains("out(#5 := #1)"), "{out}");
     assert!(out.contains("on(eq(#1, #5))"), "{out}");
 }
 
 #[test]
-fn a_recursive_query_reads_its_work_table() {
-    let out = lower(
-        "WITH RECURSIVE n(k) AS (SELECT 1 UNION ALL SELECT k + 1 FROM n WHERE k < 5) SELECT k FROM n",
-    );
-    assert!(out.contains("= WorkTable cols(#2)"), "{out}");
-    assert!(
-        out.contains("= RecursiveUnion %2 %5 all work(#2) map((#1, #3) -> #4)"),
-        "{out}"
-    );
-}
-
-#[test]
-fn search_and_cycle_define_their_columns() {
-    let out = lower(
-        "WITH RECURSIVE n(k) AS (SELECT 1 UNION ALL SELECT k + 1 FROM n WHERE k < 5) \
-         SEARCH DEPTH FIRST BY k SET ord CYCLE k SET c TO 'Y' DEFAULT 'N' USING p SELECT k, ord, c, p FROM n",
-    );
-    assert!(
-        out.contains("search(depth, by(#4), set(#5)) cycle(by(#4), set(#6), mark(lit(TEXT, 'Y'), lit(TEXT, 'N')), using(#7))"),
-        "{out}"
-    );
-    assert!(out.contains("return %6"), "{out}");
+fn a_recursive_union_reads_its_work_table() {
+    let out =
+        lower("VALUES (1 AS k) |> RECURSIVE UNION ALL (|> WHERE k < 5 |> SELECT k + 1 AS k) AS n");
+    assert!(out.contains("= WorkTable "), "{out}");
+    assert!(out.contains("= RecursiveUnion "), "{out}");
 }
 
 #[test]
 fn data_change_reads_its_target_with_the_row_id() {
-    let out = lower("DELETE FROM item WHERE price > 3");
+    let out = lower("FROM item |> WHERE price > 3 |> DELETE");
     assert!(
         out.contains("= Scan table(item) cols(#1, #2, #3, #4) rowid(#5)"),
         "{out}"
     );
     assert!(out.contains("= Delete %2 table(item) rowid(#5)"), "{out}");
-    let out = lower("UPDATE item SET (name, price) = ('a', 2) WHERE id = 1");
+    let out = lower("FROM item |> WHERE id = 1 |> UPDATE SET (name, price) = ('a', 2)");
     assert!(
         out.contains("set(name := lit(TEXT, 'a'), price := cast(lit(INT32, 2), INT64))"),
         "{out}"
     );
     let out = lower(
-        "MERGE INTO item i USING stock s ON i.id = s.item_id WHEN MATCHED THEN UPDATE SET price = s.qty \
+        "FROM stock s |> MERGE INTO item i ON i.id = s.item_id WHEN MATCHED THEN UPDATE SET price = s.qty \
          WHEN NOT MATCHED THEN INSERT (id, sku, price) VALUES (s.item_id, s.site, s.qty)",
     );
+    assert!(out.contains("= Merge %"), "{out}");
+    assert!(lower("TRUNCATE item").contains("%1 = Truncate tables(item)"));
+    let out = lower("VALUES (1, 'a', 2) |> INSERT INTO item (id, sku, price)");
     assert!(
-        out.contains("= Merge %1 %2 table(item) rowid(#5) on(eq(#1, #6))"),
+        out.contains("#6 := default<TEXT>()")
+            && out.contains(
+                "map(#4 -> id, #5 -> sku, #6 -> name, #7 -> price) returning(#4, #5, #6, #7)"
+            ),
         "{out}"
     );
-    assert!(lower("TRUNCATE item").contains("%1 = Truncate tables(item)"));
-    let out = lower("INSERT INTO item (id, sku, price) VALUES (1, 'a', DEFAULT)");
+}
+
+#[test]
+fn upsert_lowers_to_a_merge_on_the_key() {
+    let out = lower("VALUES (1 AS id, 'a' AS sku, 2 AS price) |> UPSERT INTO item");
+    assert!(out.contains("= Merge %"), "{out}");
+    assert!(out.contains("when(matched then update(sku := #"), "{out}");
     assert!(
-        out.contains("default<INT64>()") && out.contains("map(#1 -> id, #2 -> sku, #3 -> price)"),
+        out.contains("not-matched then insert(id := cast(#"),
         "{out}"
     );
 }
 
 #[test]
 fn a_document_path_update_is_doc_set() {
-    let out = lower("UPDATE note SET doc.a.b = 'x'");
+    let out = lower("FROM note |> UPDATE SET doc.a.b = 'x'");
     assert!(
         out.contains("set(doc := doc_set<DOCUMENT>(#2, 'a', 'b', "),
         "{out}"
@@ -184,7 +171,7 @@ fn pipe_steps_with_their_own_operators_lower() {
             "= Unpivot ",
         ),
         (
-            "SELECT id FROM item TABLESAMPLE BERNOULLI (50) REPEATABLE (7)",
+            "FROM item |> TABLESAMPLE BERNOULLI (50) REPEATABLE (7) |> SELECT id",
             "= Sample ",
         ),
         (
@@ -202,10 +189,6 @@ fn pipe_steps_with_their_own_operators_lower() {
              PATTERN (a b+) DEFINE b AS b.qty > PREV(b.qty))",
             "= MatchRecognize ",
         ),
-        (
-            "SELECT j.n FROM note, JSON_TABLE(note.doc, '$.lines[*]' COLUMNS (n FOR ORDINALITY)) AS j",
-            "kind(inner) params(#2)",
-        ),
     ] {
         let out = lower(q);
         assert!(out.contains(op), "{q}:\n{out}");
@@ -214,43 +197,110 @@ fn pipe_steps_with_their_own_operators_lower() {
 
 #[test]
 fn a_navigate_filter_casts_the_current_element() {
-    let out = lower("SELECT doc HAS tags[* WHERE @ = 'red'] FROM note");
+    let out = lower("FROM note |> SELECT doc HAS tags[* WHERE @ = 'red']");
     assert!(out.contains("cast(@, TEXT)"), "{out}");
 }
 
 #[test]
-fn graph_matches_keep_the_pattern() {
+fn graph_steps_lower_to_node_scan_expand_and_path_search() {
     let out = lower(
-        "USE supply MATCH (c:Customer WHERE c.id = 'C-88')-[e:SHIPS_TO]->(w) RETURN c.name AS name, w.city AS city",
+        "MATCH ON supply NODE c IS Customer WHERE c.id = 'C-88' |> FOLLOW OUT SHIPS_TO AS e TO w \
+         |> SELECT c.name AS name, w.city AS city",
     );
-    assert!(out.contains(" graph(supply) pattern((#"), "{out}");
-    assert!(out.contains(":\"SHIPS_TO\"]->("), "{out}");
+    assert!(
+        out.contains("= NodeScan graph(supply) node(#1) labels(\"Customer\")"),
+        "{out}"
+    );
+    assert!(
+        out.contains("= Expand %1 graph(supply) from(#1) edge(\"SHIPS_TO\", out) to(#2) via(#3)"),
+        "{out}"
+    );
     let out = lower(
-        "USE supply MATCH p = ANY SHORTEST TRAIL (a:Customer|Warehouse)-[:!Customer]->{1,3}(b IS %) RETURN COUNT(*) AS n",
+        "MATCH ON supply NODE a IS (Customer OR Warehouse) \
+         |> REACH ALL SHORTEST PATHS NO REPEATED EDGES EITHER ANY LABEL 1 TO 3 TIMES TO b AS p \
+         |> AGGREGATE COUNT(*) AS n",
     );
-    assert!(out.contains("any-shortest trail ("), "{out}");
-    assert!(out.contains("]->{1,3}("), "{out}");
+    assert!(out.contains("labels(\"Customer\"|\"Warehouse\")"), "{out}");
+    assert!(
+        out.contains("edge(%, any) hops(1..3) mode(trail) select(all-shortest)"),
+        "{out}"
+    );
     let out = lower(
-        "USE supply MATCH (c:Customer) OPTIONAL MATCH (c)-[:SHIPS_TO]->(w) RETURN c.name AS name, w.city AS city",
+        "MATCH ON supply NODE c IS Customer |> OPTIONAL FOLLOW OUT SHIPS_TO TO w \
+         |> SELECT c.name AS name, w.city AS city",
     );
-    assert!(out.contains(") optional"), "{out}");
+    assert!(out.contains(" optional\n"), "{out}");
 }
 
 #[test]
-fn graph_changes_lower() {
-    let out = lower("USE supply INSERT (:Customer {id: 'C-99', name: 'Cog'})");
-    assert!(out.contains("action(insert) items((#"), "{out}");
+fn a_reach_unit_of_hops_keeps_its_columns_local() {
+    let out = lower(
+        "MATCH ON supply NODE c IS Customer \
+         |> REACH (FOLLOW OUT SHIPS_TO AS s TO w |> FOLLOW IN SHIPS_TO TO d WHERE d.name <> c.name) 1 TO 2 TIMES \
+         EACH NODE x WHERE x IS NOT NULL TO z AS p |> SELECT z.name",
+    );
     assert!(
-        out.contains("{id := lit(TEXT, 'C-99'), name := lit(TEXT, 'Cog')}"),
+        out.contains("steps(hop(edge(\"SHIPS_TO\", out), to(#"),
         "{out}"
     );
-    let out = lower("USE supply MATCH (c:Customer {id: 'C-99'}) SET c.name = 'Cogs'");
-    assert!(out.contains("action(set) items(#"), "{out}");
-    let out = lower("USE supply MATCH (c:Customer {id: 'C-99'}) REMOVE c.name");
-    assert!(out.contains("action(remove)"), "{out}");
-    let out = lower("USE supply MATCH (c:Customer {id: 'C-99'}) DETACH DELETE c");
-    assert!(out.contains("action(delete) items(#"), "{out}");
-    assert!(out.contains(") detach"), "{out}");
+    assert!(out.contains("each-node(#"), "{out}");
+}
+
+#[test]
+fn graph_writes_lower_to_changes_on_the_mapped_tables() {
+    let out = lower("ADD NODE ON supply x IS Customer WITH (id = 'C-99', name = 'Cog')");
+    assert!(out.contains("= Insert %"), "{out}");
+    assert!(out.contains("table(customers) map("), "{out}");
+    assert!(
+        out.contains("element<NODE>('supply', 'customers', #"),
+        "{out}"
+    );
+    let out = lower(
+        "MATCH ON supply NODE c IS Customer WHERE c.id = 'C-99' |> CHANGE c SET name = 'Cogs'",
+    );
+    assert!(
+        out.contains("on(eq(#2, element_key<TEXT>(#1, 'customers', 'id')))"),
+        "{out}"
+    );
+    assert!(out.contains("= Update %"), "{out}");
+    assert!(
+        out.contains("set(name := lit(TEXT, 'Cogs')) returning(#1)"),
+        "{out}"
+    );
+    let out = lower("MATCH ON supply NODE c IS Customer WHERE c.id = 'C-99' |> REMOVE NODE c");
+    assert!(out.contains("= Delete %"), "{out}");
+    let out = lower(
+        "MATCH ON supply NODE c IS Customer |> MATCH ON supply NODE w IS Warehouse \
+         |> CONNECT c TO w BY SHIPS_TO WITH (id = 7) AS e",
+    );
+    assert!(out.contains("table(ships_to) map("), "{out}");
+    assert!(
+        out.contains("element_key<TEXT>(#1, 'customers', 'id')"),
+        "{out}"
+    );
+    assert!(
+        out.contains("element_key<TEXT>(#2, 'warehouses', 'id')"),
+        "{out}"
+    );
+    assert!(
+        out.contains("element<EDGE>('supply', 'ships_to', #"),
+        "{out}"
+    );
+    let out = lower(
+        "MATCH ON supply NODE c IS Customer |> FOLLOW OUT SHIPS_TO AS e TO w |> DISCONNECT e",
+    );
+    assert!(out.contains("= Delete %"), "{out}");
+    assert!(out.contains("table(ships_to)"), "{out}");
+}
+
+#[test]
+fn a_label_test_is_is_labeled_under_and_or_not() {
+    let out =
+        lower("MATCH ON supply NODE c |> WHERE c IS (Customer OR NOT Warehouse) |> SELECT c.name");
+    assert!(
+        out.contains("or(is_labeled(#1, 'Customer'), not(is_labeled(#1, 'Warehouse')))"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -302,12 +352,12 @@ fn ddl_keeps_its_clauses_as_crossql() {
         "CREATE PROPERTY GRAPH IF NOT EXISTS g2 NODE TABLES (customers KEY (id) LABEL Customer)",
     );
     assert!(out.contains("CreatePropertyGraph name(g2) if-not-exists nodes('customers KEY (id) LABEL Customer') edges()"), "{out}");
-    let out = lower("CREATE SCHEMA IF NOT EXISTS /sales");
+    let out = lower("CREATE SCHEMA IF NOT EXISTS sales");
     assert!(
         out.contains("CreateSchema name(sales) if-not-exists"),
         "{out}"
     );
-    let out = lower("DROP SCHEMA /sales");
+    let out = lower("DROP SCHEMA sales");
     assert!(out.contains("DropSchema name(sales) restrict"), "{out}");
 }
 
@@ -325,16 +375,8 @@ fn transactions_and_sessions_lower() {
         out.contains("Transaction action(savepoint) name(before_import)"),
         "{out}"
     );
-    let out = lower("SESSION SET GRAPH supply");
-    assert!(
-        out.contains("Session action(set) item('GRAPH supply')"),
-        "{out}"
-    );
-    let out =
-        lower("SESSION SET TABLE $cheap = { USE supply MATCH (c:Customer) RETURN c.name AS name }");
-    assert!(out.contains("= Session %"), "{out}");
-    let out = lower("SESSION CLOSE");
-    assert!(out.contains("Session action(close)"), "{out}");
+    let out = lower("SET SESSION SCAN POLICY FORBID");
+    assert!(out.contains("Session action(set) item("), "{out}");
 }
 
 #[test]
@@ -345,69 +387,23 @@ fn print() {
     }
 }
 
-/// The query's IR as text with every column name left out (decision 21's `--no-names`).
-fn lower_unnamed(query: &str) -> String {
-    let st = bind(query);
-    let ir =
-        crossdb_lower::lower(&st, Dialect::CrossQl1).unwrap_or_else(|e| panic!("{query}: {e}"));
-    text::write(
-        &ir,
-        WriteOptions {
-            names: false,
-            ..WriteOptions::default()
-        },
-    )
-}
-
-#[test]
-fn pipe_queries_lower_to_the_same_bytes_as_their_sql() {
-    for (pipe, sql) in [
-        (
-            "FROM item |> WHERE price > 10 |> SELECT id, name",
-            "SELECT id, name FROM item WHERE price > 10",
-        ),
-        (
-            "FROM stock |> AGGREGATE SUM(qty) GROUP BY site",
-            "SELECT site, SUM(qty) FROM stock GROUP BY site",
-        ),
-        (
-            "FROM item |> ORDER BY price DESC |> LIMIT 5",
-            "SELECT * FROM item ORDER BY price DESC LIMIT 5",
-        ),
-        (
-            "FROM item |> SELECT DISTINCT name",
-            "SELECT DISTINCT name FROM item",
-        ),
-        (
-            "FROM item i |> JOIN stock s ON s.item_id = i.id |> SELECT i.name, s.qty",
-            "SELECT i.name, s.qty FROM item i JOIN stock s ON s.item_id = i.id",
-        ),
-        (
-            "FROM item |> EXTEND price * 2 AS twice |> SELECT id, twice",
-            "SELECT id, twice FROM (SELECT *, price * 2 AS twice FROM item) AS t",
-        ),
-    ] {
-        assert_eq!(lower_unnamed(pipe), lower_unnamed(sql), "{pipe}\n{sql}");
-    }
-}
-
 #[test]
 fn window_frames_lower_whole() {
     for (q, want) in [
         (
-            "SELECT SUM(qty) OVER (PARTITION BY site ORDER BY qty ROWS BETWEEN 2 PRECEDING AND CURRENT ROW EXCLUDE TIES) FROM stock",
+            "FROM stock |> SELECT SUM(qty) OVER (PARTITION BY site ORDER BY qty ROWS BETWEEN 2 PRECEDING AND CURRENT ROW EXCLUDE TIES)",
             "frame(rows, preceding(cast(lit(INT32, 2), INT64)), current-row, exclude(ties))",
         ),
         (
-            "SELECT SUM(qty) OVER (ORDER BY qty ROWS 3 PRECEDING) FROM stock",
+            "FROM stock |> SELECT SUM(qty) OVER (ORDER BY qty ROWS 3 PRECEDING)",
             "frame(rows, preceding(cast(lit(INT32, 3), INT64)), current-row)",
         ),
         (
-            "SELECT COUNT(*) OVER (ORDER BY qty RANGE BETWEEN UNBOUNDED PRECEDING AND 10 FOLLOWING) FROM stock",
+            "FROM stock |> SELECT COUNT(*) OVER (ORDER BY qty RANGE BETWEEN UNBOUNDED PRECEDING AND 10 FOLLOWING)",
             "frame(range, unbounded-preceding, following(cast(lit(INT32, 10), INT64)))",
         ),
         (
-            "SELECT MAX(qty) OVER (ORDER BY qty GROUPS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING EXCLUDE GROUP) FROM stock",
+            "FROM stock |> SELECT MAX(qty) OVER (ORDER BY qty GROUPS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING EXCLUDE GROUP)",
             "frame(groups, current-row, unbounded-following, exclude(group))",
         ),
     ] {

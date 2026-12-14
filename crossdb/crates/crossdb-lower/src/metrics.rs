@@ -23,7 +23,6 @@ use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use crossdb_bind::bound::{Kind, Statement};
-use crossdb_crossql::lex::Dialect;
 use crossdb_diag::error::Field;
 use crossdb_diag::metrics::{Descriptor, Histogram, MetricPoint, MetricValue, MetricsRegistry};
 use crossdb_ir::{Expr, Func, Ir, Op};
@@ -266,14 +265,9 @@ impl LowerMetrics {
 }
 
 /// Lowers as [`lower`] does, and records the call in `metrics` on shard `shard` (modulo the shard count).
-pub fn lower_observed(
-    st: &Statement,
-    dialect: Dialect,
-    metrics: &LowerMetrics,
-    shard: usize,
-) -> Result<Ir> {
+pub fn lower_observed(st: &Statement, metrics: &LowerMetrics, shard: usize) -> Result<Ir> {
     let start = Instant::now();
-    let r = lower(st, dialect);
+    let r = lower(st);
     let nanos = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
     let sizes = r
         .as_ref()

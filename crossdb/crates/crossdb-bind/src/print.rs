@@ -62,7 +62,7 @@ fn op_name(op: &RelOp) -> String {
         RelOp::PathSearch {
             graph, optional, ..
         } => format!("{}PathSearch {}", opt(*optional), graph.name),
-        RelOp::GraphWrite { graph, write } => format!(
+        RelOp::GraphWrite { graph, write, .. } => format!(
             "GraphWrite {} {}",
             match write {
                 GraphWrite::AddNode { .. } => "ADD NODE",

@@ -24,7 +24,6 @@ mod steps;
 use std::fmt;
 
 use crossdb_bind::bound::{self, Kind, RelId, Statement};
-use crossdb_crossql::lex::Dialect;
 use crossdb_crossql::span::Span;
 use crossdb_ir::op::QName;
 use crossdb_ir::{ColId, Column, Ir, IrError, NodeId, ParamId};
@@ -50,11 +49,10 @@ impl std::error::Error for LowerError {}
 
 pub type Result<T> = std::result::Result<T, LowerError>;
 
-/// Lowers `st`, bound from a statement read in `dialect` (GQL's strings take backslash escapes).
-pub fn lower(st: &Statement, dialect: Dialect) -> Result<Ir> {
+/// Lowers `st`.
+pub fn lower(st: &Statement) -> Result<Ir> {
     let mut l = Lowerer {
         st,
-        gql: dialect == Dialect::Gql,
         ir: Ir::new(),
         cols: vec![None; st.tree.rels.len()],
         nodes: vec![None; st.tree.rels.len()],
@@ -62,6 +60,8 @@ pub fn lower(st: &Statement, dialect: Dialect) -> Result<Ir> {
         params: Vec::new(),
         agg_cols: Vec::new(),
         in_pattern: false,
+        locals: Vec::new(),
+        rowids: Vec::new(),
     };
     l.params()?;
     let roots = match &st.kind {
@@ -87,7 +87,6 @@ pub fn lower(st: &Statement, dialect: Dialect) -> Result<Ir> {
 
 pub(crate) struct Lowerer<'a> {
     pub st: &'a Statement,
-    pub gql: bool,
     pub ir: Ir,
     /// Each bound relation's output columns, once lowered.
     pub cols: Vec<Option<Vec<ColId>>>,
@@ -101,6 +100,10 @@ pub(crate) struct Lowerer<'a> {
     pub agg_cols: Vec<(bound::ExprId, ColId)>,
     /// Lowering a MATCH_RECOGNIZE measure or condition: an aggregate is `pattern_agg` (DB 41 decision 51).
     pub in_pattern: bool,
+    /// Each `PathSearch`'s columns local to one repetition (decision 25am), by its bound relation.
+    pub locals: Vec<(RelId, Vec<ColId>)>,
+    /// The row id columns of change targets' scans: projections over a target pass them through.
+    pub rowids: Vec<ColId>,
 }
 
 impl<'a> Lowerer<'a> {

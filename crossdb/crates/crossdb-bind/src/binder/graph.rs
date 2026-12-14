@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use crossdb_catalog::{ElementTable, Ident, PropertyGraph};
+use crossdb_catalog::{ElementTable, Ident, PropertyGraph, Table};
 use crossdb_crossql::ast::{self, LabelExpr};
 use crossdb_crossql::span::Span;
 use crossdb_types::ty::Type;
@@ -958,6 +958,17 @@ impl Binder<'_> {
         Ok(hits[0])
     }
 
+    /// The catalog table behind element table `t`, or `CQ-NAME-0001`.
+    fn catalog_table(&self, t: &ElementTable, span: Span) -> Result<Arc<Table>> {
+        self.catalog.table(&t.table).ok_or_else(|| {
+            self.err(
+                Code::Name0001,
+                span,
+                format!("no table is named {}", t.table),
+            )
+        })
+    }
+
     /// The table column property `p` of element table `t` writes, or `CQ-NAME-0002`.
     fn property_column(&self, t: &ElementTable, p: &ast::Ident) -> Result<usize> {
         let f = ident(p);
@@ -986,13 +997,7 @@ impl Binder<'_> {
         t: &ElementTable,
         props: Option<&[(ast::Ident, ast::Id<ast::Expr>)]>,
     ) -> Result<(Vec<usize>, Vec<ExprId>)> {
-        let table = self.catalog.table(&t.table).ok_or_else(|| {
-            self.err(
-                Code::Name0001,
-                Span::default(),
-                format!("no table is named {}", t.table),
-            )
-        })?;
+        let table = self.catalog_table(t, Span::default())?;
         let mut columns = Vec::new();
         let mut values = Vec::new();
         for (p, v) in props.unwrap_or_default() {
@@ -1027,9 +1032,11 @@ impl Binder<'_> {
             vec![n.label.value.to_string()],
             false,
         ));
+        let tables = vec![self.catalog_table(&t, span)?];
         Ok(self.rel(
             RelOp::GraphWrite {
                 graph: g,
+                tables,
                 write: GraphWrite::AddNode {
                     table: k,
                     columns,
@@ -1143,9 +1150,27 @@ impl Binder<'_> {
                 false,
             ));
         }
+        let mut tables = vec![self.catalog_table(&e, span)?];
+        if let Some((src, dst)) = &e.endpoints {
+            for end in [src, dst] {
+                let v = g
+                    .vertices
+                    .iter()
+                    .find(|v| v.alias.matches(&end.vertex))
+                    .ok_or_else(|| {
+                        self.err(
+                            Code::Name0001,
+                            span,
+                            format!("graph {} has no node table {}", g.name, end.vertex),
+                        )
+                    })?;
+                tables.push(self.catalog_table(v, span)?);
+            }
+        }
         Ok(self.rel(
             RelOp::GraphWrite {
                 graph: g,
+                tables,
                 write: GraphWrite::Connect {
                     table: k,
                     from: f,
@@ -1206,9 +1231,11 @@ impl Binder<'_> {
             items.push((ident(p), x));
         }
         let cols = self.columns(rel).to_vec();
+        let cat = self.element_tables(&g, edge, &tables, span)?;
         Ok(self.rel(
             RelOp::GraphWrite {
                 graph: g,
+                tables: cat,
                 write: GraphWrite::Change {
                     var: k,
                     edge,
@@ -1221,6 +1248,20 @@ impl Binder<'_> {
             cols,
             span,
         ))
+    }
+
+    /// The catalog tables of graph `g`'s node or edge tables `idx`.
+    fn element_tables(
+        &self,
+        g: &PropertyGraph,
+        edge: bool,
+        idx: &[usize],
+        span: Span,
+    ) -> Result<Vec<Arc<Table>>> {
+        let list = if edge { &g.edges } else { &g.vertices };
+        idx.iter()
+            .map(|&i| self.catalog_table(&list[i], span))
+            .collect()
     }
 
     /// `DISCONNECT e` (`edge`) or `REMOVE NODE x` (decisions 24t, 24u).
@@ -1241,6 +1282,7 @@ impl Binder<'_> {
                 span,
             );
         }
+        let cat = self.element_tables(&g, edge, &tables, span)?;
         let write = if edge {
             GraphWrite::Disconnect { var: k, tables }
         } else {
@@ -1248,7 +1290,11 @@ impl Binder<'_> {
         };
         let cols = self.columns(rel).to_vec();
         Ok(self.rel(
-            RelOp::GraphWrite { graph: g, write },
+            RelOp::GraphWrite {
+                graph: g,
+                write,
+                tables: cat,
+            },
             vec![rel],
             vec![],
             cols,

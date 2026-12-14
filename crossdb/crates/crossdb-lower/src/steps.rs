@@ -2,13 +2,12 @@
 //! `UNPIVOT`, `MATCH_RECOGNIZE`, hierarchies, `TABLESAMPLE`, `ASSERT`, `DESCRIBE` and `JSON_TABLE`.
 
 use crossdb_bind::bound::{
-    self, ExprId as BExpr, ExprKind, JsonOn, JsonTableColumn, JsonTableDetail,
-    MatchRecognizeDetail, Op as BOp, RowsPerMatch as BRows, UnpivotGroup as BGroup,
+    self, ExprId as BExpr, ExprKind, MatchRecognizeDetail, RowsPerMatch as BRows,
+    UnpivotGroup as BGroup,
 };
 use crossdb_bind::functions::Kind as FnKind;
 use crossdb_ir::op::{
-    Behavior, JtCol, OutItem, PatternMode, PivotCell, Quotes, RowsPerMatch, SampleMethod, SortKey,
-    TableOnError, UnpivotGroup, Wrapper,
+    OutItem, PatternMode, PivotCell, RowsPerMatch, SampleMethod, SortKey, UnpivotGroup,
 };
 use crossdb_ir::{ColId, Expr, ExprId, NodeId, Op};
 use crossdb_types::document::Document;
@@ -30,10 +29,6 @@ impl Lowerer<'_> {
                 over: None,
                 ..
             } => function.kind == FnKind::Aggregate,
-            ExprKind::Op {
-                op: BOp::Json { name, .. },
-                ..
-            } => matches!(*name, "JSON_OBJECTAGG" | "JSON_ARRAYAGG"),
             _ => false,
         }
     }
@@ -448,117 +443,6 @@ impl Lowerer<'_> {
             span,
         )?;
         Ok((n, cols))
-    }
-
-    /// `JSON_TABLE` (decision 28). A context that reads another source's columns makes it the inner side of the
-    /// `Apply` its `LATERAL` join lowers to.
-    pub(crate) fn json_table(
-        &mut self,
-        rel: &bound::Rel,
-        d: &JsonTableDetail,
-    ) -> Result<(NodeId, Vec<ColId>)> {
-        let span = rel.span;
-        let ctx = self.free_expr(d.context)?;
-        let path = self.free_expr(d.path)?;
-        let mut passing = Vec::new();
-        for (name, x) in &d.passing {
-            passing.push((name.clone(), self.free_expr(*x)?));
-        }
-        let mut at = 0;
-        let jt = self.jt_cols(&d.columns, rel, &mut at)?;
-        let on_error = d.error_on_error.map(|e| {
-            if e {
-                TableOnError::Error
-            } else {
-                TableOnError::Empty
-            }
-        });
-        let n = self.node(
-            Op::JsonTable {
-                ctx,
-                format_json: d.format_json,
-                path,
-                passing,
-                cols: jt,
-                on_error,
-            },
-            vec![],
-            span,
-        )?;
-        Ok((n, self.outputs(n)))
-    }
-
-    fn jt_cols(
-        &mut self,
-        cs: &[JsonTableColumn],
-        rel: &bound::Rel,
-        at: &mut usize,
-    ) -> Result<Vec<JtCol>> {
-        let span = rel.span;
-        let mut out = Vec::new();
-        for c in cs {
-            out.push(match c {
-                JsonTableColumn::Ordinality => {
-                    let col = self.new_col(&rel.columns[*at], span)?;
-                    *at += 1;
-                    JtCol::Ordinality(col)
-                }
-                JsonTableColumn::Regular {
-                    path,
-                    exists,
-                    format_json,
-                    wrapper,
-                    keep_quotes,
-                    on_empty,
-                    on_error,
-                } => {
-                    let col = self.new_col(&rel.columns[*at], span)?;
-                    *at += 1;
-                    let path = match path {
-                        Some(p) => Some(self.free_expr(*p)?),
-                        None => None,
-                    };
-                    let wrapper = match wrapper {
-                        Some(w) => Some(
-                            Wrapper::from_word(&w.to_ascii_lowercase())
-                                .ok_or_else(|| internal(span, format!("{w} is not a wrapper")))?,
-                        ),
-                        None => None,
-                    };
-                    JtCol::Regular {
-                        col,
-                        path,
-                        exists: *exists,
-                        format_json: *format_json,
-                        wrapper,
-                        quotes: keep_quotes.map(|k| if k { Quotes::Keep } else { Quotes::Omit }),
-                        on_empty: self.behavior(*on_empty)?,
-                        on_error: self.behavior(*on_error)?,
-                    }
-                }
-                JsonTableColumn::Nested { path, columns } => JtCol::Nested {
-                    path: self.free_expr(*path)?,
-                    cols: self.jt_cols(columns, rel, at)?,
-                },
-            });
-        }
-        Ok(out)
-    }
-
-    fn behavior(&mut self, on: Option<JsonOn>) -> Result<Option<Behavior>> {
-        let Some(o) = on else {
-            return Ok(None);
-        };
-        Ok(Some(match o {
-            JsonOn::Error => Behavior::Error,
-            JsonOn::Null => Behavior::Null,
-            JsonOn::Default(e) => Behavior::Default(self.free_expr(e)?),
-            JsonOn::EmptyArray => Behavior::EmptyArray,
-            JsonOn::EmptyObject => Behavior::EmptyObject,
-            JsonOn::True => Behavior::True,
-            JsonOn::False => Behavior::False,
-            JsonOn::Unknown => Behavior::Unknown,
-        }))
     }
 }
 

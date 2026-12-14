@@ -6,7 +6,6 @@ use crossdb_bind::Session;
 use crossdb_bind::auth::AllowAll;
 use crossdb_bind::script::bind_script;
 use crossdb_catalog::MemoryCatalog;
-use crossdb_crossql::lex::Dialect;
 use crossdb_diag::error::Field;
 use crossdb_diag::metrics::{MetricValue, MetricsRegistry};
 use crossdb_lower::metrics::{LowerMetrics, lower_observed, model};
@@ -29,24 +28,16 @@ fn every_lowering_is_recorded_by_kind_and_model() {
     let registry = MetricsRegistry::new(2, 0);
     let m = LowerMetrics::new(&registry);
     let src = format!(
-        "{SETUP}SELECT name FROM customers;
-SELECT name FROM customers WHERE id = 'C-1';
-USE supply MATCH (c:Customer)-[:SHIPS_TO]->(w) RETURN w.city AS city;
+        "{SETUP}FROM customers |> SELECT name;
+FROM customers |> WHERE id = 'C-1' |> SELECT name;
+MATCH ON supply NODE c IS Customer |> FOLLOW OUT SHIPS_TO TO w |> SELECT w.city AS city;
 START TRANSACTION"
     );
     let mut cat = MemoryCatalog::new();
     let mut session = Session::default();
-    let sts = bind_script(
-        &src,
-        Dialect::CrossQl1,
-        &mut cat,
-        &mut session,
-        &[],
-        &AllowAll,
-    )
-    .expect("binds");
+    let sts = bind_script(&src, &mut cat, &mut session, &[], &AllowAll).expect("binds");
     for st in &sts[sts.len() - 4..] {
-        lower_observed(st, Dialect::CrossQl1, &m, 1).expect("lowers");
+        lower_observed(st, &m, 1).expect("lowers");
     }
     let snap = registry.snapshot(1).points;
     let series = |name: &str, kind: &str, model: &str| {

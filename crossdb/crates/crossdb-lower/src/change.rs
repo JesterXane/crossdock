@@ -9,36 +9,160 @@ use crossdb_bind::bound::{
 };
 use crossdb_catalog::Table;
 use crossdb_ir::expr::Arg;
-use crossdb_ir::op::{MergeAction, MergeWhen};
+use crossdb_ir::op::{MergeAction, MergeWhen, OutItem};
 use crossdb_ir::{ColId, Expr, ExprId, Func, NodeId, Op};
 use crossdb_types::ty::Type;
 
 use crate::{Lowerer, Result, internal, qname};
 
 impl Lowerer<'_> {
+    /// `|> INSERT INTO t (...)`. A `Project` gives every column of `t` its value, or its default, in a column whose
+    /// `base` is that table column, so `returning` reads each row as written (decision 25s).
     pub(crate) fn insert(
         &mut self,
         rel: &bound::Rel,
         t: &Table,
         columns: &[usize],
     ) -> Result<(NodeId, Vec<ColId>)> {
+        let span = rel.span;
         let input = self.rel(rel.inputs[0])?;
         let cols = self.cols_of(rel.inputs[0]);
-        let map = cols
+        let table = qname(&t.name);
+        let mut out = Vec::new();
+        let mut written = Vec::new();
+        for (k, c) in t.columns.iter().enumerate() {
+            let x = match columns.iter().position(|x| *x == k) {
+                Some(i) => {
+                    let x = self.ir_expr(Expr::Col(cols[i]), span)?;
+                    self.cast_to(x, &c.ty, span)?
+                }
+                None => self.ir_expr(
+                    Expr::Call {
+                        func: Func::Default,
+                        ty: c.ty.clone(),
+                        args: vec![],
+                    },
+                    span,
+                )?,
+            };
+            let col = self.col(
+                crossdb_ir::Column {
+                    name: c.name.text.clone(),
+                    ty: c.ty.clone(),
+                    nullable: c.nullable,
+                    collation: rel
+                        .columns
+                        .get(k)
+                        .and_then(|b| b.collation.as_ref())
+                        .and_then(|x| x.name())
+                        .map(str::to_owned),
+                    base: Some((table.clone(), c.name.text.clone())),
+                },
+                span,
+            )?;
+            out.push(OutItem { col, expr: Some(x) });
+            written.push(col);
+        }
+        let p = self.node(Op::Project { out }, vec![input], span)?;
+        let map = written
             .iter()
-            .zip(columns)
-            .map(|(c, k)| (*c, t.columns[*k].name.text.clone()))
+            .zip(&t.columns)
+            .map(|(c, tc)| (*c, tc.name.text.clone()))
             .collect();
         let n = self.node(
             Op::Insert {
-                table: qname(&t.name),
+                table,
                 map,
-                returning: vec![],
+                returning: pass(&written),
             },
-            vec![input],
-            rel.span,
+            vec![p],
+            span,
         )?;
-        Ok((n, vec![]))
+        Ok((n, written))
+    }
+
+    /// `|> UPSERT INTO t [ON KEY (...)]`: a `Merge` of the input into `t` on the key. A matched row takes the
+    /// input's other columns; an unmatched one is inserted.
+    pub(crate) fn upsert(
+        &mut self,
+        rel: &bound::Rel,
+        t: &Arc<Table>,
+        columns: &[usize],
+        key: &[usize],
+    ) -> Result<(NodeId, Vec<ColId>)> {
+        let span = rel.span;
+        let source = self.rel(rel.inputs[0])?;
+        let src = self.cols_of(rel.inputs[0]);
+        let trel = crate::graph::table_rel(t, span);
+        let mut rowid = None;
+        let (target, tcols) = self.scan(t, &trel, Some(&mut rowid))?;
+        let rowid = rowid.ok_or_else(|| internal(span, "a scan without its row id"))?;
+        let mut conj = Vec::new();
+        for &k in key {
+            let i = columns
+                .iter()
+                .position(|c| *c == k)
+                .ok_or_else(|| internal(span, "UPSERT without a key column"))?;
+            let a = self.ir_expr(Expr::Col(tcols[k]), span)?;
+            let b = self.ir_expr(Expr::Col(src[i]), span)?;
+            let b = self.cast_to(b, &t.columns[k].ty, span)?;
+            conj.push(self.ir_expr(
+                Expr::Call {
+                    func: Func::Eq,
+                    ty: Type::Boolean,
+                    args: vec![Arg::Expr(a), Arg::Expr(b)],
+                },
+                span,
+            )?);
+        }
+        let on = match conj.len() {
+            0 => return Err(internal(span, "UPSERT with no key")),
+            1 => conj[0],
+            _ => self.ir_expr(
+                Expr::Call {
+                    func: Func::And,
+                    ty: Type::Boolean,
+                    args: conj.into_iter().map(Arg::Expr).collect(),
+                },
+                span,
+            )?,
+        };
+        let mut update = Vec::new();
+        let mut insert = Vec::new();
+        for (i, k) in columns.iter().enumerate() {
+            let name = t.columns[*k].name.text.clone();
+            let x = self.ir_expr(Expr::Col(src[i]), span)?;
+            let x = self.cast_to(x, &t.columns[*k].ty, span)?;
+            if !key.contains(k) {
+                update.push((name.clone(), x));
+            }
+            insert.push((name, x));
+        }
+        let mut when = Vec::new();
+        if !update.is_empty() {
+            when.push(MergeWhen {
+                matched: true,
+                cond: None,
+                action: MergeAction::Update(update),
+            });
+        }
+        when.push(MergeWhen {
+            matched: false,
+            cond: None,
+            action: MergeAction::Insert(insert),
+        });
+        let n = self.node(
+            Op::Merge {
+                table: qname(&t.name),
+                rowid,
+                on,
+                when,
+                returning: pass(&tcols),
+            },
+            vec![target, source],
+            span,
+        )?;
+        Ok((n, tcols))
     }
 
     /// The target's `Scan` with its `rowid`, lowered ahead of the relation `r` that reads it. The scan is the
@@ -50,6 +174,7 @@ impl Lowerer<'_> {
             if let RelOp::Table(t) = &rel.op {
                 let mut rowid = None;
                 let (n, cols) = self.scan(t, &rel, Some(&mut rowid))?;
+                self.rowids.extend(rowid);
                 self.nodes[at.0 as usize] = Some(n);
                 self.cols[at.0 as usize] = Some(cols);
                 return rowid.ok_or_else(|| internal(rel.span, "a target scan without a row id"));
@@ -76,12 +201,12 @@ impl Lowerer<'_> {
                 table: qname(&t.name),
                 rowid,
                 set,
-                returning: vec![],
+                returning: pass(&target_cols),
             },
             vec![input],
             rel.span,
         )?;
-        Ok((n, vec![]))
+        Ok((n, target_cols))
     }
 
     /// The IR columns of the target table's scan under `r`.
@@ -189,16 +314,17 @@ impl Lowerer<'_> {
     pub(crate) fn delete(&mut self, rel: &bound::Rel, t: &Table) -> Result<(NodeId, Vec<ColId>)> {
         let rowid = self.target(rel.inputs[0])?;
         let input = self.rel(rel.inputs[0])?;
+        let target_cols = self.target_cols(rel.inputs[0]);
         let n = self.node(
             Op::Delete {
                 table: qname(&t.name),
                 rowid,
-                returning: vec![],
+                returning: pass(&target_cols),
             },
             vec![input],
             rel.span,
         )?;
-        Ok((n, vec![]))
+        Ok((n, target_cols))
     }
 
     pub(crate) fn truncate(&mut self, rel: &bound::Rel, t: &Table) -> Result<(NodeId, Vec<ColId>)> {
@@ -276,11 +402,22 @@ impl Lowerer<'_> {
                 rowid,
                 on,
                 when,
-                returning: vec![],
+                returning: pass(&target_cols),
             },
             vec![target, source],
             span,
         )?;
-        Ok((n, vec![]))
+        Ok((n, target_cols))
     }
+}
+
+/// Columns passed through a change's `returning` as they are: a column of the changed table reads the row as
+/// written (wiki CrossDB-IR-Text-Format, "Data change").
+fn pass(cols: &[ColId]) -> Vec<OutItem> {
+    cols.iter()
+        .map(|c| OutItem {
+            col: *c,
+            expr: None,
+        })
+        .collect()
 }
