@@ -161,6 +161,13 @@ pub const WITHDRAWN: &[Withdrawn] = &[
         ids: &["orders-basic", "supply-tables", "customer-orders"],
     },
     Withdrawn {
+        file: "fixture-02.cqc",
+        reason: "customer-orders references customers but never created it, so its rows referenced a table that \
+                 doesn't exist (decisions 25cy and 25db); the replacement creates customers if it isn't there",
+        successor: None,
+        ids: &["customer-orders"],
+    },
+    Withdrawn {
         file: "gql-01.cqc",
         reason: "GQL's path patterns and statements are gone: CrossQL's own graph steps (MATCH, FOLLOW, REACH and the graph writes) replace them (decision 25)",
         successor: None,
@@ -396,7 +403,7 @@ fn holds(file: &Loaded, id: &str) -> bool {
 
 /// Checks `list` against `files` and removes each withdrawn original. Problems: an entry whose original isn't in its
 /// file, a same-id original with no replacement in a later file of its family, a successor that isn't live, an id
-/// listed twice, and a live case with a `dialect` line (decision 25: there are no dialects).
+/// listed twice for one file, and a live case with a `dialect` line (decision 25: there are no dialects).
 pub fn apply_list(list: &[Withdrawn], files: &mut [Loaded], problems: &mut Vec<String>) {
     apply_in(list, &FAMILIES, files, problems);
 }
@@ -417,8 +424,12 @@ pub fn apply_in(
             continue;
         };
         for id in w.ids {
-            if !seen.insert(*id) {
-                problems.push(format!("withdrawn list: {id} is listed twice"));
+            // A replacement may itself be withdrawn from its own file later (decision 25db).
+            if !seen.insert((w.file, *id)) {
+                problems.push(format!(
+                    "withdrawn list: {id} is listed twice for {}",
+                    w.file
+                ));
                 continue;
             }
             if !holds(&files[at], id) {
@@ -540,6 +551,35 @@ mod tests {
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(ids(&fs[0]), ["b"]);
         assert_eq!(ids(&fs[1]), ["a"]);
+    }
+
+    #[test]
+    fn a_replacement_can_be_withdrawn_in_turn() {
+        let mut fs = files();
+        let mut problems = Vec::new();
+        let list = [
+            Withdrawn {
+                file: "query-01.cqc",
+                reason: "r",
+                successor: None,
+                ids: &["a"],
+            },
+            Withdrawn {
+                file: "query-02.cqc",
+                reason: "r",
+                successor: None,
+                ids: &["a"],
+            },
+        ];
+        fs.push(file(
+            "query-03.cqc",
+            &format!("crossql-corpus 1\n{}", case("a")),
+        ));
+        apply_list(&list, &mut fs, &mut problems);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(ids(&fs[0]).iter().all(|i| i != "a"));
+        assert!(ids(&fs[1]).iter().all(|i| i != "a"));
+        assert_eq!(ids(&fs[2]), ["a"]);
     }
 
     #[test]

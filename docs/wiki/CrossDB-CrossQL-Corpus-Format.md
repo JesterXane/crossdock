@@ -142,7 +142,8 @@ Committed corpus files are frozen: a later version must read them byte for byte 
 - Where the case's subject no longer exists, the entry names a **successor** instead: `plan-explain-analyze-not-yet` (the 0A000 refusal of `EXPLAIN ANALYZE`) has the successor `plan-explain-analyze`, since `EXPLAIN ANALYZE` is now built.
 - Version 2 has its own list, `WITHDRAWN_V2`, checked against version 2's families. Its two `abi-01.cqc` cases were written in SQL-form CrossQL; their replacements, with the same ids, are in `abi-02.cqc`.
 - Every tool that reads a golden directory leaves the withdrawn originals out after checking that each file still writes back to its bytes.
-- The list's own checks fail on: an entry whose original isn't in its file, a same-id original with no replacement in a later file of its family, a successor that isn't a live case, and an id listed twice. A live case may not have a `dialect` line, since CrossQL has no dialects.
+- A replacement can itself be withdrawn later, with its own entry naming its own file: `customer-orders` in `fixture-01.cqc` was replaced in `fixture-02.cqc`, and that one in `fixture-03.cqc` (decision 25db).
+- The list's own checks fail on: an entry whose original isn't in its file, a same-id original with no replacement in a later file of its family, a successor that isn't a live case, and an id listed twice for one file. A live case may not have a `dialect` line, since CrossQL has no dialects.
 
 ## Families
 

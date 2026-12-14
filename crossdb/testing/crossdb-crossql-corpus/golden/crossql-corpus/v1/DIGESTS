@@ -40,3 +40,4 @@ query-03.cqc len=7435 xxh64=174c270409391aae
 result-02.cqc len=1789 xxh64=94452635d492b610
 txn-02.cqc len=978 xxh64=c4ca89b4ae9358bb
 error-02.cqc len=1128 xxh64=eb8588e0d15d3d54
+fixture-03.cqc len=790 xxh64=b4d566b2b8d8e31f

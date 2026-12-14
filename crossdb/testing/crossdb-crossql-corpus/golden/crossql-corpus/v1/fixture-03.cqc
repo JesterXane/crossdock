@@ -1,0 +1,20 @@
+crossql-corpus 1
+# Shared setups, corrected (DB 46b, JAM-1057, decision 25db). Each replaces the setup of the same id in fixture-02,
+# which is on the withdrawn list. Every foreign key and business key has an index (rule 5).
+
+setup customer-orders
+CREATE TABLE IF NOT EXISTS customers (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+VALUES ('C-88' AS id, 'Acme' AS name), ('C-90', 'Bolt') |> UPSERT INTO customers;
+CREATE TABLE customer_orders (
+  id BIGINT PRIMARY KEY,
+  customer_id TEXT NOT NULL REFERENCES customers (id),
+  status TEXT NOT NULL,
+  total DECIMAL(10,2) NOT NULL
+);
+CREATE INDEX customer_orders_customer ON customer_orders (customer_id);
+VALUES
+  (500, 'C-88', 'late', 120.00),
+  (501, 'C-90', 'open', 75.50),
+  (502, 'C-90', 'late', 30.25)
+|> INSERT INTO customer_orders
+====

@@ -31,6 +31,7 @@ const DESCENDANTS: Refusal =
     Refusal::Unbuilt("not yet supported: DESCENDANTS OF (planned in DB 69)");
 const ANCESTORS: Refusal = Refusal::Unbuilt("not yet supported: ANCESTORS OF (planned in DB 69)");
 const TABLESAMPLE: Refusal = Refusal::Unbuilt("not yet supported: TABLESAMPLE (planned in DB 86)");
+const PIVOT: Refusal = Refusal::Unbuilt("not yet supported: PIVOT (planned in DB 86)");
 const TRANSACTION: Refusal =
     Refusal::Unbuilt("not yet supported: transaction control (planned in DB 25)");
 
@@ -89,6 +90,7 @@ pub const KNOWN: &[Known] = &[
         "C ABI named parameters (not planned)",
         Refusal::NamedParameter("$only_late"),
     ),
+    k("pipe-pivot-unpivot", "DB 86", PIVOT),
     k("pipe-tablesample-with", "DB 86", TABLESAMPLE),
     k("query-tablesample", "DB 86", TABLESAMPLE),
     k("result-mixed-models", "DB 18", MATCH),
