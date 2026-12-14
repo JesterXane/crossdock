@@ -1,5 +1,6 @@
 //! Graph MATCH execution (DB 18 decisions 240 to 249): patterns over property graphs on tables, searched through
 //! the edge tables' adjacency.
+#![forbid(unsafe_code)]
 
 mod common;
 
