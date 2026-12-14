@@ -328,6 +328,21 @@ fn duplicates_and_oversized_entries_are_refused_with_their_codes() {
     assert_eq!(t.get(&w, b"a").unwrap(), Some(uid(1)));
 }
 
+/// Each leaf's fill, left to right: its entries' and slots' bytes as stored, in percent of its space after the
+/// header and fences.
+fn leaf_fills<P: Pages>(t: &Btree, p: &P) -> Vec<f64> {
+    let (leaves, _) = t.leaves_from(p, None, usize::MAX).unwrap();
+    leaves
+        .iter()
+        .map(|l| {
+            let bytes = p.page(l.id).unwrap().unwrap();
+            let n = crossdb_page::BtreePage::trusted(&bytes[..]);
+            (n.used() + n.entry_count() as usize * crossdb_page::btree::SLOT_LEN) as f64 * 100.0
+                / n.capacity() as f64
+        })
+        .collect()
+}
+
 #[test]
 fn a_bulk_load_builds_the_same_entries_filled_to_the_fill_factor() {
     let db = open(&scratch("bulk"));
@@ -346,10 +361,45 @@ fn a_bulk_load_builds_the_same_entries_filled_to_the_fill_factor() {
     let shape = t.check(&w).unwrap();
     assert_eq!(shape.entries, 20_000);
     assert_eq!(all(&t, &w), input);
-    // 90% full leaves: each entry takes 8 (slot) + 8 + 16 (key) + 16 (value) = 48 bytes of the 3960-byte space;
-    // 90% of it is 3564 bytes, so at most 74 entries per leaf.
-    assert!(shape.leaves >= 20_000 / 74, "{shape:?}");
-    assert!(shape.leaves <= 20_000 / 70, "{shape:?}");
+    // Leaves are 90% full as stored, after prefix truncation (decision 274): every leaf but the last holds between
+    // 85% and 90% of its space in entries and slots.
+    let fills = leaf_fills(&t, &w);
+    let (last, full) = fills.split_last().unwrap();
+    assert!(full.iter().all(|f| (85.0..=90.0).contains(f)), "{fills:?}");
+    assert!(*last <= 100.0, "{last}");
+    // Keys `key-NNNNNNNN` share most of their bytes with their leaf's fences, so a leaf holds more than the 74 whole
+    // 48-byte entries that 90% of 3960 bytes would take.
+    assert!(shape.leaves < 20_000 / 74, "{shape:?}");
+    // A long shared prefix and long values: the last leaf, with no prefix, takes what does not fit it after all.
+    let long: Vec<_> = (0..3_000u32)
+        .map(|n| {
+            let mut k = vec![b'p'; 200];
+            k.extend(format!("{n:08}").into_bytes());
+            (k, value(u64::from(n), 8))
+        })
+        .collect();
+    let t2 = Btree::bulk_load(
+        &mut w,
+        12,
+        LeafKind::Secondary,
+        long.clone(),
+        BulkOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(t2.check(&w).unwrap().entries, 3_000);
+    assert_eq!(all(&t2, &w), long);
+    // The first leaf has no low fence, so no prefix: its 240-byte entries (6% of the space each) and its 208-byte high
+    // fence leave it 83% full. Sized under their 200-byte prefix, the last leaf's entries do not fit it without one: as many
+    // as fit go back into a leaf with a high fence, and a new last leaf takes the rest.
+    let fills = leaf_fills(&t2, &w);
+    let n = fills.len();
+    assert!(n > 4, "{fills:?}");
+    assert!((80.0..=90.0).contains(&fills[0]), "{fills:?}");
+    assert!(
+        fills[1..n - 2].iter().all(|f| (85.0..=90.0).contains(f)),
+        "{fills:?}"
+    );
+    assert!(fills.iter().all(|f| *f <= 100.0), "{fills:?}");
     // The loaded tree takes inserts and deletes like any other.
     t.insert(&mut w, b"key-00000000a", &uid(1)).unwrap();
     t.delete(&mut w, &key(5)).unwrap();

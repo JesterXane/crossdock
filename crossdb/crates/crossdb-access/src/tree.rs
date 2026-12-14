@@ -29,11 +29,12 @@ use crate::writes::Write;
 use std::ops::Bound;
 
 use crossdb_buffer::PageRef;
-use crossdb_page::btree::{CODEC_LZ4, Delta, SLOT_LEN, SLOTS_AT, entry_len};
+use crossdb_page::btree::{CODEC_LZ4, Delta, SLOT_LEN, SLOTS_AT, common_prefix, entry_len};
 use crossdb_page::{BtreePage, LeafKind, NodeKind, NodeSpec, PageId};
 use crossdb_wal::BtreeOp;
 
 use crate::alloc::{allocate, free};
+use crate::bulk::stored_size;
 use crate::error::AccessError;
 use crate::locator::Locator;
 use crate::pages::{Pages, PagesMut};
@@ -1879,17 +1880,32 @@ impl Btree {
             breaks.iter().map(|b| split + b).collect();
         starts.insert(split);
         starts.insert(split + entries.len());
+        // Leaves are filled to `fill_percent` of their space as stored (decision 274): each chunk's entries are sized
+        // under the prefix its low fence shares with every key so far, as the bulk loader sizes them.
         let limit = self.fill_limit(fill_percent);
         let mut chunks: Vec<Vec<Entry>> = vec![Vec::new()];
         let mut used = 0;
+        let mut low = spec.low.clone();
+        let mut prefix = low.as_ref().map_or(0, Vec::len);
         for (i, e) in all.into_iter().enumerate() {
-            let size = entry_size(&e.0, &e.1);
+            let cur = chunks.last().expect("not empty");
+            let p = low
+                .as_ref()
+                .map_or(0, |l| prefix.min(common_prefix(l, &e.0)));
+            if p < prefix {
+                prefix = p;
+                used = cur.iter().map(|(k, v)| stored_size(k, v, p)).sum();
+            }
+            let size = stored_size(&e.0, &e.1, prefix);
             let forced = starts.contains(&i);
-            if (forced || used + size > limit) && !chunks.last().expect("not empty").is_empty() {
+            if (forced || used + size > limit) && !cur.is_empty() {
+                let sep = shortest_separator(&cur.last().expect("not empty").0, &e.0);
+                prefix = common_prefix(&sep, &e.0);
+                low = Some(sep);
                 chunks.push(Vec::new());
                 used = 0;
             }
-            used += size;
+            used += stored_size(&e.0, &e.1, prefix);
             chunks.last_mut().expect("not empty").push(e);
         }
         let chunks = fit_chunks(id, &spec, chunks);

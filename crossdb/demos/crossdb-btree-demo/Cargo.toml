@@ -1,0 +1,21 @@
+[package]
+name = "crossdb-btree-demo"
+description = "CrossDB demo: B+tree splits and tree shape, unique, INCLUDE and filtered secondary indexes with forward and backward range scans, a sorted bulk load at FILLFACTOR 90, an online index build while another thread writes, and a rolled-back split, a crash and recovery; plus an interactive shell (DB 18 visual demo)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "demo"
+
+[dependencies]
+crossdb-access = { path = "../../crates/crossdb-access" }
+crossdb-diag = { path = "../../crates/crossdb-diag" }
+crossdb-io = { path = "../../crates/crossdb-io" }
+crossdb-sys = { path = "../../crates/crossdb-sys" }
+crossdb-table = { path = "../../crates/crossdb-table" }
+crossdb-txn = { path = "../../crates/crossdb-txn" }
+crossdb-types = { path = "../../crates/crossdb-types" }
+crossdb-wal = { path = "../../crates/crossdb-wal" }

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use crossdb_access::{
     BtreeStats, Snapshot, Trace, TraceSink, UidBlocks, WriteSink, Writer, Writes,
 };
-use crossdb_buffer::{BufferOptions, BufferPool};
+use crossdb_buffer::{BufferOptions, BufferPool, PrefetchOptions};
 use crossdb_diag::Telemetry;
 use crossdb_io::Storage;
 use crossdb_mvcc::{Mvcc, MvccOptions};
@@ -165,6 +165,8 @@ impl Engine {
         cache.set_versions(mvcc.clone())?;
         let recovery = recover(&wal, &cache, telemetry)?;
         pool.start_writer()?;
+        // Scans read leaves ahead through the prefetch thread (DB 18 decision 74).
+        pool.start_prefetcher(PrefetchOptions::default())?;
         mvcc.start_pruner().map_err(|e| {
             TxnError::invalid(format!("the version store's pruner did not start: {e}"))
         })?;

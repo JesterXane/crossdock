@@ -1,10 +1,11 @@
 //! Sorted bulk load (DB 18 decisions 1 and 29): builds a tree bottom-up from entries in strictly increasing key
-//! order. Leaves are filled to the fill factor (default 90%) and linked as they are written; each inner level is
+//! order. Leaves are filled to the fill factor (default 90%) of their space as stored, after prefix truncation
+//! (decision 274), and linked as they are written; each inner level is
 //! built from the separators of the level below, its nodes filled until one more entry of the size of the last would
 //! not fit. Every node is logged as a format and a rewrite in the caller's transaction (decision 68: bulk loads run
 //! in a system transaction of their own).
 
-use crossdb_page::btree::SLOTS_AT;
+use crossdb_page::btree::{SLOT_LEN, SLOTS_AT, common_prefix, entry_len};
 use crossdb_page::{BtreePage, LeafKind, NodeKind, NodeSpec, PageId};
 use crossdb_wal::BtreeOp;
 
@@ -30,6 +31,11 @@ impl Default for BulkOptions {
 
 fn round8(n: usize) -> usize {
     n.div_ceil(8) * 8
+}
+
+/// The bytes an entry takes in a leaf whose keys share a `prefix`-byte prefix, slot included.
+pub(crate) fn stored_size(key: &[u8], value: &[u8], prefix: usize) -> usize {
+    SLOT_LEN + entry_len(key.len().saturating_sub(prefix), value.len())
 }
 
 /// One node of a level being built, waiting to be written: its separator from the node before it (`None` for the
@@ -75,7 +81,11 @@ pub struct BulkLoader {
     /// The leaf being filled, and whether its page has been written yet.
     cur: Pending,
     written: bool,
+    /// The bytes the leaf's entries take, slots included, stored under [`BulkLoader::prefix`].
     used: usize,
+    /// The prefix the leaf's keys are sized with: the longest its low fence shares with all of them so far (0 with no
+    /// low fence). The leaf's prefix once written is at least this long, except for the last leaf, whose prefix is 0.
+    prefix: usize,
     left: Option<PageId>,
     last: Option<Vec<u8>>,
 }
@@ -122,6 +132,7 @@ impl BulkLoader {
             },
             written: false,
             used: 0,
+            prefix: 0,
             left: None,
             last: None,
         })
@@ -186,31 +197,103 @@ impl BulkLoader {
                 });
             }
             self.last = Some(key.clone());
+            // Sized under the prefix the low fence shares with this key too: if the leaf ends before this key, its high
+            // fence lies between its last key and this one, so its prefix is at least this long (decision 274).
+            self.narrow(&key);
             // The fences are bounded by the low separator and, for the high one, by this key.
             let fences = round8(self.cur.low.as_ref().map_or(0, Vec::len)) + round8(key.len());
-            if !self.cur.entries.is_empty() && self.used + len + fences > self.target {
+            let stored = stored_size(&key, &value, self.prefix);
+            if !self.cur.entries.is_empty() && self.used + stored + fences > self.target {
                 let sep = shortest_separator(&self.cur.entries.last().expect("not empty").0, &key);
                 let next = allocate(w, self.class)?;
                 self.write_cur(w, Some(sep.clone()), Some(next))?;
-                self.level.push((self.cur.low.take(), self.cur.id));
-                self.left = Some(self.cur.id);
-                self.cur = Pending {
-                    low: Some(sep),
-                    id: next,
-                    first_child: None,
-                    entries: Vec::new(),
-                };
-                self.written = false;
-                self.used = 0;
+                self.start_next(sep, next, Vec::new());
+                self.narrow(&key);
             }
-            self.used += len;
+            self.used += stored_size(&key, &value, self.prefix);
             self.cur.entries.push((key, value));
             loaded += 1;
         }
         if let Some(st) = w.stats() {
             st.bulk_loaded(loaded);
         }
-        self.write_cur(w, None, None)
+        self.write_last(w)
+    }
+
+    /// Narrows the leaf's sizing prefix to what its low fence shares with `key`, and sizes its entries again when it
+    /// shrinks.
+    fn narrow(&mut self, key: &[u8]) {
+        let p = self
+            .cur
+            .low
+            .as_ref()
+            .map_or(0, |low| self.prefix.min(common_prefix(low, key)));
+        if p < self.prefix {
+            self.prefix = p;
+            self.used = self
+                .cur
+                .entries
+                .iter()
+                .map(|(k, v)| stored_size(k, v, p))
+                .sum();
+        }
+    }
+
+    /// Moves on to leaf `next`, after separator `sep`, holding `entries`.
+    fn start_next(&mut self, sep: Vec<u8>, next: PageId, entries: Vec<Entry>) {
+        self.level.push((self.cur.low.take(), self.cur.id));
+        self.left = Some(self.cur.id);
+        self.prefix = sep.len();
+        self.cur = Pending {
+            low: Some(sep),
+            id: next,
+            first_child: None,
+            entries: Vec::new(),
+        };
+        self.written = false;
+        self.used = 0;
+        for (k, v) in entries {
+            self.narrow(&k);
+            self.used += stored_size(&k, &v, self.prefix);
+            self.cur.entries.push((k, v));
+        }
+    }
+
+    /// Writes the leaf being filled as the last one: no high fence, so no prefix. Its entries were sized under a
+    /// prefix, so they may not fit without one; then the leaf ends after as many entries as fit with a high fence,
+    /// and the rest go on to a new last leaf.
+    fn write_last<W: PagesMut>(&mut self, w: &mut W) -> Result<(), AccessError> {
+        loop {
+            let last = NodeSpec {
+                kind: NodeKind::Leaf(self.kind),
+                low: self.cur.low.clone(),
+                high: None,
+                left: self.left,
+                right: None,
+                first_child: None,
+            };
+            if build(self.cur.id, &last, &self.cur.entries).is_some() {
+                return self.write_cur(w, None, None);
+            }
+            let fits = |m: usize, entries: &[Entry]| {
+                let sep = shortest_separator(&entries[m - 1].0, &entries[m].0);
+                let spec = NodeSpec {
+                    high: Some(sep.clone()),
+                    ..last.clone()
+                };
+                build(self.cur.id, &spec, &entries[..m]).map(|_| sep)
+            };
+            let (m, sep) = (1..self.cur.entries.len())
+                .rev()
+                .find_map(|m| fits(m, &self.cur.entries).map(|sep| (m, sep)))
+                .ok_or_else(|| {
+                    AccessError::corrupt(self.cur.id, "a bulk-loaded entry fits no leaf")
+                })?;
+            let rest = self.cur.entries.split_off(m);
+            let next = allocate(w, self.class)?;
+            self.write_cur(w, Some(sep.clone()), Some(next))?;
+            self.start_next(sep, next, rest);
+        }
     }
 
     /// Writes the last leaf and builds the inner levels; returns the tree, whose root is a new page unless the tree is
@@ -219,7 +302,7 @@ impl BulkLoader {
         let kind = self.kind;
         {
             let w = &mut Located::new(w, kind);
-            self.write_cur(w, None, None)?;
+            self.write_last(w)?;
         }
         let mut level = std::mem::take(&mut self.level);
         level.push((self.cur.low.take(), self.cur.id));
