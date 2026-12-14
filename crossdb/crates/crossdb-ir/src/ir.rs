@@ -6,7 +6,7 @@ use crate::expr::{Expr, Func, PathStep, values};
 use crate::graph::GraphAction;
 use crate::id::{ColId, ColSet, ExprId, NodeId, ParamId};
 use crate::op::{
-    ApplyKind, Behavior, JoinKind, JtCol, Op, PathSelect, QName, RowsPerMatch, SetMap,
+    ApplyKind, Behavior, HopCount, JoinKind, JtCol, Op, QName, RepeatUnit, RowsPerMatch, SetMap,
 };
 use crate::props::{Card, Fd, Props, closure, normalize};
 use crossdb_types::ty::Type;
@@ -254,15 +254,18 @@ impl Ir {
         Ok(())
     }
 
-    /// The columns a node defines: its operator's, less those a `Match` pattern or a graph insert takes from
-    /// the input.
+    /// The columns a node defines: its operator's, less those a `Match` pattern, a graph insert or an
+    /// `Expand` to a bound node takes from the input.
     fn defined_for(&self, op: &Op, inputs: &[NodeId]) -> Vec<ColId> {
         let mut v = op.defined_cols();
-        if matches!(op, Op::Match { .. } | Op::GraphChange { .. })
-            && let Some(i) = inputs.first()
-        {
+        if let Some(i) = inputs.first() {
             let visible = self.nodes[i.index()].props.output_set();
-            v.retain(|c| !visible.contains(*c));
+            match op {
+                Op::Match { .. } | Op::GraphChange { .. } => v.retain(|c| !visible.contains(*c)),
+                // A hop to a node the input already has closes a cycle: it defines no column (decision 25az).
+                Op::Expand { to, .. } if visible.contains(*to) => v.retain(|c| c != to),
+                _ => {}
+            }
         }
         v
     }
@@ -314,6 +317,25 @@ impl Ir {
             seen.insert(*c);
         }
         self.check_fields(&op, &inputs)?;
+        // An optional graph step pads an input row that finds nothing with nulls (decision 25az).
+        let optional = matches!(
+            op,
+            Op::NodeScan { optional: true, .. }
+                | Op::Expand { optional: true, .. }
+                | Op::PathSearch { optional: true, .. }
+        );
+        if optional && !inputs.is_empty() {
+            let local = op.local_cols();
+            if let Some(c) = defined
+                .iter()
+                .find(|c| !local.contains(c) && !self.cols[c.index()].nullable)
+            {
+                return invalid(format!(
+                    "an optional {} defines {c} not-null, but pads it with null",
+                    op.name()
+                ));
+            }
+        }
         let props = self.derive(&op, &inputs, &defined)?;
         for c in &defined {
             self.defined_by[c.index()] = Some(NodeId(id));
@@ -552,10 +574,59 @@ impl Ir {
                     want_bool(*f, "where")?;
                 }
             }
-            Op::PathSearch {
-                select: PathSelect::Shortest(k),
+            Op::NodeScan {
+                filter: Some(f), ..
+            } => want_bool(*f, "where")?,
+            Op::Expand {
+                edge_where,
+                to_where,
                 ..
-            } => self.check_count(*k)?,
+            } => {
+                for e in edge_where.iter().chain(to_where) {
+                    want_bool(*e, "where")?;
+                }
+            }
+            Op::PathSearch {
+                unit,
+                min_hops,
+                max_hops,
+                select,
+                filter,
+                each_edge,
+                each_node,
+                ..
+            } => {
+                if let RepeatUnit::Steps(hops) = unit {
+                    if hops.is_empty() {
+                        return invalid("steps needs a hop");
+                    }
+                    for h in hops {
+                        for e in h.edge_where.iter().chain(&h.to_where) {
+                            want_bool(*e, "where")?;
+                        }
+                    }
+                }
+                for c in std::iter::once(min_hops).chain(max_hops.iter()) {
+                    if let HopCount::Expr(e) = c {
+                        self.check_count(*e)?;
+                    }
+                }
+                if let (HopCount::Lit(lo), Some(HopCount::Lit(hi))) = (min_hops, max_hops)
+                    && lo > hi
+                {
+                    return invalid(format!("hops {lo}..{hi}: the minimum is above the maximum"));
+                }
+                if let Some(k) = select.count() {
+                    self.check_count(k)?;
+                }
+                for e in filter
+                    .iter()
+                    .chain(each_edge.iter().map(|x| &x.1))
+                    .chain(each_node.iter().map(|x| &x.1))
+                {
+                    want_bool(*e, "where")?;
+                }
+            }
             Op::DocNavigate { src, path, .. } => {
                 let t = &self.cols[src.index()].ty;
                 if !matches!(t, Type::Document | Type::Json) {
@@ -1108,7 +1179,7 @@ impl Ir {
                 p.order = Vec::new();
                 p
             }
-            Op::Match { optional, .. } => {
+            Op::Match { optional, .. } | Op::NodeScan { optional, .. } => {
                 let mut p = if inputs.is_empty() {
                     blank(&outputs, Card::ANY)
                 } else {
@@ -1626,9 +1697,21 @@ impl Ir {
                 };
                 with(base, measures.iter().map(|m| m.0).collect())
             }
-            Op::Match { .. } => {
+            Op::Match { .. } | Op::NodeScan { .. } => {
                 let base = if ins.is_empty() { Vec::new() } else { input(0) };
                 with(base, defined.to_vec())
+            }
+            // The columns local to one repetition are not outputs (decision 25am).
+            Op::PathSearch { .. } => {
+                let local = ColSet::from_cols(op.local_cols());
+                with(
+                    input(0),
+                    defined
+                        .iter()
+                        .copied()
+                        .filter(|c| !local.contains(*c))
+                        .collect(),
+                )
             }
             Op::JsonTable { .. } => defined.to_vec(),
             Op::GraphChange { .. } => with(input(0), defined.to_vec()),
@@ -1645,7 +1728,6 @@ impl Ir {
             }
             Op::Window { .. }
             | Op::Expand { .. }
-            | Op::PathSearch { .. }
             | Op::DocNavigate { .. }
             | Op::Unnest { .. }
             | Op::TreeDescendants { .. }

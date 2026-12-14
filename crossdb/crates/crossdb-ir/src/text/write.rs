@@ -8,8 +8,9 @@ use crate::graph::{
 use crate::id::{ColId, ColSet, ExprId, NodeId};
 use crate::ir::Ir;
 use crate::op::{
-    AggCall, Behavior, FrameBound, JtCol, MergeAction, Op, OutItem, PathSelect, QName, SetMap,
-    SortKey, WinCall, write_dquoted, write_ident, write_squoted,
+    AggCall, Behavior, Direction, FrameBound, Hop, HopCount, JtCol, MergeAction, Op, OutItem,
+    PathSelect, QName, RepeatUnit, SetMap, SortKey, WinCall, write_dquoted, write_ident,
+    write_squoted,
 };
 use crate::props::Props;
 use crossdb_types::value::element_text;
@@ -351,6 +352,45 @@ impl Printer<'_> {
         s.push('(');
         s.push_str(&self.exprs(args));
         s.push(')');
+    }
+
+    fn labels(l: &LabelExpr) -> String {
+        let mut s = String::new();
+        Self::labels_into(&mut s, l, 0);
+        s
+    }
+
+    /// `<labels>, <direction>`: an `Expand` or `PathSearch` edge.
+    fn edge(l: &LabelExpr, dir: Direction) -> String {
+        format!("{}, {}", Self::labels(l), dir.word())
+    }
+
+    fn hop_count(&self, c: HopCount) -> String {
+        match c {
+            HopCount::Lit(n) => n.to_string(),
+            HopCount::Expr(e) => self.expr(e),
+        }
+    }
+
+    /// One `steps` hop.
+    fn hop(&self, h: &Hop) -> String {
+        let mut p = vec![
+            format!("edge({})", Self::edge(&h.label, h.dir)),
+            format!("to({})", self.col(h.to)),
+        ];
+        if let Some(v) = h.via {
+            p.push(format!("via({})", self.col(v)));
+        }
+        if let Some(e) = h.edge_where {
+            p.push(format!("edge-where({})", self.expr(e)));
+        }
+        if let Some(l) = &h.to_labels {
+            p.push(format!("to-labels({})", Self::labels(l)));
+        }
+        if let Some(e) = h.to_where {
+            p.push(format!("to-where({})", self.expr(e)));
+        }
+        format!("hop({})", p.join(", "))
     }
 
     fn labels_into(s: &mut String, l: &LabelExpr, ctx: u8) {
@@ -976,6 +1016,23 @@ impl Printer<'_> {
                 }
                 flag(&mut parts, *optional, "optional");
             }
+            Op::NodeScan {
+                graph,
+                node,
+                labels,
+                filter,
+                optional,
+            } => {
+                field(&mut parts, "graph", graph.to_string());
+                field(&mut parts, "node", self.col(*node));
+                if let Some(l) = labels {
+                    field(&mut parts, "labels", Self::labels(l));
+                }
+                if let Some(f) = filter {
+                    field(&mut parts, "where", self.expr(*f));
+                }
+                flag(&mut parts, *optional, "optional");
+            }
             Op::Expand {
                 graph,
                 from,
@@ -983,40 +1040,62 @@ impl Printer<'_> {
                 dir,
                 to,
                 via,
+                edge_where,
+                to_labels,
+                to_where,
+                optional,
             } => {
                 field(&mut parts, "graph", graph.to_string());
                 field(&mut parts, "from", self.col(*from));
-                field(
-                    &mut parts,
-                    "edge",
-                    format!("{}, {}", Self::ident(label), dir.word()),
-                );
+                field(&mut parts, "edge", Self::edge(label, *dir));
                 field(&mut parts, "to", self.col(*to));
                 if let Some(v) = via {
                     field(&mut parts, "via", self.col(*v));
                 }
+                if let Some(e) = edge_where {
+                    field(&mut parts, "edge-where", self.expr(*e));
+                }
+                if let Some(l) = to_labels {
+                    field(&mut parts, "to-labels", Self::labels(l));
+                }
+                if let Some(e) = to_where {
+                    field(&mut parts, "to-where", self.expr(*e));
+                }
+                flag(&mut parts, *optional, "optional");
             }
             Op::PathSearch {
                 graph,
                 from,
-                label,
-                dir,
+                unit,
                 min_hops,
                 max_hops,
                 mode,
                 select,
                 to,
                 path,
+                to_labels,
+                filter,
+                each_edge,
+                each_node,
+                optional,
             } => {
                 field(&mut parts, "graph", graph.to_string());
                 field(&mut parts, "from", self.col(*from));
+                match unit {
+                    RepeatUnit::Edge(label, dir) => {
+                        field(&mut parts, "edge", Self::edge(label, *dir))
+                    }
+                    RepeatUnit::Steps(hops) => {
+                        let hs: Vec<String> = hops.iter().map(|h| self.hop(h)).collect();
+                        field(&mut parts, "steps", hs.join(", "));
+                    }
+                }
+                let max = max_hops.map_or("inf".to_owned(), |m| self.hop_count(m));
                 field(
                     &mut parts,
-                    "edge",
-                    format!("{}, {}", Self::ident(label), dir.word()),
+                    "hops",
+                    format!("{}..{max}", self.hop_count(*min_hops)),
                 );
-                let max = max_hops.map_or("inf".to_owned(), |m| m.to_string());
-                field(&mut parts, "hops", format!("{min_hops}..{max}"));
                 field(&mut parts, "mode", mode.word().to_owned());
                 field(
                     &mut parts,
@@ -1024,11 +1103,34 @@ impl Printer<'_> {
                     match select {
                         PathSelect::All => "all".to_owned(),
                         PathSelect::Any => "any".to_owned(),
+                        PathSelect::AnyK(k) => format!("any {}", self.expr(*k)),
                         PathSelect::Shortest(k) => format!("shortest {}", self.expr(*k)),
+                        PathSelect::AllShortest => "all-shortest".to_owned(),
                     },
                 );
                 field(&mut parts, "to", self.col(*to));
                 field(&mut parts, "path", self.col(*path));
+                if let Some(l) = to_labels {
+                    field(&mut parts, "to-labels", Self::labels(l));
+                }
+                if let Some(f) = filter {
+                    field(&mut parts, "where", self.expr(*f));
+                }
+                for (c, e) in each_edge {
+                    field(
+                        &mut parts,
+                        "each-edge",
+                        format!("{}, {}", self.col(*c), self.expr(*e)),
+                    );
+                }
+                for (c, e) in each_node {
+                    field(
+                        &mut parts,
+                        "each-node",
+                        format!("{}, {}", self.col(*c), self.expr(*e)),
+                    );
+                }
+                flag(&mut parts, *optional, "optional");
             }
             Op::WcojJoin { vars, order } => {
                 field(&mut parts, "vars", self.cols(vars));

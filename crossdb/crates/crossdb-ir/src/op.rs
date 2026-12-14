@@ -2,7 +2,7 @@
 //! node ids; the op's fields refer to columns and expressions by id.
 
 use crate::expr::{Arg, PathStep};
-use crate::graph::{GraphAction, GraphItem, PathMode, PathPattern, PathPrefix};
+use crate::graph::{GraphAction, GraphItem, LabelExpr, PathMode, PathPattern, PathPrefix};
 use crate::id::{ColId, ColSet, ExprId};
 use std::fmt;
 
@@ -591,8 +591,48 @@ impl JtCol {
 pub enum PathSelect {
     All,
     Any,
+    /// `any k`, `k` a count as in a path prefix.
+    AnyK(ExprId),
     /// `shortest k`, `k` a count as in a path prefix.
     Shortest(ExprId),
+    AllShortest,
+}
+
+impl PathSelect {
+    /// The count it holds, if any.
+    pub fn count(&self) -> Option<ExprId> {
+        match self {
+            PathSelect::AnyK(k) | PathSelect::Shortest(k) => Some(*k),
+            _ => None,
+        }
+    }
+}
+
+/// A `PathSearch` hop count: a number, or a parameter (an `INT64` expression).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HopCount {
+    Lit(u32),
+    Expr(ExprId),
+}
+
+/// One hop of a `PathSearch` unit's `steps` (JAM-1057, decision 25az): the edge, the node reached and their
+/// filters. Its columns are local to one repetition.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hop {
+    pub label: LabelExpr,
+    pub dir: Direction,
+    pub to: ColId,
+    pub via: Option<ColId>,
+    pub edge_where: Option<ExprId>,
+    pub to_labels: Option<LabelExpr>,
+    pub to_where: Option<ExprId>,
+}
+
+/// What a `PathSearch` repeats: one edge, or a sequence of hops.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RepeatUnit {
+    Edge(LabelExpr, Direction),
+    Steps(Vec<Hop>),
 }
 
 /// One IR operator and its fields. The node's inputs are kept beside it in the arena.
@@ -711,25 +751,41 @@ pub enum Op {
         filter: Option<ExprId>,
         optional: bool,
     },
+    /// The start nodes of a graph read (CrossQL's `MATCH`).
+    NodeScan {
+        graph: QName,
+        node: ColId,
+        labels: Option<LabelExpr>,
+        filter: Option<ExprId>,
+        optional: bool,
+    },
     Expand {
         graph: QName,
         from: ColId,
-        label: String,
+        label: LabelExpr,
         dir: Direction,
         to: ColId,
         via: Option<ColId>,
+        edge_where: Option<ExprId>,
+        to_labels: Option<LabelExpr>,
+        to_where: Option<ExprId>,
+        optional: bool,
     },
     PathSearch {
         graph: QName,
         from: ColId,
-        label: String,
-        dir: Direction,
-        min_hops: u32,
-        max_hops: Option<u32>,
+        unit: RepeatUnit,
+        min_hops: HopCount,
+        max_hops: Option<HopCount>,
         mode: PathMode,
         select: PathSelect,
         to: ColId,
         path: ColId,
+        to_labels: Option<LabelExpr>,
+        filter: Option<ExprId>,
+        each_edge: Vec<(ColId, ExprId)>,
+        each_node: Vec<(ColId, ExprId)>,
+        optional: bool,
     },
     WcojJoin {
         vars: Vec<ColId>,
@@ -930,6 +986,7 @@ impl Op {
             Op::Assert { .. } => "Assert",
             Op::Choose { .. } => "Choose",
             Op::Match { .. } => "Match",
+            Op::NodeScan { .. } => "NodeScan",
             Op::Expand { .. } => "Expand",
             Op::PathSearch { .. } => "PathSearch",
             Op::WcojJoin { .. } => "WcojJoin",
@@ -965,7 +1022,7 @@ impl Op {
     }
 
     /// Every operator name, in catalogue order.
-    pub const NAMES: [&'static str; 52] = [
+    pub const NAMES: [&'static str; 53] = [
         "Scan",
         "Values",
         "Filter",
@@ -987,6 +1044,7 @@ impl Op {
         "Assert",
         "Choose",
         "Match",
+        "NodeScan",
         "Expand",
         "PathSearch",
         "WcojJoin",
@@ -1042,7 +1100,10 @@ impl Op {
                 (2, Some(2))
             }
             Op::SetOp { .. } | Op::Choose { .. } | Op::WcojJoin { .. } => (2, None),
-            Op::Match { .. } | Op::CreateTable { .. } | Op::Session { .. } => (0, Some(1)),
+            Op::Match { .. }
+            | Op::NodeScan { .. }
+            | Op::CreateTable { .. }
+            | Op::Session { .. } => (0, Some(1)),
             _ => (1, Some(1)),
         }
     }
@@ -1103,7 +1164,26 @@ impl Op {
                 v.push(*to);
                 v.extend(via.iter().copied());
             }
-            Op::PathSearch { to, path, .. } => v.extend([*to, *path]),
+            Op::NodeScan { node, .. } => v.push(*node),
+            Op::PathSearch {
+                to,
+                path,
+                unit,
+                each_edge,
+                each_node,
+                ..
+            } => {
+                v.extend([*to, *path]);
+                if let RepeatUnit::Steps(hops) = unit {
+                    for h in hops {
+                        v.extend(h.via.iter().copied());
+                        v.push(h.to);
+                    }
+                }
+                v.extend(each_edge.iter().map(|x| x.0));
+                v.extend(each_node.iter().map(|x| x.0));
+                dedup(&mut v);
+            }
             Op::DocNavigate { out, .. }
             | Op::TopKByScore { out, .. }
             | Op::TimeBucket { out, .. } => v.push(*out),
@@ -1124,6 +1204,30 @@ impl Op {
                 v.extend(returning.iter().filter(|o| o.expr.is_some()).map(|o| o.col))
             }
             _ => {}
+        }
+        v
+    }
+
+    /// The columns a `PathSearch` defines for one repetition only (its `steps` hops and its `each-edge` and
+    /// `each-node` variables): defined by the node but not among its outputs (decision 25am).
+    pub fn local_cols(&self) -> Vec<ColId> {
+        let mut v = Vec::new();
+        if let Op::PathSearch {
+            unit,
+            each_edge,
+            each_node,
+            ..
+        } = self
+        {
+            if let RepeatUnit::Steps(hops) = unit {
+                for h in hops {
+                    v.extend(h.via.iter().copied());
+                    v.push(h.to);
+                }
+            }
+            v.extend(each_edge.iter().map(|x| x.0));
+            v.extend(each_node.iter().map(|x| x.0));
+            dedup(&mut v);
         }
         v
     }
@@ -1312,10 +1416,36 @@ impl Op {
                 v.extend(keep.and_then(|x| x.count()));
                 v.extend(filter.iter().copied());
             }
-            Op::PathSearch {
-                select: PathSelect::Shortest(k),
+            Op::NodeScan { filter, .. } => v.extend(filter.iter().copied()),
+            Op::Expand {
+                edge_where,
+                to_where,
                 ..
-            } => v.push(*k),
+            } => v.extend(edge_where.iter().chain(to_where).copied()),
+            Op::PathSearch {
+                unit,
+                min_hops,
+                max_hops,
+                select,
+                filter,
+                each_edge,
+                each_node,
+                ..
+            } => {
+                if let RepeatUnit::Steps(hops) = unit {
+                    for h in hops {
+                        v.extend(h.edge_where.iter().chain(&h.to_where).copied());
+                    }
+                }
+                for c in std::iter::once(min_hops).chain(max_hops) {
+                    if let HopCount::Expr(e) = c {
+                        v.push(*e);
+                    }
+                }
+                v.extend(select.count());
+                v.extend(filter.iter().copied());
+                v.extend(each_edge.iter().chain(each_node).map(|x| x.1));
+            }
             Op::DocNavigate { path, .. } => path.iter().for_each(|s| s.exprs(&mut v)),
             Op::JsonTable {
                 ctx,

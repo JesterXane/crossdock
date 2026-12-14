@@ -386,6 +386,49 @@ fn revised_forms_are_checked() {
         assert_eq!(l, 8, "change case {i}: {msg}");
         assert!(msg.contains(needle), "change case {i}: {msg}");
     }
+    // The graph steps (decision 25az): BOOLEAN filters, counts, non-empty steps, padded columns nullable,
+    // and a repetition's local columns are not outputs.
+    let steps: &[(&str, &str)] = &[
+        (
+            "%2 = Expand %1 graph(g) from(#2) edge(%, out) to(#3) edge-where(lit(INT64, 1))\n",
+            "BOOLEAN",
+        ),
+        (
+            "%2 = PathSearch %1 graph(g) from(#2) edge(%, out) hops(3..1) mode(walk) select(all) to(#3) path(#6)\n",
+            "minimum is above the maximum",
+        ),
+        (
+            "%2 = PathSearch %1 graph(g) from(#2) edge(%, out) hops(1..2) mode(walk) select(any lit(INT32, 1)) to(#3) path(#6)\n",
+            "path count",
+        ),
+        (
+            "%2 = PathSearch %1 graph(g) from(#2) edge(%, out) hops(1..2) mode(walk) select(all) to(#3) path(#6) optional\n",
+            "pads it with null",
+        ),
+        (
+            "%2 = PathSearch %1 graph(g) from(#2) edge(%, out) hops(1..2) mode(walk) select(all) to(#3) path(#6) each-node(#7, lit(TEXT, 'x'))\n",
+            "BOOLEAN",
+        ),
+    ];
+    let paths = "col #6 \"p\" PATH not-null\ncol #7 \"v\" NODE not-null\n";
+    for (i, (line, needle)) in steps.iter().enumerate() {
+        let src = format!("{head}{paths}%1 = NodeScan graph(g) node(#2)\n{line}return %2\n");
+        let (l, _, msg) = read_err(&src);
+        assert_eq!(l, 10, "step case {i}: {msg}");
+        assert!(msg.contains(needle), "step case {i}: {msg}");
+    }
+    let local = format!(
+        "{head}{paths}%1 = NodeScan graph(g) node(#2)\n\
+         %2 = PathSearch %1 graph(g) from(#2) edge(%, out) hops(1..2) mode(walk) select(all) to(#3) path(#6) \
+         each-node(#7, eq(#7, #2))\n%3 = Filter %2 pred(eq(#7, #3))\nreturn %3\n"
+    );
+    let (l, _, msg) = read_err(&local);
+    // The Filter reads #7 as an outer reference, so the statement's return refuses it.
+    assert_eq!(
+        (l, msg.contains("no node provides")),
+        (12, true),
+        "a local column used after its PathSearch: {msg}"
+    );
     let table =
         "%1 = JsonTable ctx(lit(JSON, '{}')) path(lit(TEXT, '$')) cols(#5 exists on-empty(null))\n";
     let (l, _, msg) = read_err(&format!("{head}{table}return %1\n"));

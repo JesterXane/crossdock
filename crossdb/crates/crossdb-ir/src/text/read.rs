@@ -12,10 +12,10 @@ use crate::id::{ColId, ColSet, ExprId, NodeId, ParamId};
 use crate::ir::{Column, Ir, IrError, MAX_EXPR_DEPTH, Param};
 use crate::op::{
     Access, AggCall, ApplyKind, Behavior, Direction, FillMode, Frame, FrameBound, FrameExclude,
-    FrameUnits, JoinKind, JtCol, MatchMode, MergeAction, MergeWhen, OnCommit, Op, OutItem,
-    PathSelect, PatternMode, PivotCell, QName, Quotes, RecCycle, RecSearch, RowPattern,
-    RowsPerMatch, SampleMethod, SessionAction, SetKind, SetMap, SortKey, TableOnError, TxnAction,
-    UnpivotGroup, WinCall, Wrapper,
+    FrameUnits, Hop, HopCount, JoinKind, JtCol, MatchMode, MergeAction, MergeWhen, OnCommit, Op,
+    OutItem, PathSelect, PatternMode, PivotCell, QName, Quotes, RecCycle, RecSearch, RepeatUnit,
+    RowPattern, RowsPerMatch, SampleMethod, SessionAction, SetKind, SetMap, SortKey, TableOnError,
+    TxnAction, UnpivotGroup, WinCall, Wrapper,
 };
 use crossdb_types::ty::Type;
 use crossdb_types::value::{Value, parse_element};
@@ -755,6 +755,80 @@ impl Reader {
         Ok(id)
     }
 
+    /// A `PathSearch` hop count: a number, or a parameter.
+    fn hop_count(&mut self, c: &mut Cursor<'_>) -> Result<HopCount, ReadError> {
+        if c.peek().is_some_and(|x| x.is_ascii_digit()) {
+            let at = *c;
+            let n = c.number()?;
+            return u32::try_from(n)
+                .map(HopCount::Lit)
+                .map_err(|_| at.error("hop count out of range"));
+        }
+        let mut e = c.raw_until(&['.'])?;
+        let x = self.expr(&mut e, 0)?;
+        e.end()?;
+        Ok(HopCount::Expr(x))
+    }
+
+    /// `#v, e`: an `each-edge` or `each-node` variable and its condition.
+    fn each(&mut self, mut c: Cursor<'_>) -> Result<(ColId, ExprId), ReadError> {
+        let v = c.raw_until(&[','])?;
+        let col = self.col_whole(v)?;
+        c.expect(", ")?;
+        let e = self.expr(&mut c, 0)?;
+        c.end()?;
+        Ok((col, e))
+    }
+
+    /// `hop(edge(<labels>, <dir>), to(#x)[, via(#e)][, edge-where(e)][, to-labels(<labels>)][, to-where(e)])`.
+    fn hop(&mut self, c: &mut Cursor<'_>) -> Result<Hop, ReadError> {
+        c.expect("hop")?;
+        let mut g = c.group()?;
+        let parts = g.list(|x| {
+            let at = *x;
+            let w = x.word()?;
+            let inner = x.group()?;
+            Ok((w, inner, at))
+        })?;
+        let mut it = parts.into_iter().peekable();
+        fn field<'b, I: Iterator<Item = (&'b str, Cursor<'b>, Cursor<'b>)>>(
+            it: &mut std::iter::Peekable<I>,
+            name: &str,
+        ) -> Option<Cursor<'b>> {
+            it.next_if(|p| p.0 == name).map(|p| p.1)
+        }
+        let Some(e) = field(&mut it, "edge") else {
+            return g.err("expected `edge(…)`");
+        };
+        let (label, dir) = edge(e)?;
+        let Some(t) = field(&mut it, "to") else {
+            return g.err("expected `to(…)`");
+        };
+        let to = self.col_whole(t)?;
+        let via = field(&mut it, "via")
+            .map(|c| self.col_whole(c))
+            .transpose()?;
+        let edge_where = field(&mut it, "edge-where")
+            .map(|c| self.expr_whole(c))
+            .transpose()?;
+        let to_labels = field(&mut it, "to-labels").map(labels_whole).transpose()?;
+        let to_where = field(&mut it, "to-where")
+            .map(|c| self.expr_whole(c))
+            .transpose()?;
+        if let Some(p) = it.next() {
+            return p.2.err(format!("`{}` is not a hop field here", p.0));
+        }
+        Ok(Hop {
+            label,
+            dir,
+            to,
+            via,
+            edge_where,
+            to_labels,
+            to_where,
+        })
+    }
+
     /// `depth|breadth, by(#a, …), set(#s)`.
     fn rec_search(&mut self, mut c: Cursor<'_>) -> Result<RecSearch, ReadError> {
         let at = c;
@@ -1090,12 +1164,31 @@ impl Reader {
                     optional: f.flag("optional"),
                 }
             }
+            "NodeScan" => {
+                let graph = qname_whole(f.req("graph")?)?;
+                let node = self.col_whole(f.req("node")?)?;
+                let labels = f.opt("labels").map(labels_whole).transpose()?;
+                let filter = f.opt("where").map(|c| self.expr_whole(c)).transpose()?;
+                Op::NodeScan {
+                    graph,
+                    node,
+                    labels,
+                    filter,
+                    optional: f.flag("optional"),
+                }
+            }
             "Expand" => {
                 let graph = qname_whole(f.req("graph")?)?;
                 let from = self.col_whole(f.req("from")?)?;
                 let (label, dir) = edge(f.req("edge")?)?;
                 let to = self.col_whole(f.req("to")?)?;
                 let via = f.opt("via").map(|c| self.col_whole(c)).transpose()?;
+                let edge_where = f
+                    .opt("edge-where")
+                    .map(|c| self.expr_whole(c))
+                    .transpose()?;
+                let to_labels = f.opt("to-labels").map(labels_whole).transpose()?;
+                let to_where = f.opt("to-where").map(|c| self.expr_whole(c)).transpose()?;
                 Op::Expand {
                     graph,
                     from,
@@ -1103,49 +1196,85 @@ impl Reader {
                     dir,
                     to,
                     via,
+                    edge_where,
+                    to_labels,
+                    to_where,
+                    optional: f.flag("optional"),
                 }
             }
             "PathSearch" => {
                 let graph = qname_whole(f.req("graph")?)?;
                 let from = self.col_whole(f.req("from")?)?;
-                let (label, dir) = edge(f.req("edge")?)?;
+                let unit = match f.opt("edge") {
+                    Some(c) => {
+                        let (label, dir) = edge(c)?;
+                        RepeatUnit::Edge(label, dir)
+                    }
+                    None => {
+                        let mut c = f.req("steps")?;
+                        let hops = c.list(|x| self.hop(x))?;
+                        if hops.is_empty() {
+                            return c.err("expected at least one `hop(…)`");
+                        }
+                        RepeatUnit::Steps(hops)
+                    }
+                };
                 let mut h = f.req("hops")?;
-                let min = h.number()?;
+                let min_hops = self.hop_count(&mut h)?;
                 h.expect("..")?;
-                let max = if h.eat("inf") {
+                let max_hops = if h.eat("inf") {
                     None
                 } else {
-                    Some(h.number()?)
+                    Some(self.hop_count(&mut h)?)
                 };
                 h.end()?;
-                let to_u32 =
-                    |v: u64| u32::try_from(v).map_err(|_| h.error("hop count out of range"));
-                let (min_hops, max_hops) = (to_u32(min)?, max.map(to_u32).transpose()?);
                 let mode = self.word_of(f.req("mode")?, PathMode::from_word, "path mode")?;
                 let mut s = f.req("select")?;
                 let select = match s.word()? {
                     "all" => PathSelect::All,
-                    "any" => PathSelect::Any,
+                    "all-shortest" => PathSelect::AllShortest,
+                    "any" if s.at_end() => PathSelect::Any,
+                    "any" => {
+                        s.expect(" ")?;
+                        PathSelect::AnyK(self.expr(&mut s, 0)?)
+                    }
                     "shortest" => {
                         s.expect(" ")?;
                         PathSelect::Shortest(self.expr(&mut s, 0)?)
                     }
-                    _ => return s.err("expected `all`, `any` or `shortest k`"),
+                    _ => {
+                        return s
+                            .err("expected `all`, `any`, `any k`, `shortest k` or `all-shortest`");
+                    }
                 };
                 s.end()?;
                 let to = self.col_whole(f.req("to")?)?;
                 let path = self.col_whole(f.req("path")?)?;
+                let to_labels = f.opt("to-labels").map(labels_whole).transpose()?;
+                let filter = f.opt("where").map(|c| self.expr_whole(c)).transpose()?;
+                let mut each_edge = Vec::new();
+                while let Some(c) = f.opt("each-edge") {
+                    each_edge.push(self.each(c)?);
+                }
+                let mut each_node = Vec::new();
+                while let Some(c) = f.opt("each-node") {
+                    each_node.push(self.each(c)?);
+                }
                 Op::PathSearch {
                     graph,
                     from,
-                    label,
-                    dir,
+                    unit,
                     min_hops,
                     max_hops,
                     mode,
                     select,
                     to,
                     path,
+                    to_labels,
+                    filter,
+                    each_edge,
+                    each_node,
+                    optional: f.flag("optional"),
                 }
             }
             "WcojJoin" => {
@@ -1558,13 +1687,22 @@ fn ident_whole(mut c: Cursor<'_>) -> Result<String, ReadError> {
     Ok(s)
 }
 
-fn edge(mut c: Cursor<'_>) -> Result<(String, Direction), ReadError> {
-    let label = c.ident()?;
+fn edge(mut c: Cursor<'_>) -> Result<(LabelExpr, Direction), ReadError> {
+    let mut l = c.raw_until(&[','])?;
+    let label = label_expr(&mut l, 0)?;
+    l.end()?;
     c.expect(", ")?;
     let at = c;
     let w = c.word()?;
     c.end()?;
     Ok((label, flag_word(&at, w, Direction::from_word, "direction")?))
+}
+
+/// A whole field that holds a label expression.
+fn labels_whole(mut c: Cursor<'_>) -> Result<LabelExpr, ReadError> {
+    let l = label_expr(&mut c, 0)?;
+    c.end()?;
+    Ok(l)
 }
 
 /// The deepest nesting of path patterns, label expressions and `JsonTable` columns the reader accepts.
