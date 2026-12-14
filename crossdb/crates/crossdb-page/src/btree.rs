@@ -66,8 +66,9 @@ pub const DIRECTORY_KEY_LEN: usize = 8;
 pub const DIRECTORY_VALUE_LEN: usize = 16;
 /// Where the object kind is in an object directory value.
 pub const DIRECTORY_KIND_AT: usize = 8;
-/// The highest object kind an object directory value may name (1 to 6; decision 232 adds 5 and 6).
-pub const MAX_OBJECT_KIND: u8 = 6;
+/// The highest object kind an object directory value may name (1 to 7; decision 232 adds 5 and 6, decision 251 adds
+/// 7).
+pub const MAX_OBJECT_KIND: u8 = 7;
 /// An adjacency delta key's length: source, target and edge UIDs.
 pub const ADJACENCY_DELTA_KEY_LEN: usize = 24;
 /// An adjacency directory key's length: source UID and first neighbour index.
@@ -113,6 +114,9 @@ pub enum LeafKind {
     /// An adjacency directory: source UID and first neighbour index, each 8 bytes big-endian → the `CSR` page's ID
     /// (decisions 57 and 232).
     AdjacencyDirectory = 6,
+    /// A key-value table: primary key → the whole row's `row-record/2` body, with no UID (decisions 53, 251 and
+    /// 252).
+    KeyValue = 7,
 }
 
 impl LeafKind {
@@ -124,6 +128,7 @@ impl LeafKind {
             4 => Some(LeafKind::Directory),
             5 => Some(LeafKind::AdjacencyDelta),
             6 => Some(LeafKind::AdjacencyDirectory),
+            7 => Some(LeafKind::KeyValue),
             _ => None,
         }
     }
@@ -135,6 +140,7 @@ impl LeafKind {
             LeafKind::CoAccess => 16,
             LeafKind::Directory => DIRECTORY_VALUE_LEN,
             LeafKind::AdjacencyDelta | LeafKind::AdjacencyDirectory => ADJACENCY_VALUE_LEN,
+            LeafKind::KeyValue => 0,
         }
     }
 
@@ -145,12 +151,12 @@ impl LeafKind {
             LeafKind::Directory => Some(DIRECTORY_KEY_LEN),
             LeafKind::AdjacencyDelta => Some(ADJACENCY_DELTA_KEY_LEN),
             LeafKind::AdjacencyDirectory => Some(ADJACENCY_DIRECTORY_KEY_LEN),
-            LeafKind::Secondary | LeafKind::Primary => None,
+            LeafKind::Secondary | LeafKind::Primary | LeafKind::KeyValue => None,
         }
     }
 }
 
-/// Whether `value` is a valid object directory value: exactly 16 bytes, an object kind from 1 to 6 at byte 8 and zero
+/// Whether `value` is a valid object directory value: exactly 16 bytes, an object kind from 1 to 7 at byte 8 and zero
 /// bytes after it.
 pub fn directory_value_ok(value: &[u8]) -> bool {
     value.len() == DIRECTORY_VALUE_LEN

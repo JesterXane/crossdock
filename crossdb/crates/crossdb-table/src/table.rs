@@ -59,7 +59,7 @@ pub type KeyBound<'a> = Bound<&'a [Option<Value>]>;
 type Pair = (Vec<u8>, Vec<u8>);
 
 /// The byte bounds of a range.
-type ByteRange = (Bound<Vec<u8>>, Bound<Vec<u8>>);
+pub(crate) type ByteRange = (Bound<Vec<u8>>, Bound<Vec<u8>>);
 
 /// Rows by UID and by primary key, and their writes (DB 18 decision 56). Reads take any page view: a read
 /// transaction's snapshot, or the writer's own pages to see its own writes.
@@ -564,27 +564,7 @@ impl Table {
     /// Checks a row against the definition: one value per column, no NULL in a NOT NULL column, and every column
     /// check passed by its non-NULL value (decision 210). Types are checked when the row is encoded.
     fn check_row(&self, row: &[Option<Value>]) -> Result<(), TableError> {
-        if row.len() != self.def.columns.len() {
-            return Err(TableError::row(format!(
-                "the table has {} columns and the row has {} values",
-                self.def.columns.len(),
-                row.len()
-            )));
-        }
-        for (c, v) in self.def.columns.iter().zip(row) {
-            if v.is_none() && !c.nullable {
-                return Err(TableError::NotNull {
-                    column: c.name.clone(),
-                });
-            }
-            if let (Some(check), Some(v)) = (&c.check, v) {
-                check.check(v).map_err(|error| TableError::Check {
-                    column: c.name.clone(),
-                    error,
-                })?;
-            }
-        }
-        Ok(())
+        check_row(&self.def, row)
     }
 
     /// The primary tree's entry of a row: its key and value, a `row-record/2` record (decision 188). With a writer,
@@ -1107,7 +1087,33 @@ impl<P: Pages> Iterator for IndexScan<'_, P> {
     }
 }
 
-fn object<P: Pages>(p: &P, id: u64, kind: ObjectKind) -> Result<Btree, TableError> {
+/// Checks a row against a table definition: one value per column, no NULL in a NOT NULL column, and every column
+/// check passed by its non-NULL value (decision 210). Types are checked when the row is encoded.
+pub(crate) fn check_row(def: &TableDef, row: &[Option<Value>]) -> Result<(), TableError> {
+    if row.len() != def.columns.len() {
+        return Err(TableError::row(format!(
+            "the table has {} columns and the row has {} values",
+            def.columns.len(),
+            row.len()
+        )));
+    }
+    for (c, v) in def.columns.iter().zip(row) {
+        if v.is_none() && !c.nullable {
+            return Err(TableError::NotNull {
+                column: c.name.clone(),
+            });
+        }
+        if let (Some(check), Some(v)) = (&c.check, v) {
+            check.check(v).map_err(|error| TableError::Check {
+                column: c.name.clone(),
+                error,
+            })?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn object<P: Pages>(p: &P, id: u64, kind: ObjectKind) -> Result<Btree, TableError> {
     match ObjectDirectory::get(p, id)? {
         Some(o) if o.kind == kind => Ok(o.tree()),
         Some(o) => Err(TableError::definition(format!(
@@ -1121,7 +1127,7 @@ fn object<P: Pages>(p: &P, id: u64, kind: ObjectKind) -> Result<Btree, TableErro
 }
 
 /// A row's key bytes for `parts`.
-fn key_of(
+pub(crate) fn key_of(
     columns: &[key::KeyColumn],
     parts: &[KeyPart],
     row: &[Option<Value>],
@@ -1138,7 +1144,7 @@ fn uid_at(value: &[u8]) -> Result<u64, TableError> {
     Ok(u64::from_le_bytes(bytes))
 }
 
-fn check_size(tree: &Btree, key: &[u8], value: &[u8]) -> Result<(), TableError> {
+pub(crate) fn check_size(tree: &Btree, key: &[u8], value: &[u8]) -> Result<(), TableError> {
     let len = entry_size(key, value);
     let max = tree.max_entry();
     if len > max {
@@ -1149,7 +1155,7 @@ fn check_size(tree: &Btree, key: &[u8], value: &[u8]) -> Result<(), TableError> 
 
 /// Moves an entry from `before` to `after`: a delete and an insert when the key changes, a value replacement when
 /// only the value does, nothing when neither does.
-fn put<W: PagesMut>(
+pub(crate) fn put<W: PagesMut>(
     tree: &Btree,
     w: &mut W,
     before: &(Vec<u8>, Vec<u8>),
@@ -1179,7 +1185,7 @@ pub fn prefix_successor(b: &[u8]) -> Option<Vec<u8>> {
 
 /// The byte bounds of two key bounds. A bound's values are the first columns of the key; since each `row-key/1`
 /// column is self-delimiting, their bytes are a prefix of every key that starts with those values.
-fn byte_bounds(
+pub(crate) fn byte_bounds(
     columns: &[key::KeyColumn],
     low: KeyBound<'_>,
     high: KeyBound<'_>,
@@ -1214,7 +1220,7 @@ fn byte_bounds(
     Ok((lo, hi))
 }
 
-fn as_ref(b: &Bound<Vec<u8>>) -> Bound<&[u8]> {
+pub(crate) fn as_ref(b: &Bound<Vec<u8>>) -> Bound<&[u8]> {
     match b {
         Bound::Included(v) => Bound::Included(v.as_slice()),
         Bound::Excluded(v) => Bound::Excluded(v.as_slice()),

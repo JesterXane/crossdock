@@ -33,6 +33,8 @@ pub enum ObjectKind {
     AdjacencyDelta = 5,
     /// An adjacency index's directory of `CSR` pages (decisions 57 and 232).
     AdjacencyDirectory = 6,
+    /// A key-value table's tree (decisions 53 and 251).
+    KeyValue = 7,
 }
 
 impl ObjectKind {
@@ -44,6 +46,7 @@ impl ObjectKind {
             4 => Some(ObjectKind::Building),
             5 => Some(ObjectKind::AdjacencyDelta),
             6 => Some(ObjectKind::AdjacencyDirectory),
+            7 => Some(ObjectKind::KeyValue),
             _ => None,
         }
     }
@@ -56,6 +59,7 @@ impl ObjectKind {
             ObjectKind::CoAccess => LeafKind::CoAccess,
             ObjectKind::AdjacencyDelta => LeafKind::AdjacencyDelta,
             ObjectKind::AdjacencyDirectory => LeafKind::AdjacencyDirectory,
+            ObjectKind::KeyValue => LeafKind::KeyValue,
         }
     }
 }

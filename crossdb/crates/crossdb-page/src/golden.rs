@@ -316,6 +316,20 @@ pub fn btree_examples() -> Vec<(&'static str, BtreeSummary)> {
             },
         ),
         (
+            // A key-value table's leaf (decisions 53 and 251): primary key → the whole row's body, with no UID.
+            "key-value-leaf-4k.page",
+            BtreeSummary {
+                id: id(12, 30),
+                lsn: 0x0001_0000_0000_5000,
+                spec: NodeSpec::root_leaf(LeafKind::KeyValue),
+                entries: vec![
+                    (text_key("cart:17"), body(24, 6)),
+                    (text_key("cart:9"), body(11, 7)),
+                    (text_key("session:a"), body(2, 8)),
+                ],
+            },
+        ),
+        (
             // An inner node at level 2 with a truncated separator and children of its class.
             "inner-64k.page",
             BtreeSummary {
