@@ -1,0 +1,28 @@
+// Generated from arch-scaffold template service/1 for registry. Edit freely: `arch-scaffold drift registry` compares it with the current template.
+/// The published contract of the service registry (Service discovery): its items, read over HTTP under /registry/v1.
+@owner(team: "crossdock-core")
+package registry 1.0.0;
+
+use kernel.{Error};
+
+/// An item of the service registry.
+record Item {
+  1: id: text;
+  2: name: text;
+}
+
+/// Published when an item is created.
+record RegistryItemCreated {
+  1: item: Item;
+}
+
+/// Why get_item failed.
+enum ItemErrorCode {
+  1: item_not_found;
+}
+
+/// Reads items.
+service RegistryApi {
+  /// The item with this id.
+  get_item(1: id: text) -> Item ! Error<ItemErrorCode>;
+}

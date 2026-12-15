@@ -516,6 +516,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "contract-registry"
+version = "0.1.0"
+dependencies = [
+ "contract-kernel",
+ "crossdb-types",
+]
+
+[[package]]
+name = "contract-registry-wire"
+version = "0.1.0"
+dependencies = [
+ "arch-json",
+ "arch-wire",
+ "contract-kernel",
+ "contract-kernel-wire",
+ "contract-registry",
+ "crossdb-types",
+]
+
+[[package]]
 name = "contract-sample-base"
 version = "0.1.0"
 dependencies = [
@@ -689,4 +709,18 @@ name = "orm-schema"
 version = "0.1.0"
 dependencies = [
  "crossdb-types",
+]
+
+[[package]]
+name = "registry"
+version = "0.1.0"
+dependencies = [
+ "arch-chassis",
+ "arch-http",
+ "arch-json",
+ "arch-problems",
+ "arch-rulekit",
+ "contract-kernel",
+ "contract-registry",
+ "crossdb-rt",
 ]

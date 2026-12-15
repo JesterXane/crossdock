@@ -19,6 +19,7 @@
     <ProjectReference Include="..\..\src\Crossdock.Kernel\Crossdock.Kernel.csproj" />
     <ProjectReference Include="..\..\src\Crossdock.Pim.Contracts\Crossdock.Pim.Contracts.csproj" />
     <ProjectReference Include="..\..\src\Crossdock.Wire\Crossdock.Wire.csproj" />
+    <ProjectReference Include="..\..\src\Crossdock.Registry.Contracts\Crossdock.Registry.Contracts.csproj" />
   </ItemGroup>
 
   <!-- The golden C# that arch-idlgen generates for sample.cxi and sample_base.cxi (ARCH 7a) and streams.cxi (ARCH 7; wiki

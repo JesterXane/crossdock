@@ -17,7 +17,7 @@
 resolver = "3"
 # ARCH 2 added "contracts/*" with the first generated package, and `arch-scaffold new` (ARCH 5) adds "services/*"
 # with the first service: Cargo rejects a member glob that matches nothing.
-members = ["contracts/*", "crates/*", "testing/*", "tools/*", "demos/*"]
+members = ["contracts/*", "crates/*", "testing/*", "tools/*", "demos/*", "services/*"]
 
 [workspace.package]
 version = "0.1.0"

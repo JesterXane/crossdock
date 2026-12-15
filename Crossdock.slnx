@@ -23,6 +23,7 @@
     <Project Path="src/Crossdock.Eventing/Crossdock.Eventing.csproj" />
     <Project Path="src/Crossdock.Infrastructure/Crossdock.Infrastructure.csproj" />
     <Project Path="src/Crossdock.Orm/Crossdock.Orm.csproj" />
+    <Project Path="src/Crossdock.Registry.Contracts/Crossdock.Registry.Contracts.csproj" />
   </Folder>
   <Folder Name="/src/Hosts/">
     <Project Path="src/Hosts/Crossdock.Billing.Host/Crossdock.Billing.Host.csproj" />

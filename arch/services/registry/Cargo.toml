@@ -1,0 +1,26 @@
+# Generated from arch-scaffold template service/1 for registry. Edit freely: `arch-scaffold drift registry` compares it with the current template.
+[package]
+name = "registry"
+description = "The registry service (Service discovery), on the ARCH service chassis."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "service"
+
+[dependencies]
+arch-chassis = { path = "../../crates/arch-chassis" }
+arch-json = { path = "../../crates/arch-json" }
+contract-kernel = { path = "../../contracts/kernel" }
+contract-registry = { path = "../../contracts/registry" }
+
+[build-dependencies]
+arch-problems = { path = "../../crates/arch-problems" }
+
+[dev-dependencies]
+arch-http = { path = "../../crates/arch-http" }
+arch-rulekit = { path = "../../testing/arch-rulekit" }
+crossdb-rt = { path = "../../../crossdb/crates/crossdb-rt" }

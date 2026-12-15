@@ -13,6 +13,7 @@ flowchart TB
     svc_messaging["messaging: Messaging"]
     svc_orders["orders: Orders"]
     svc_partners["partners: Trading partners"]
+    svc_registry["registry: Service discovery"]
     svc_warehouse["warehouse: Warehouse"]
   end
   subgraph tier2["Tier 2"]

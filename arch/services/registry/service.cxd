@@ -1,0 +1,33 @@
+# Generated from arch-scaffold template service/1 for registry. Edit freely: `arch-scaffold drift registry` compares it with the current template.
+# Service descriptor (format 3): wiki ARCH-Service-Descriptor-Format. Checked by arch-fitness and by the chassis at
+# startup.
+format: 3
+kind: service
+name: registry
+context: Service discovery
+owner: crossdock-core
+tier: 1
+
+libraries:
+  - kernel
+  - registry-contracts
+
+stores:
+  - relational: registry
+
+publishes:
+  - api: RegistryHttp v1 http
+  - event: RegistryItemCreated v1
+
+run:
+  runtime: static-native
+  entry: registry
+  cpu:
+    weight: 100
+    period: 100ms
+  memory: 64MiB
+  io-weight: 100
+  pids: 16
+  ports:
+    - tcp 8761
+  identity: registry.crossdock

@@ -1,0 +1,16 @@
+// Generated from arch-scaffold template service/1 for registry. Edit freely: `arch-scaffold drift registry` compares it with the current template.
+format 1
+
+/// The store of the service registry (Service discovery). Checked by the rule test kit (tests/rules.rs).
+schema registry
+
+/// An item of the service registry.
+table items {
+  id    text  key
+  name  text
+
+  path by_name (name)
+}
+
+/// The item with an id, as the API's get_item returns it.
+query item_by_id(id text) = `SELECT name FROM items WHERE id = $id`
