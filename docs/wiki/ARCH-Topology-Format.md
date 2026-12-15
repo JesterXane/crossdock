@@ -1,6 +1,6 @@
 # ARCH Topology Format
 
-_Last updated: 2026-12-15, during JAM-678 (ARCH 11). Format 1 (`topology/1`) was drafted from the user's ARCH 9 design decisions 2, 3, 5, 14, 22 and 24 (2026-12-14). Format 2 adds the service registry and units with several instances, from ARCH 11's decisions (2026-12-15). Its reader is `arch/crates/arch-topology`._
+_Last updated: 2026-12-15, during JAM-678 (ARCH 11). Format 1 (`topology/1`) was drafted from the user's ARCH 9 design decisions 2, 3, 5, 14, 22 and 24 (2026-12-14). Format 3 adds the service registry and units with several instances, from ARCH 11's decisions (2026-12-15). Its reader is `arch/crates/arch-topology`._
 
 A **topology manifest** is a reviewed text file in `topology/` at the repository root, for example `topology/full-split.cxt`. It says where every service runs. Since ARCH 9 there is no monolith mode (CLAUDE.md rule 9): every module and every Rust service is its own process, and a manifest gives each one:
 - its **unit**, which is exactly one service;
@@ -82,15 +82,15 @@ Keys are a closed set at each place, and each key appears once.
 | data path | text, 1 to 4,096 bytes, with no `..` segment. It is **absolute** if it starts with `/` (or, on Windows, with a drive letter, `:` and `\` or `/`, or with `\\`). Otherwise it is **relative** and resolves against the folder that holds the manifest | `data/pim` |
 | route | `/` followed by 1 to 16 segments joined by `/`. Each segment is 1 to 64 bytes of `a`–`z`, `0`–`9` and `-`. No trailing `/`, at most 256 bytes | `/api/pim` |
 
-## Schema, format 2
+## Schema, format 3
 
-_Added by ARCH 11 (JAM-678), decisions 2, 11, 24, 27, 31 and 33, approved by the user on 2026-12-15._
+_Added by ARCH 11 (JAM-678), decisions 2, 11, 24, 27, 31, 33 and 39, approved by the user on 2026-12-15._
 
-Format 2 adds the service registry ([ARCH Registry Format](ARCH-Registry-Format)) and units with several instances. A reader of format 2 still reads every format 1 file exactly as before. A format 1 file has no registry, and its plans stay `plan 1`.
+Format 3 adds the service registry ([ARCH Registry Format](ARCH-Registry-Format)) and units with several instances. A reader of format 3 still reads every format 1 file exactly as before. A format 1 file has no registry, and its plans stay `plan 1`.
 
 ```
-# Topology manifest (format 2): wiki ARCH-Topology-Format
-format: 2
+# Topology manifest (format 3): wiki ARCH-Topology-Format
+format: 3
 name: registry-demo
 
 router:
@@ -120,7 +120,7 @@ units:
         cell: c2
 ```
 
-Every file starts with `format: 2`. The top-level keys are those of format 1, plus:
+Every file starts with `format: 3`. The top-level keys are those of format 1, plus:
 
 | Key | Required | Type |
 | -- | -- | -- |
@@ -154,7 +154,7 @@ The value types are the resilience catalog's ([ARCH Resilience Policy Format, va
 | `delta-retention` | `retentionTimeInMSInDeltaQueue`, 3 × 60 × 1,000 ([DefaultEurekaServerConfig.java](https://github.com/Netflix/eureka/blob/master/eureka-core/src/main/java/com/netflix/eureka/DefaultEurekaServerConfig.java)) |
 | `sync-empty-wait` | `waitTimeInMsWhenSyncEmpty`, 1,000 × 60 × 5 (ibid.) |
 
-**`units` items, format 2.** A unit has either one instance or a list of them:
+**`units` items, format 3.** A unit has either one instance or a list of them:
 
 - **One instance:** the format 1 keys `service`, `listen`, `data` and `routes`, plus `zone` and `cell`.
 - **Several instances:** `service`, `routes` and `instances`, a list of 1 to 64 mappings. Each item starts with `- listen: <address>`, then optional `data`, `zone` and `cell`. A unit with `instances` has no `listen`, `data`, `zone` or `cell` of its own.
@@ -177,7 +177,7 @@ A word is `[a-z][a-z0-9]*(-[a-z0-9]+)*`, 1 to 64 characters, the resilience cata
 - the router's address, every registry node's address and every instance's address are distinct (`duplicate-address`). Addresses are compared as written, and lowercase is required, so `localhost:1` and `127.0.0.1:1` count as different;
 - `expire` is more than `renew`, and `delta-retention` is at least `fetch-interval` (`bad-value`, at the second key);
 - every route is distinct across the whole manifest (`duplicate-route`);
-- the plan asked for names a unit in the manifest, or, in format 2, an instance id of one (`unknown-unit`, reported by `topology-ffi/1` and `arch-topology up --unit`). A unit with `instances` must be asked for by instance id, because its service name alone does not say which process is starting (`ambiguous-unit`, reported the same way).
+- the plan asked for names a unit in the manifest, or, in format 3, an instance id of one (`unknown-unit`, reported by `topology-ffi/1` and `arch-topology up --unit`). A unit with `instances` must be asked for by instance id, because its service name alone does not say which process is starting (`ambiguous-unit`, reported the same way).
 
 **Descriptor checks** need the repository's `service.cxd` files ([ARCH Service Descriptor Format](ARCH-Service-Descriptor-Format)). `arch-topology check`, `arch-topology up` and `arch-fitness check` run them:
 
@@ -191,7 +191,7 @@ A manifest need not place every service in the repository. A topology may run a 
 
 `arch-router` matches a request's path, without its query, against every route. A route matches when the path equals it, or when the path starts with it followed by `/`. The longest matching route wins. A request that matches no route is answered `404` with problem details. The router never rewrites the path: `/api/pim/v1/items` reaches PIM's host as `/api/pim/v1/items`.
 
-**Format 2.** The router is a registry client (decision 28). It sends each request to the next UP instance of the matched unit, in round robin over its cached view ([ARCH Registry Format, picking an instance](ARCH-Registry-Format#picking-an-instance)), so an instance marked OUT_OF_SERVICE stops getting public traffic. Until its first successful fetch it uses the instances the manifest lists. A unit with no UP instance is answered `503` with problem details.
+**Format 3.** The router is a registry client (decision 28). It sends each request to the next UP instance of the matched unit, in round robin over its cached view ([ARCH Registry Format, picking an instance](ARCH-Registry-Format#picking-an-instance)), so an instance marked OUT_OF_SERVICE stops getting public traffic. Until its first successful fetch it uses the instances the manifest lists. A unit with no UP instance is answered `503` with problem details.
 
 ## The plan
 
@@ -218,7 +218,7 @@ peer orders 127.0.0.1:8103
 
 ### Plan 2
 
-A format 2 manifest gives `plan 2` (decision 29). `topology-ffi/1`'s unit argument may then be a unit's service name, for a unit with one instance, or an instance id. The registry's nodes are the instances of a unit named `registry`, with the zone and cell `default`, so a node's plan is asked for as `registry@<address>`. No unit in `units` may be named `registry` (`duplicate-service`).
+A format 3 manifest gives `plan 2` (decision 29). `topology-ffi/1`'s unit argument may then be a unit's service name, for a unit with one instance, or an instance id. The registry's nodes are the instances of a unit named `registry`, with the zone and cell `default`, so a node's plan is asked for as `registry@<address>`. No unit in `units` may be named `registry` (`duplicate-service`).
 
 ```
 plan 2
@@ -271,7 +271,7 @@ The golden files are in `arch/crates/arch-topology/golden/topology/v1/`. `arch/c
 
 `unknown-unit` cannot come from parsing. The same test pins it by asking `example.cxt` for a unit that file lacks. The descriptor checks are tested against fixture descriptors in `tests/descriptors.rs`.
 
-Format 2's golden files are in `arch/crates/arch-topology/golden/topology/v2/`, in the same form. A format 2 file's `.plans` holds the plan of every instance, the registry's nodes first, then the units' instances in the manifest's order. The set covers this page's format 2 example, the defaults of every timing key, a unit with one instance and zone and cell set, and a unit with several instances. `ambiguous-unit` is pinned like `unknown-unit`, by asking the format 2 example for `sample`.
+Format 3's golden files are in `arch/crates/arch-topology/golden/topology/v3/`, in the same form. A format 3 file's `.plans` holds the plan of every instance, the registry's nodes first, then the units' instances in the manifest's order. The set covers this page's format 3 example, the defaults of every timing key, a unit with one instance and zone and cell set, and a unit with several instances. `ambiguous-unit` is pinned like `unknown-unit`, by asking the format 3 example for `sample`.
 
 ## Fuzzing
 
@@ -279,4 +279,6 @@ Rule 13's fuzz target for this format is deferred until the CrossDB MVP ships (C
 
 ## Versioning
 
-The version is the `format` entry. A later format must read every format-1 golden file to the same plans and reject every invalid one with the same error code. The plan's own version is its first line: `plan 1` for a format 1 manifest, `plan 2` for format 2. The format 2 reader reads every format 1 golden file to its plan 1 unchanged.
+The version is the `format` entry. A later format must read every format-1 golden file to the same plans and reject every invalid one with the same error code. The plan's own version is its first line: `plan 1` for a format 1 manifest, `plan 2` for format 3. The format 3 reader reads every format 1 golden file to its plan 1 unchanged.
+
+There is no format 2 (ARCH 11 decision 39). Format 1's golden file `bad-format-2.cxt` pins `format: 2` as `format-version`, so every reader rejects it, and `arch/formats.txt` records `topology 2` as skipped. The plan keeps its own numbering, so a format 3 manifest gives `plan 2`.

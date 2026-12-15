@@ -12,7 +12,7 @@ This page specifies:
 - the registry digest;
 - the shared vectors, format `registry-vectors/1`, which keep the Rust and C# clients identical (decision 8).
 
-Rule 14 applies: this page is written before the code, the vectors format is versioned, and its golden files must be read the same way by every later version. The timings and node addresses come from the topology manifest's `registry:` block ([ARCH Topology Format, format 2](ARCH-Topology-Format#schema-format-2)).
+Rule 14 applies: this page is written before the code, the vectors format is versioned, and its golden files must be read the same way by every later version. The timings and node addresses come from the topology manifest's `registry:` block ([ARCH Topology Format, format 3](ARCH-Topology-Format#schema-format-3)).
 
 ## Where it runs
 

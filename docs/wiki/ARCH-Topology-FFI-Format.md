@@ -1,10 +1,10 @@
 # ARCH Topology FFI Format
 
-_Last updated: 2026-12-15, during JAM-678 (ARCH 11): the unit argument may name an instance, and a format 2 manifest yields `plan/2` (ARCH 11 decision 29). Approved by the user in ARCH 9 (decisions 3, 18 and 23). Built in Rust (`arch/crates/arch-topology-ffi`) and C# (`src/Crossdock.Topology`)._
+_Last updated: 2026-12-15, during JAM-678 (ARCH 11): the unit argument may name an instance, and a format 3 manifest yields `plan/2` (ARCH 11 decision 29). Approved by the user in ARCH 9 (decisions 3, 18 and 23). Built in Rust (`arch/crates/arch-topology-ffi`) and C# (`src/Crossdock.Topology`)._
 
 This page specifies `topology-ffi`, version 1. It is the C ABI through which a .NET host reads its **plan** from a topology manifest ([ARCH Topology Format](ARCH-Topology-Format#the-plan)). The manifest has one parser, in Rust (decision 3). The C# hosts call it through this ABI instead of keeping a second parser in step.
 
-The ABI is small. One export takes a manifest path and a unit name or instance id and returns its plan as `plan/1` text (a format 1 manifest) or `plan/2` text (a format 2 manifest, ARCH 11), or an error. The C# side parses the plan's few lines.
+The ABI is small. One export takes a manifest path and a unit name or instance id and returns its plan as `plan/1` text (a format 1 manifest) or `plan/2` text (a format 3 manifest, ARCH 11), or an error. The C# side parses the plan's few lines.
 
 Rule 14 applies: this page comes before the code, and every later minor version must keep the declaration snapshots in `arch/crates/arch-topology-ffi/golden/topology-ffi/v1/`. Rule 15 applies to every `unsafe` block on both sides.
 
@@ -59,8 +59,8 @@ archtopo_status archtopo_plan(const uint8_t *manifest, uint64_t manifest_len,
 archtopo_status archtopo_free(archtopo_text *text);
 ```
 
-- `archtopo_plan` reads the file at `manifest`, a path in the platform's form. It runs the manifest checks ([Checks](ARCH-Topology-Format#checks)) and returns the plan of the unit named `unit`. Since ARCH 11, `unit` may also be an instance id (`<service>@<address>`) of a format 2 manifest; a service name with several instances is the error `ambiguous-unit` ([Plan 2](ARCH-Topology-Format#plan-2)). The ABI's declarations and version are unchanged.
-  - **On `ARCHTOPO_OK`,** `text` is the `plan/1` text, or the `plan/2` text for a format 2 manifest.
+- `archtopo_plan` reads the file at `manifest`, a path in the platform's form. It runs the manifest checks ([Checks](ARCH-Topology-Format#checks)) and returns the plan of the unit named `unit`. Since ARCH 11, `unit` may also be an instance id (`<service>@<address>`) of a format 3 manifest; a service name with several instances is the error `ambiguous-unit` ([Plan 2](ARCH-Topology-Format#plan-2)). The ABI's declarations and version are unchanged.
+  - **On `ARCHTOPO_OK`,** `text` is the `plan/1` text, or the `plan/2` text for a format 3 manifest.
   - **On `ARCHTOPO_ERROR`,** `text` is one line: `<path>:<line>:<column>: <code>: <message>`, as the manifest's errors print. Reading the file can fail before parsing; that error has the code `io` at `1:1` and the operating system's message.
 - `archtopo_free` releases a text that `archtopo_plan` returned, and sets its pointer to null and its length to 0. Freeing a text whose pointer is already null is `ARCHTOPO_OK`.
 - The library holds no state between calls, so every export is safe to call from any thread.
