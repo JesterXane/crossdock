@@ -255,6 +255,11 @@ impl Parser<'_> {
                 self.bump();
                 Ok(StatementBody::CreateIndex(self.index_rest(false)?))
             }
+            Tok::Kw(Kw::Inverted) => {
+                self.bump();
+                self.expect_kw(Kw::Index)?;
+                Ok(StatementBody::CreateIndex(self.inverted_index_rest()?))
+            }
             Tok::Kw(Kw::Property | Kw::Graph) => {
                 let property = self.eat_kw(Kw::Property);
                 self.expect_kw(Kw::Graph)?;
@@ -303,6 +308,15 @@ impl Parser<'_> {
                     path,
                 })
             }
+            Tok::Kw(Kw::Json) => {
+                self.bump();
+                self.expect_kw(Kw::Schema)?;
+                let if_not_exists = self.if_not_exists_opt()?;
+                Ok(StatementBody::CreateJsonSchema {
+                    if_not_exists,
+                    text: self.character_string()?,
+                })
+            }
             _ => {
                 for k in [
                     Kw::Table,
@@ -314,6 +328,7 @@ impl Parser<'_> {
                     Kw::Graph,
                     Kw::Or,
                     Kw::Schema,
+                    Kw::Json,
                 ] {
                     self.note(Exp::Kw(k));
                 }
@@ -335,7 +350,7 @@ impl Parser<'_> {
     }
 
     /// `TemporaryWord? 'TABLE' IfNotExists? Name` (no IF NOT EXISTS after OR REPLACE), its elements (optional in
-    /// the pipe form) and `OnCommit?`.
+    /// the pipe form), `TableOptions?` and `OnCommit?`.
     fn create_table_body(
         &mut self,
         start: u32,
@@ -361,6 +376,24 @@ impl Parser<'_> {
             }
             self.expect_p(P::RParen)?;
         }
+        let mut options = Vec::new();
+        if self.eat_kw(Kw::With) {
+            self.expect_p(P::LParen)?;
+            loop {
+                let name = self.ident()?;
+                self.expect_p(P::Eq)?;
+                let value = if self.peek() == Tok::Exact {
+                    TableOptionValue::Number(self.exact_number()?)
+                } else {
+                    TableOptionValue::Name(self.ident()?)
+                };
+                options.push(TableOption { name, value });
+                if !self.eat_p(P::Comma) {
+                    break;
+                }
+            }
+            self.expect_p(P::RParen)?;
+        }
         let on_commit_preserve = if self.eat_kw(Kw::On) {
             self.expect_kw(Kw::Commit)?;
             let w = self.expect_one_of(&[Kw::Preserve, Kw::Delete])?;
@@ -376,6 +409,7 @@ impl Parser<'_> {
                 if_not_exists,
                 name,
                 elements,
+                options,
                 on_commit_preserve,
             },
             self.since(start),
@@ -507,6 +541,11 @@ impl Parser<'_> {
                 self.bump();
                 ColumnConstraint::Check(self.paren_expr()?)
             }
+            Tok::Kw(Kw::Json) => {
+                self.bump();
+                self.expect_kw(Kw::Schema)?;
+                ColumnConstraint::JsonSchema(self.character_string()?)
+            }
             _ => {
                 for k in [
                     Kw::Default,
@@ -521,6 +560,7 @@ impl Parser<'_> {
                     Kw::Unique,
                     Kw::References,
                     Kw::Check,
+                    Kw::Json,
                 ] {
                     self.note(Exp::Kw(k));
                 }
@@ -652,7 +692,17 @@ impl Parser<'_> {
         ])? {
             Kw::Primary => {
                 self.expect_kw(Kw::Key)?;
-                TableConstraintKind::PrimaryKey(self.paren_ident_list()?)
+                self.expect_p(P::LParen)?;
+                let mut columns = Vec::new();
+                loop {
+                    let c = self.ident()?;
+                    columns.push((c, self.direction()));
+                    if !self.eat_p(P::Comma) {
+                        break;
+                    }
+                }
+                self.expect_p(P::RParen)?;
+                TableConstraintKind::PrimaryKey(columns)
             }
             Kw::Unique => TableConstraintKind::Unique(self.paren_ident_list()?),
             Kw::Foreign => {
@@ -742,8 +792,23 @@ impl Parser<'_> {
         self.expect_p(P::LParen)?;
         let mut columns = Vec::new();
         loop {
-            let c = self.ident()?;
-            columns.push((c, self.direction()));
+            let column = self.ident()?;
+            // `IndexPath ::= 'PATH' CHARACTER_STRING 'AS' Type`.
+            let path = if self.eat_kw(Kw::Path) {
+                let path = self.character_string()?;
+                self.expect_kw(Kw::As)?;
+                Some(IndexPath {
+                    path,
+                    ty: self.ty()?,
+                })
+            } else {
+                None
+            };
+            columns.push(IndexKeyPart {
+                column,
+                path,
+                asc: self.direction(),
+            });
             if !self.eat_p(P::Comma) {
                 break;
             }
@@ -751,10 +816,34 @@ impl Parser<'_> {
         self.expect_p(P::RParen)?;
         Ok(CreateIndex {
             unique,
+            inverted: false,
             if_not_exists,
             name,
             table,
             columns,
+        })
+    }
+
+    /// `InvertedIndexRest ::= IfNotExists? Identifier 'ON' Name '(' Identifier ')'`.
+    fn inverted_index_rest(&mut self) -> R<CreateIndex> {
+        let if_not_exists = self.if_not_exists_opt()?;
+        let name = self.ident()?;
+        self.expect_kw(Kw::On)?;
+        let table = self.name()?;
+        self.expect_p(P::LParen)?;
+        let column = self.ident()?;
+        self.expect_p(P::RParen)?;
+        Ok(CreateIndex {
+            unique: false,
+            inverted: true,
+            if_not_exists,
+            name,
+            table,
+            columns: vec![IndexKeyPart {
+                column,
+                path: None,
+                asc: None,
+            }],
         })
     }
 
@@ -1092,6 +1181,7 @@ impl Parser<'_> {
             Kw::Property,
             Kw::Graph,
             Kw::Schema,
+            Kw::Json,
         ])? {
             Kw::Table => {
                 let if_exists = self.if_exists()?;
@@ -1133,6 +1223,14 @@ impl Parser<'_> {
                     } else {
                         Drop::Graph { if_exists, name }
                     }
+                }
+            }
+            Kw::Json => {
+                self.expect_kw(Kw::Schema)?;
+                let if_exists = self.if_exists()?;
+                Drop::JsonSchema {
+                    if_exists,
+                    id: self.character_string()?,
                 }
             }
             _ => {

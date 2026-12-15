@@ -21,6 +21,9 @@
 //! has-older-versions flag. Each kept page copy remembers the commit that replaced it, so its versions cover
 //! `[seq, until)`; a pin at `n` takes the oldest version with `until > n` as its base and, per slot, the store's
 //! record of the smallest commit `S` with `n < S <= base`. Between two kept copies, row undo fills the gap.
+//! A `BTREE` node keeps row undo by key while the commit leaves its shape unchanged (DB 18 decisions 91, 93 and 94):
+//! its records are the keys whose entries changed, and [`PageCache::page_at`] rebuilds an old version by putting
+//! their old entries back.
 //!
 //! Reads take the cache's lock only to name the version they need, then read it from the pool with the lock
 //! released, so a read that misses does not hold up the others (DB 14 decision 9). The pool writes back only
@@ -33,15 +36,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use crossdb_buffer::{BufferPool, Key, PageRef};
-use crossdb_page::{ActiveTxn, Capture, CheckpointSource, PageId, PageStore};
+use crossdb_page::{ActiveTxn, Capture, CheckpointSource, PageId, PageStore, PageType};
 use crossdb_wal::{Appended, Durability, PageChange, RecordBody, Wal};
 
 use crossdb_page::row::{HAS_OLDER_VERSIONS, RowPage};
 
 use crate::apply::{apply, clear_version_flag, page_lsn, same_tuple, set_lsn};
+use crate::btree_undo;
 use crate::error::RecoveryError;
 use crate::recover::Undone;
-use crate::versions::VersionStore;
+use crate::versions::{Name, VersionStore};
 
 /// One committed version of a page: published by commit `seq`, replaced by commit `until` (`u64::MAX` for the
 /// current version). A kept copy covers pins in `[seq, until)`, and earlier pins whose versions row undo rebuilds
@@ -116,10 +120,14 @@ impl Inner {
             .find(|v| v.until > seq)
             .expect("the current version is never replaced");
         let end = v.seq.saturating_add(1);
+        // A base version at or before the pin needs no records: the range is empty (and inverted when the base is
+        // older than the pin).
+        let from = seq.saturating_add(1);
         let lsn = self
             .row_commits
             .get(&id)
-            .and_then(|m| m.range(seq.saturating_add(1)..end).next())
+            .filter(|_| from < end)
+            .and_then(|m| m.range(from..end).next())
             .map(|(_, lsn)| *lsn);
         Named {
             key: Key::committed(id, v.seq),
@@ -233,6 +241,45 @@ impl PageCache {
         .map(some)
     }
 
+    /// Starts background reads of pages `ids` as transaction `txn` would read them (DB 18 decision 30), and returns
+    /// how many were queued. The writer's private pages are in memory already, so only committed versions are read.
+    /// Nothing is queued while the pool's prefetcher is not running.
+    pub fn prefetch_for(&self, txn: u64, ids: &[PageId]) -> usize {
+        let keys: Vec<Key> = {
+            let mut inner = lock(&self.inner);
+            let shared: Vec<PageId> = ids
+                .iter()
+                .copied()
+                .filter(|id| {
+                    !inner
+                        .writer
+                        .as_ref()
+                        .is_some_and(|w| w.txn == txn && w.pages.contains_key(id))
+                })
+                .collect();
+            shared
+                .into_iter()
+                .map(|id| inner.current(&self.pool, id))
+                .collect()
+        };
+        self.pool.prefetch(&keys)
+    }
+
+    /// Starts background reads of pages `ids` as a pin at `seq` would read them (DB 18 decision 30), and returns how
+    /// many were queued: none when `seq` is not pinned, or while the pool's prefetcher is not running.
+    pub fn prefetch_at(&self, seq: u64, ids: &[PageId]) -> usize {
+        let keys: Vec<Key> = {
+            let mut inner = lock(&self.inner);
+            if !inner.pins.contains_key(&seq) {
+                return 0;
+            }
+            ids.iter()
+                .map(|&id| inner.at(&self.pool, id, seq).key)
+                .collect()
+        };
+        self.pool.prefetch(&keys)
+    }
+
     /// Pins the latest published commit and returns its sequence number: [`PageCache::page_at`] with it sees that
     /// commit and none after it until [`PageCache::unpin`].
     pub fn pin(&self) -> u64 {
@@ -288,10 +335,33 @@ impl PageCache {
         if records.is_empty() {
             return Ok(some(base));
         }
+        if btree_undo::is_btree(&base) {
+            let mut keyed = Vec::with_capacity(records.len());
+            for (name, before) in records {
+                let Name::Key(k) = name else {
+                    return Err(RecoveryError::invalid(format!(
+                        "page {id}: a BTREE node has a slot's version record"
+                    )));
+                };
+                keyed.push((k, before));
+            }
+            let lsn = lsn.unwrap_or_else(|| page_lsn(&base));
+            let bytes = btree_undo::rebuild(&base, id, lsn, &keyed).map_err(|e| {
+                RecoveryError::invalid(format!(
+                    "page {id}: its version as of {seq} does not fit: {e}"
+                ))
+            })?;
+            return Ok(Some(PageRef::from(bytes)));
+        }
         let mut bytes = base.to_vec();
         drop(base);
         let mut p = RowPage::trusted(&mut bytes[..]);
-        for (slot, before) in records {
+        for (name, before) in records {
+            let Name::Slot(slot) = name else {
+                return Err(RecoveryError::invalid(format!(
+                    "page {id}: a ROW page has an entry's version record"
+                )));
+            };
             p.delete(slot);
             if let Some(t) = before {
                 p.put(slot, &t).map_err(|e| {
@@ -324,7 +394,10 @@ impl PageCache {
         if let Some(st) = self.vstore()
             && st.has_page(id)
         {
-            for (slot, before) in st.before_all(id, seq, end) {
+            for (name, before) in st.before_all(id, seq, end) {
+                let Name::Slot(slot) = name else {
+                    continue;
+                };
                 match before {
                     Some(t) => rows.insert(slot, t),
                     None => rows.remove(&slot),
@@ -351,7 +424,7 @@ impl PageCache {
         let fast = tuple.is_some_and(|t| t.flags & HAS_OLDER_VERSIONS == 0);
         if !fast
             && let Some(st) = self.vstore()
-            && let Some(before) = st.before(id, slot, seq, end)
+            && let Some(before) = st.before(id, &Name::Slot(slot), seq, end)
         {
             return Ok(before);
         }
@@ -411,6 +484,37 @@ impl PageCache {
         }
     }
 
+    /// Keeps `records` as commit `seq`'s row undo for page `id` when they fit the store's threshold (DB 28 decision
+    /// 11); `old` is the version they replace. Returns whether it kept them.
+    fn keep_undo(
+        &self,
+        inner: &mut Inner,
+        st: &dyn VersionStore,
+        seq: u64,
+        id: PageId,
+        old: &[u8],
+        records: &[(Name, Option<Vec<u8>>)],
+    ) -> bool {
+        let undo: usize = records
+            .iter()
+            .map(|(n, b)| st.record_len(n, b.as_deref()))
+            .sum();
+        if undo > st.copy_threshold(id.size()) {
+            return false;
+        }
+        let refs: Vec<(Name, Option<&[u8]>)> = records
+            .iter()
+            .map(|(n, b)| (n.clone(), b.as_deref()))
+            .collect();
+        st.keep(seq, id, &refs);
+        inner
+            .row_commits
+            .entry(id)
+            .or_default()
+            .insert(seq, page_lsn(old));
+        true
+    }
+
     /// Publishes the writer `txn`'s private copy of `id` as its version `seq`, dirty from `rec_lsn` (or earlier, if
     /// the old current version was dirty). The old current version is kept only if a pin can see it.
     fn publish(
@@ -430,36 +534,45 @@ impl PageCache {
         let mut keep_old = needed;
         if let (true, Some(st)) = (needed, self.vstore()) {
             let old = self.get_locked(old_key)?;
-            if !old.is_empty() {
+            // Row undo is for `ROW` pages by slot and `BTREE` nodes by key (DB 18 decisions 91 and 93): every other
+            // page type a commit changes keeps a page copy (DB 18 decision 24), as does a page whose type the commit
+            // changed or a node whose shape it changed (decision 94).
+            let rows = |b: &[u8]| !b.is_empty() && b[8..10] == (PageType::Row as u16).to_le_bytes();
+            let new_is_row = rows(&self.get_locked(Key::private(id, txn))?);
+            if rows(&old) && new_is_row {
                 let new = self.get_locked(Key::private(id, txn))?;
-                let records = changed_slots(&old, &new);
-                let undo: usize = records
-                    .iter()
-                    .map(|(_, b)| st.record_len(b.as_deref()))
-                    .sum();
-                if undo <= st.copy_threshold(id.size()) {
+                let records: Vec<(Name, Option<Vec<u8>>)> = changed_slots(&old, &new)
+                    .into_iter()
+                    .map(|(n, b)| (Name::Slot(n), b))
+                    .collect();
+                if self.keep_undo(inner, st.as_ref(), seq, id, &old, &records) {
                     keep_old = false;
-                    let refs: Vec<(u32, Option<&[u8]>)> =
-                        records.iter().map(|(n, b)| (*n, b.as_deref())).collect();
-                    st.keep(seq, id, &refs);
-                    inner
-                        .row_commits
-                        .entry(id)
-                        .or_default()
-                        .insert(seq, page_lsn(&old));
                     let mut bytes = new.to_vec();
                     drop(new);
                     let mut p = RowPage::trusted(&mut bytes[..]);
                     for n in 0..p.slot_count() {
                         if let Some(t) = p.get(n)
                             && t.flags & HAS_OLDER_VERSIONS == 0
-                            && st.chained(id, n)
+                            && st.chained(id, &Name::Slot(n))
                         {
                             let flags = t.flags | HAS_OLDER_VERSIONS;
                             p.set_flags(n, flags);
                         }
                     }
                     self.pool.set(Key::private(id, txn), bytes, None)?;
+                }
+            } else {
+                // A BTREE node keeps row undo by key while its shape is unchanged (DB 18 decisions 93 and 94).
+                let new = self.get_locked(Key::private(id, txn))?;
+                if btree_undo::same_shape(&old, &new) {
+                    let records: Vec<(Name, Option<Vec<u8>>)> =
+                        btree_undo::changed_entries(&old, &new)
+                            .into_iter()
+                            .map(|(k, b)| (Name::Key(k), b))
+                            .collect();
+                    if self.keep_undo(inner, st.as_ref(), seq, id, &old, &records) {
+                        keep_old = false;
+                    }
                 }
             }
             st.chose(keep_old);
@@ -697,7 +810,18 @@ impl PageCache {
         let mut inner = lock(&self.inner);
         let key = inner.current(&self.pool, change.page);
         let current = self.get_locked(key)?;
-        if current.is_empty() && !matches!(change.op, crossdb_wal::RowOp::Format) {
+        if current.is_empty()
+            && !matches!(
+                change.op,
+                crossdb_wal::PageOp::Row(crossdb_wal::RowOp::Format)
+                    | crossdb_wal::PageOp::Btree(crossdb_wal::BtreeOp::Format { .. })
+                    | crossdb_wal::PageOp::Alloc(crossdb_wal::AllocOp::Format)
+                    | crossdb_wal::PageOp::Locator(crossdb_wal::LocatorOp::Format { .. })
+                    | crossdb_wal::PageOp::Anchor(crossdb_wal::AnchorOp::Format)
+                    | crossdb_wal::PageOp::Doc(crossdb_wal::DocOp::Format { .. })
+                    | crossdb_wal::PageOp::Csr(crossdb_wal::CsrOp::Format { .. })
+            )
+        {
             return Err(RecoveryError::LogGap {
                 lsn,
                 reason: format!(

@@ -1,0 +1,4 @@
+crossdb-ir-text 2
+%1 = CreateJsonSchema text('{"$id": "urn:acme:line:1", "type": "object", "required": ["sku"]}') if-not-exists
+  {card: 0..0}
+return %1

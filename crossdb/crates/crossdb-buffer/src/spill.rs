@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use crossdb_io::{DurableFile, Storage};
 use crossdb_page::header::{FIRST_PAGE_AT, MAX_CLASS, MIN_CLASS};
-use crossdb_page::{PageError, PageId, RowPage};
+use crossdb_page::{PageError, PageId, check_page};
 use crossdb_prims::format::{CURRENT_EPOCH, Checksum, FilePrefix, FormatError, Problem};
 use crossdb_sys::{Create, FileIo, OpenOptions};
 
@@ -180,9 +180,9 @@ pub fn slot_offset(class: u8, slot: u64) -> u64 {
 }
 
 /// Checks the page in a slot for page `id`, as a page read from a data file is checked (wiki: CrossDB-Storage-Format,
-/// "Reading a page"): the page prefix, the checksum, the page ID and the size class.
+/// "Reading a page"): the page prefix, the checksum, the page ID, the size class and the body of its type.
 pub fn check_slot(bytes: &[u8], id: PageId, at: u64) -> Result<(), PageError> {
-    RowPage::open(bytes, id, at).map(|_| ())
+    check_page(bytes, id, at).map(|_| ())
 }
 
 /// One open spill file: its slots, which are in use, and which are free for reuse.

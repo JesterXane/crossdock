@@ -344,13 +344,15 @@ Every statement lowers into the IR (DB 37 decision 10).
 
 | Operator | Inputs | Fields |
 | -- | -- | -- |
-| `CreateTable` | 0, or 1 for a pipe `CREATE TABLE` (its rows fill the table) | `table(t)`, `temporary`, `replace`, `if-not-exists`, `on-commit(preserve|delete)?`, `columns('…', …)`, `constraints('…', …)` |
+| `CreateTable` | 0, or 1 for a pipe `CREATE TABLE` (its rows fill the table) | `table(t)`, `temporary`, `replace`, `if-not-exists`, `on-commit(preserve|delete)?`, `columns('…', …)`, `constraints('…', …)`, `model(key-value|wide-column)?` (DB 18; absent for a relational table), `max-versions(n)?` (DB 18, a wide-column table's `MAX_VERSIONS`, 1 to 4294967295) |
 | `AlterTable` | 0 | `table(t)`, `actions('…', …)` |
 | `DropTable`, `DropIndex`, `DropPropertyGraph`, `DropSchema` | 0 | `name(n)`, `if-exists`, `cascade|restrict` |
-| `CreateIndex` | 0 | `name(n)`, `table(t)`, `keys('…', …)`, `unique`, `if-not-exists`, `include('…', …)?`, `where('…')?` |
+| `CreateIndex` | 0 | `name(n)`, `table(t)`, `keys('…', …)`, `unique`, `if-not-exists`, `include('…', …)?`, `where('…')?`, `inverted` (DB 18: `CREATE INVERTED INDEX`, whose one key is the document column). A key is its CrossQL text, so a path key part is `doc PATH '$.lines[*].sku' AS TEXT` (DB 18) |
 | `CreatePropertyGraph` | 0 | `name(g)`, `if-not-exists`, `nodes('…', …)`, `edges('…', …)` |
 | `AlterPropertyGraph` | 0 | `name(g)`, `actions('…', …)` (DB 37 decision 56) |
 | `CreateSchema` | 0 | `name(s)`, `if-not-exists` |
+| `CreateJsonSchema` | 0 | `text('…')` (the schema's JSON text; the catalog names it by its `$id`), `if-not-exists` (DB 18, JAM-745) |
+| `DropJsonSchema` | 0 | `id('…')` (the schema's `$id`), `if-exists` (DB 18, JAM-745) |
 | `Transaction` | 0 | `action(start|commit|rollback|savepoint|release|set)`, `name(n)?`, `isolation('…')?`, `access(read-only|read-write)?`, `chain` |
 | `Session` | 0, or 1 for `SESSION SET TABLE` (its rows are the parameter's value, DB 37 decision 57) | `action(set|reset|close)`, `item('…')?`, `value(e)?` |
 

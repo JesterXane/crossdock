@@ -13,6 +13,7 @@
 //! Characters are compared by code point; a collation on the operand is ignored (decision 39).
 
 pub mod dfa;
+pub mod ecma;
 pub mod hir;
 pub mod prog;
 pub mod set;

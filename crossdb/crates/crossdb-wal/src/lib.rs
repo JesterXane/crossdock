@@ -15,6 +15,7 @@ pub mod wal;
 
 pub use error::WalError;
 pub use format::{
-    Checkpoint, CheckpointTxn, DirtyPage, Hold, PageChange, Record, RecordBody, RowOp,
+    AllocOp, AnchorOp, BtreeOp, Checkpoint, CheckpointTxn, CsrOp, DirtyPage, DocOp, Hold,
+    LocatorOp, PageChange, PageOp, Record, RecordBody, RowOp,
 };
 pub use wal::{Appended, ArchivedSegment, Durability, LogReader, Opened, Wal, WalOptions};

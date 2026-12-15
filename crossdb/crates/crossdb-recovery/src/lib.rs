@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 
 mod apply;
+mod btree_undo;
 mod cache;
 mod checkpoint;
 mod error;
@@ -22,4 +23,4 @@ pub use cache::PageCache;
 pub use checkpoint::{CheckpointOptions, Checkpointer, Taken, Trigger};
 pub use error::RecoveryError;
 pub use recover::{RecoveryReport, Undone, recover, rollback};
-pub use versions::VersionStore;
+pub use versions::{Name, VersionStore};

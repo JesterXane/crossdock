@@ -50,6 +50,12 @@ crossdb/data/unicode/*/uca/CollationTest_*.txt filter=lfs diff=lfs merge=lfs -te
 crossdb/data/cldr/*/common/uca/*.txt filter=lfs diff=lfs merge=lfs -text
 crossdb/data/cldr/*/common/main/*.xml filter=lfs diff=lfs merge=lfs -text
 crossdb/data/nist-cavp/shs/SHA512LongMsg.rsp filter=lfs diff=lfs merge=lfs -text
+# The JSON-Schema-Test-Suite and test262's RegExp tests (DB 18, JAM-745): test-only data in Git LFS, exact bytes as
+# published (checked by their SHA256SUMS), which crossdb.yml fetches with the rest of crossdb/data.
+crossdb/data/json-schema-test-suite/** filter=lfs diff=lfs merge=lfs -text
+crossdb/data/test262/** filter=lfs diff=lfs merge=lfs -text
+crossdb/data/json-schema-test-suite/*/SHA256SUMS -filter -diff -merge text eol=lf
+crossdb/data/test262/*/SHA256SUMS -filter -diff -merge text eol=lf
 
 # Shell scripts run in Linux (CI and WSL): keep LF on every checkout.
 *.sh text eol=lf

@@ -524,6 +524,7 @@ dependencies = [
  "crossdb-catalog",
  "crossdb-crossql",
  "crossdb-diag",
+ "crossdb-jsonpath",
  "crossdb-types",
  "crossdb-unicode",
 ]
@@ -564,6 +565,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossdb-jsonpath"
+version = "0.1.0"
+dependencies = [
+ "crossdb-types",
+]
+
+[[package]]
 name = "crossdb-lower"
 version = "0.1.0"
 dependencies = [
@@ -583,6 +591,8 @@ dependencies = [
  "crossdb-catalog",
  "crossdb-diag",
  "crossdb-ir",
+ "crossdb-jsonpath",
+ "crossdb-types",
 ]
 
 [[package]]

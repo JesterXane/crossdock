@@ -49,9 +49,11 @@ fn line_of(scratch: &Scratch, rel: &str, needle: &str) -> usize {
 fn the_real_workspace_passes_every_gate() {
     let report = check(&workspace_root());
     assert!(report.is_clean(), "{:#?}", report.findings);
-    // 36 engine crates (crossdb-lower, DB 37), 15 test crates (crossdb-abigen and crossdb-abi-conformance, DB 27),
-    // 5 tools and 24 demos (crossdb-mvcc-demo, DB 28; crossdb-plan-demo, DB 46; crossdb-ffi-demo, DB 27; crossdb-exec-demo, DB 41).
-    assert_eq!(report.crates, 81);
+    // 38 engine crates (crossdb-lower, DB 37; crossdb-table and crossdb-jsonpath, DB 18), 15 test crates
+    // (crossdb-abigen and crossdb-abi-conformance, DB 27), 5 tools and 30 demos (crossdb-mvcc-demo, DB 28;
+    // crossdb-plan-demo, DB 46; crossdb-ffi-demo, DB 27; crossdb-exec-demo, DB 41; crossdb-operators-demo, DB 42;
+    // crossdb-btree-demo, crossdb-placement-demo, crossdb-demo-shell, crossdb-doc-demo and crossdb-graph-demo, DB 18).
+    assert_eq!(report.crates, 88);
     assert!(report.source_files >= 41);
 }
 
@@ -247,8 +249,9 @@ fn a_missing_lock_file_fails() {
 #[test]
 fn a_lower_layer_depending_on_a_higher_one_fails() {
     let s = copy();
-    s.append(
+    s.replace(
         "crates/crossdb-access/Cargo.toml",
+        "\n[dependencies]\n",
         "\n[dependencies]\ncrossdb-exec = { path = \"../crossdb-exec\" }\n",
     );
     let line = line_of(&s, "crates/crossdb-access/Cargo.toml", "crossdb-exec");
@@ -316,8 +319,9 @@ fn a_test_crate_is_allowed_as_a_dev_dependency_only() {
     let report = check(&s.root);
     assert!(report.is_clean(), "{:#?}", report.findings);
 
-    s.append(
+    s.replace(
         "crates/crossdb-access/Cargo.toml",
+        "\n[dependencies]\n",
         "\n[dependencies]\ncrossdb-sim = { path = \"../../testing/crossdb-sim\" }\n",
     );
     only(
@@ -370,8 +374,9 @@ fn a_layer_violation_through_workspace_dependencies_fails() {
         "Cargo.toml",
         "\n[workspace.dependencies]\ncrossdb-raft = { path = \"crates/crossdb-raft\" }\n",
     );
-    s.append(
+    s.replace(
         "crates/crossdb-access/Cargo.toml",
+        "\n[dependencies]\n",
         "\n[dependencies]\ncrossdb-raft = { workspace = true }\n",
     );
     only(
@@ -541,7 +546,7 @@ fn the_cli_reports_ok_findings_and_annotations() {
     let root = workspace_root();
     let (code, out, _) = run(&["check", "--root", root.to_str().unwrap()]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.starts_with("crossdb-policy: OK. 81 crates"), "{out}");
+    assert!(out.starts_with("crossdb-policy: OK. 88 crates"), "{out}");
 
     let s = copy();
     s.append(

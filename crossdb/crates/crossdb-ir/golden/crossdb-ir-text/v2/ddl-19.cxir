@@ -1,0 +1,4 @@
+crossdb-ir-text 2
+%1 = CreateIndex name(pim.order_sku) table(pim.orders) keys('doc PATH ''$.lines[*].sku'' AS TEXT', 'id DESC')
+  {card: 0..0}
+return %1

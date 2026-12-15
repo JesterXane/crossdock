@@ -1,0 +1,72 @@
+crossql-corpus 1
+# Unbounded quantifiers need a selective or restrictive path pattern (DB 18 decision 246, JAM-745).
+
+case match-unbounded-needs-prefix
+spec CrossDB-CrossQL-Reference#path-patterns
+given supply-tables
+given supply-graph
+expect error 42601 CQ-GRAPH-0009 2:19-2:34
+USE supply
+MATCH (c:Customer)-[:SHIPS_TO]->+(w)
+RETURN c.name AS name
+====
+
+case match-unbounded-all-is-not-selective
+spec CrossDB-CrossQL-Reference#path-patterns
+given supply-tables
+given supply-graph
+expect error 42601 CQ-GRAPH-0009 2:23-2:38
+USE supply
+MATCH ALL (c:Customer)-[:SHIPS_TO]->*(w)
+RETURN c.name AS name
+====
+
+case match-unbounded-any-shortest
+spec CrossDB-CrossQL-Reference#path-patterns
+given supply-tables
+given supply-graph
+expect valid
+USE supply
+MATCH ANY SHORTEST (c:Customer)-[:SHIPS_TO]->+(w)
+RETURN c.name AS name
+====
+
+case match-unbounded-trail
+spec CrossDB-CrossQL-Reference#path-patterns
+given supply-tables
+given supply-graph
+expect valid
+USE supply
+MATCH TRAIL (c:Customer)-[:SHIPS_TO]->{1,}(w)
+RETURN c.name AS name
+====
+
+case match-unbounded-restrictive-group
+spec CrossDB-CrossQL-Reference#path-patterns
+given supply-tables
+given supply-graph
+expect valid
+USE supply
+MATCH (c:Customer)(ACYCLIC (a)-[:SHIPS_TO]->+(b))(w)
+RETURN c.name AS name
+====
+
+case match-unbounded-repeated-group
+spec CrossDB-CrossQL-Reference#path-patterns
+given supply-tables
+given supply-graph
+expect error 42601 CQ-GRAPH-0009 2:19-2:50
+USE supply
+MATCH (c:Customer)(ACYCLIC (a)-[:SHIPS_TO]->(b))*(w)
+RETURN c.name AS name
+====
+
+case match-unbounded-keep
+spec CrossDB-CrossQL-Reference#path-patterns
+given supply-tables
+given supply-graph
+expect valid
+USE supply
+MATCH (c:Customer)-[:SHIPS_TO]->+(w) KEEP ANY
+RETURN c.name AS name
+====

@@ -858,6 +858,8 @@ pub enum ObjectRef {
     Graph(String),
     Index(String),
     Schema(String),
+    /// A JSON Schema, by `$id`; empty for creating one (DB 18).
+    JsonSchema(String),
 }
 
 /// The SQL privileges (ISO/IEC 9075-2, "privileges"), and the DDL actions DB 103 grants.
@@ -938,6 +940,11 @@ pub enum Ddl {
         if_exists: bool,
         cascade: bool,
     },
+    /// `CREATE JSON SCHEMA` (DB 18 decision 226): the catalog's compiler checks the text and names it by its `$id`
+    /// when the statement is applied.
+    CreateJsonSchema { text: String, if_not_exists: bool },
+    /// `DROP JSON SCHEMA '<$id>'`: refused when a column declares the schema.
+    DropJsonSchema { id: String, if_exists: bool },
 }
 
 /// A transaction statement's action.

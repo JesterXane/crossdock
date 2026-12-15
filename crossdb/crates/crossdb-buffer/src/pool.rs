@@ -34,10 +34,11 @@ use std::time::Duration;
 use crossdb_diag::Telemetry;
 use crossdb_io::{DurableFile, Storage};
 use crossdb_page::row::HAS_OLDER_VERSIONS;
-use crossdb_page::{PageError, PageId, PageStore, RowPage};
+use crossdb_page::{PageError, PageId, PageStore, PageType, RowPage, check_page};
 use crossdb_sys::events::Event;
 
 use crate::error::BufferError;
+use crate::prefetch::{PrefetchOptions, Prefetcher, Request};
 use crate::spill::{self, Kind, SpillFile};
 use crate::stats::{PoolStats, Stats, bump};
 
@@ -170,6 +171,8 @@ struct Frame {
     loading: bool,
     /// The frame's place in the clock, when it is resident and not empty.
     ring: Option<usize>,
+    /// The prefetcher loaded the bytes and no read has used them yet (DB 18 decision 30).
+    prefetched: bool,
 }
 
 impl Frame {
@@ -194,7 +197,7 @@ struct State {
     hand: usize,
     /// Bytes of resident frames, plus the room reserved by loads in progress and by query memory grants.
     used: u64,
-    /// Bytes reserved for query memory ([`BufferPool::reserve`], DB 41 decision 8), counted in `used` too.
+    /// Bytes reserved for query memory ([`PoolCore::reserve`], DB 41 decision 8), counted in `used` too.
     reserved: u64,
     dirty: u64,
     spilled: u64,
@@ -211,7 +214,25 @@ struct Signal {
 }
 
 /// The pages of one data directory in memory under a byte budget.
+///
+/// A handle on the pool's [`PoolCore`], whose methods it derefs to. The background threads (the writer and the
+/// prefetcher) hold only a weak reference to the core, never to this handle, so the handle's last reference is always
+/// dropped on an owner's thread: its `Drop` stops and joins them there, and the core, its page store and the data
+/// directory's lock are released before that drop returns.
 pub struct BufferPool {
+    core: Arc<PoolCore>,
+}
+
+impl std::ops::Deref for BufferPool {
+    type Target = PoolCore;
+
+    fn deref(&self) -> &PoolCore {
+        &self.core
+    }
+}
+
+/// What a [`BufferPool`] holds: its pages, budget and statistics. Reached through the handle.
+pub struct PoolCore {
     store: Arc<PageStore>,
     options: BufferOptions,
     state: Mutex<State>,
@@ -219,39 +240,50 @@ pub struct BufferPool {
     stats: Arc<Stats>,
     signal: Arc<Signal>,
     writer: Mutex<Option<JoinHandle<()>>>,
+    prefetcher: Mutex<Option<Prefetcher>>,
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 fn sealed(bytes: &[u8]) -> Vec<u8> {
     let mut b = bytes.to_vec();
-    RowPage::trusted(&mut b[..]).seal();
+    crossdb_page::header::seal(&mut b);
     b
 }
 
-/// Reads page `id` from its data file: its bytes, or empty when it was never written. The page must be a `ROW` page.
-/// Its tuples' has-older-versions flags are cleared: they are hints of DB 28's in-memory version store, which holds
-/// nothing for a page read back from its file (DB 28 decision 8).
+/// Reads page `id` from its data file: its bytes, or empty when it was never written. The page must be a page of a
+/// type this binary reads (`ROW` or `BTREE`), and passes its format's checks. A `ROW` page's has-older-versions flags
+/// are cleared: they are hints of DB 28's in-memory version store, which holds nothing for a page read back from its
+/// file (DB 28 decision 8).
 fn read_data(store: &PageStore, id: PageId) -> Result<Vec<u8>, BufferError> {
     match store.read(id) {
-        Ok(mut b) => {
-            RowPage::open(&b[..], id, 0)?;
-            let mut p = RowPage::trusted(&mut b[..]);
-            for n in 0..p.slot_count() {
-                if let Some(t) = p.get(n)
-                    && t.flags & HAS_OLDER_VERSIONS != 0
-                {
-                    let flags = t.flags & !HAS_OLDER_VERSIONS;
-                    p.set_flags(n, flags);
-                }
-            }
-            Ok(b)
+        Ok(b) => {
+            check_page(&b[..], id, 0)?;
+            Ok(clear_hints(b))
         }
         Err(PageError::NeverWritten { .. }) => Ok(Vec::new()),
         Err(e) => Err(e.into()),
     }
+}
+
+/// Clears a `ROW` page's has-older-versions flags, which describe DB 28's in-memory version store and mean nothing
+/// for a page read back from its file. Other pages are returned as they are. `bytes` has passed its checks.
+pub(crate) fn clear_hints(mut b: Vec<u8>) -> Vec<u8> {
+    if b.get(8..10) != Some(&(PageType::Row as u16).to_le_bytes()[..]) {
+        return b;
+    }
+    let mut p = RowPage::trusted(&mut b[..]);
+    for n in 0..p.slot_count() {
+        if let Some(t) = p.get(n)
+            && t.flags & HAS_OLDER_VERSIONS != 0
+        {
+            let flags = t.flags & !HAS_OLDER_VERSIONS;
+            p.set_flags(n, flags);
+        }
+    }
+    b
 }
 
 /// Where a load reads from.
@@ -296,16 +328,72 @@ impl BufferPool {
             t.metrics().add_source(move |out| stats.points(out));
         }
         Ok(Arc::new(BufferPool {
-            store,
-            options,
-            state: Mutex::new(State::default()),
-            loaded: Condvar::new(),
-            stats,
-            signal: Arc::new(Signal::default()),
-            writer: Mutex::new(None),
+            core: Arc::new(PoolCore {
+                store,
+                options,
+                state: Mutex::new(State::default()),
+                loaded: Condvar::new(),
+                stats,
+                signal: Arc::new(Signal::default()),
+                writer: Mutex::new(None),
+                prefetcher: Mutex::new(None),
+            }),
         }))
     }
 
+    /// Starts the prefetch thread: see [`crate::prefetch`]. Until it runs, [`PoolCore::prefetch`] does nothing.
+    pub fn start_prefetcher(&self, options: PrefetchOptions) -> Result<(), BufferError> {
+        let mut p = lock(&self.core.prefetcher);
+        if p.is_none() {
+            *p = Some(Prefetcher::start(&self.core, options)?);
+        }
+        Ok(())
+    }
+
+    /// Starts the background writer thread (decision 12). It stops when [`PoolCore::stop_writer`] is called or the
+    /// pool is dropped.
+    pub fn start_writer(&self) -> Result<(), BufferError> {
+        let core = &self.core;
+        let mut w = lock(&core.writer);
+        if w.is_some() {
+            return Ok(());
+        }
+        lock(&core.signal.state).1 = false;
+        let pool: Weak<PoolCore> = Arc::downgrade(core);
+        let signal = Arc::clone(&core.signal);
+        let period = core.options.writer_period;
+        let handle = std::thread::Builder::new()
+            .name("crossdb-bgwriter".to_string())
+            .spawn(move || {
+                loop {
+                    {
+                        let mut s = lock(&signal.state);
+                        if !s.0 && !s.1 {
+                            s = signal
+                                .cv
+                                .wait_timeout(s, period)
+                                .unwrap_or_else(|p| p.into_inner())
+                                .0;
+                        }
+                        if s.1 {
+                            return;
+                        }
+                        s.0 = false;
+                    }
+                    let Some(pool) = pool.upgrade() else {
+                        return;
+                    };
+                    // A failed write leaves its pages dirty: eviction or the next flush meets the error again.
+                    let _ = pool.write_down();
+                }
+            })
+            .map_err(BufferError::from)?;
+        *w = Some(handle);
+        Ok(())
+    }
+}
+
+impl PoolCore {
     pub fn store(&self) -> &Arc<PageStore> {
         &self.store
     }
@@ -376,6 +464,7 @@ impl BufferPool {
         let dirty = f.dirty.is_some();
         f.bytes = Some(bytes);
         f.usage = 1;
+        f.prefetched = false;
         st.used += len;
         if dirty {
             st.dirty += len;
@@ -386,10 +475,13 @@ impl BufferPool {
     }
 
     /// Takes the frame's resident bytes out of the count and the clock.
-    fn uninstall(st: &mut State, key: Key) -> Option<Arc<Vec<u8>>> {
+    fn uninstall(stats: &Stats, st: &mut State, key: Key) -> Option<Arc<Vec<u8>>> {
         Self::ring_remove(st, key);
         let f = st.frames.get_mut(&key).expect("a frame");
         let bytes = f.bytes.take()?;
+        if std::mem::take(&mut f.prefetched) {
+            bump(&stats.prefetch_unused, 1);
+        }
         let len = bytes.len() as u64;
         st.used -= len;
         if f.dirty.is_some() {
@@ -539,7 +631,7 @@ impl BufferPool {
             }
             Home::Data | Home::Spill { .. } => {}
         }
-        Self::uninstall(st, key);
+        Self::uninstall(&self.stats, st, key);
         bump(&self.stats.evictions, 1);
         self.gauges(st);
         Ok(())
@@ -571,6 +663,7 @@ impl BufferPool {
                 usage: 0,
                 loading: false,
                 ring: None,
+                prefetched: false,
             },
         );
         0
@@ -593,6 +686,9 @@ impl BufferPool {
             if let Some(b) = &f.bytes {
                 f.usage = (f.usage + 1).min(MAX_USAGE);
                 bump(&self.stats.hits, 1);
+                if std::mem::take(&mut f.prefetched) {
+                    bump(&self.stats.prefetch_used, 1);
+                }
                 return Ok(Some(PageRef(Arc::clone(b))));
             }
             if f.loading {
@@ -650,7 +746,7 @@ impl BufferPool {
     }
 
     /// Reserves `bytes` of the budget for query memory (DB 41 decision 8): unpinned frames are evicted as a load
-    /// evicts them, then the bytes count as used until [`BufferPool::release`] returns them, so pages and query
+    /// evicts them, then the bytes count as used until [`PoolCore::release`] returns them, so pages and query
     /// memory share one budget. `OutOfMemory` when pinned pages leave no room; the operator then spills instead.
     pub fn reserve(&self, bytes: u64) -> Result<(), BufferError> {
         if bytes == 0 {
@@ -664,7 +760,7 @@ impl BufferPool {
         Ok(())
     }
 
-    /// Returns `bytes` that [`BufferPool::reserve`] reserved. Returning more than is reserved is a caller bug; the
+    /// Returns `bytes` that [`PoolCore::reserve`] reserved. Returning more than is reserved is a caller bug; the
     /// count stops at zero.
     pub fn release(&self, bytes: u64) {
         let mut st = lock(&self.state);
@@ -716,10 +812,11 @@ impl BufferPool {
                     usage: 0,
                     loading: false,
                     ring: None,
+                    prefetched: false,
                 });
             }
         }
-        Self::uninstall(&mut st, key);
+        Self::uninstall(&self.stats, &mut st, key);
         Self::unspill(&mut st, key);
         if let Slot::Committed(_) = key.slot {
             let f = st.frames.get_mut(&key).expect("checked above");
@@ -787,7 +884,7 @@ impl BufferPool {
             if keep_old {
                 self.retire(&mut st, old)?;
             } else {
-                Self::remove_locked(&mut st, old);
+                self.remove_locked(&mut st, old);
             }
         }
         st.current.insert(page, seq);
@@ -866,11 +963,11 @@ impl BufferPool {
         Ok(())
     }
 
-    fn remove_locked(st: &mut State, key: Key) {
+    fn remove_locked(&self, st: &mut State, key: Key) {
         if !st.frames.contains_key(&key) {
             return;
         }
-        Self::uninstall(st, key);
+        Self::uninstall(&self.stats, st, key);
         Self::unspill(st, key);
         st.frames.remove(&key);
     }
@@ -878,7 +975,7 @@ impl BufferPool {
     /// Drops frame `key` (an old version no snapshot needs, or a private page): from memory and its spill slot.
     pub fn remove(&self, key: Key) {
         let mut st = self.wait_loaded(lock(&self.state), key);
-        Self::remove_locked(&mut st, key);
+        self.remove_locked(&mut st, key);
         self.gauges(&st);
     }
 
@@ -893,7 +990,7 @@ impl BufferPool {
         for page in pages {
             let key = Key::private(page, txn);
             st = self.wait_loaded(st, key);
-            Self::remove_locked(&mut st, key);
+            self.remove_locked(&mut st, key);
         }
         let files: Vec<SpillId> = st
             .spills
@@ -974,45 +1071,80 @@ impl BufferPool {
         Ok(written)
     }
 
-    /// Starts the background writer thread (decision 12). It stops when [`BufferPool::stop_writer`] is called or the
-    /// pool is dropped.
-    pub fn start_writer(self: &Arc<Self>) -> Result<(), BufferError> {
-        let mut w = lock(&self.writer);
-        if w.is_some() {
-            return Ok(());
+    // Prefetch (DB 18 decisions 30 and 74).
+
+    /// Stops the prefetch thread and waits for it; reads still in flight are cancelled.
+    pub fn stop_prefetcher(&self) {
+        let p = lock(&self.prefetcher).take();
+        if let Some(p) = p {
+            p.stop();
         }
-        lock(&self.signal.state).1 = false;
-        let pool: Weak<BufferPool> = Arc::downgrade(self);
-        let signal = Arc::clone(&self.signal);
-        let period = self.options.writer_period;
-        let handle = std::thread::Builder::new()
-            .name("crossdb-bgwriter".to_string())
-            .spawn(move || {
-                loop {
-                    {
-                        let mut s = lock(&signal.state);
-                        if !s.0 && !s.1 {
-                            s = signal
-                                .cv
-                                .wait_timeout(s, period)
-                                .unwrap_or_else(|p| p.into_inner())
-                                .0;
-                        }
-                        if s.1 {
-                            return;
-                        }
-                        s.0 = false;
-                    }
-                    let Some(pool) = pool.upgrade() else {
-                        return;
-                    };
-                    // A failed write leaves its pages dirty: eviction or the next flush meets the error again.
-                    let _ = pool.write_down();
+    }
+
+    /// Starts reading frames `keys` in the background, and returns at once with how many were queued. A frame is
+    /// queued only when it is a current version that is not resident and not being loaded, its bytes are in its data
+    /// file, and its room fits in the budget without evicting a pinned frame. Nothing is queued while the prefetcher
+    /// is not running.
+    pub fn prefetch(&self, keys: &[Key]) -> usize {
+        let Some(inbox) = lock(&self.prefetcher)
+            .as_ref()
+            .map(|p| Arc::clone(&p.inbox))
+        else {
+            return 0;
+        };
+        let mut queued = Vec::new();
+        {
+            let mut st = lock(&self.state);
+            for &key in keys {
+                let ok = st
+                    .frames
+                    .get(&key)
+                    .is_some_and(|f| f.bytes.is_none() && !f.loading && f.home == Home::Data);
+                if !ok {
+                    continue;
                 }
-            })
-            .map_err(BufferError::from)?;
-        *w = Some(handle);
-        Ok(())
+                let need = key.page.size() as u64;
+                if st.used + need > self.options.budget && self.make_room(&mut st, need).is_err() {
+                    break;
+                }
+                st.used += need;
+                st.frames.get_mut(&key).expect("checked above").loading = true;
+                queued.push(Request { key });
+            }
+            self.gauges(&st);
+        }
+        let n = queued.len();
+        if n > 0 {
+            bump(&self.stats.prefetch_issued, n as u64);
+            if let Err(back) = inbox.push(queued) {
+                for r in back {
+                    self.finish_prefetch(r.key, None);
+                }
+            }
+        }
+        n
+    }
+
+    /// Ends the prefetch of frame `key`: installs `bytes` (checked by the caller), or with `None` gives the frame
+    /// back unloaded. Releases the room reserved for it and wakes readers that waited for it.
+    pub(crate) fn finish_prefetch(&self, key: Key, bytes: Option<Vec<u8>>) {
+        let mut st = lock(&self.state);
+        st.used -= key.page.size() as u64;
+        let Some(f) = st.frames.get_mut(&key) else {
+            self.loaded.notify_all();
+            return;
+        };
+        f.loading = false;
+        match bytes {
+            Some(b) if f.bytes.is_none() => {
+                Self::install(&mut st, key, Arc::new(b));
+                st.frames.get_mut(&key).expect("a frame").prefetched = true;
+                st.frames.get_mut(&key).expect("a frame").usage = 0;
+            }
+            _ => bump(&self.stats.prefetch_failed, 1),
+        }
+        self.loaded.notify_all();
+        self.gauges(&st);
     }
 
     /// Stops the background writer and waits for it.
@@ -1032,6 +1164,7 @@ impl BufferPool {
     /// Closes the pool: stops the background writer and empties `spill/` (decision 11). Dirty pages are not written:
     /// flush first.
     pub fn close(&self) -> Result<(), BufferError> {
+        self.stop_prefetcher();
         self.stop_writer();
         let mut st = lock(&self.state);
         st.spills.clear();
@@ -1041,7 +1174,9 @@ impl BufferPool {
 }
 
 impl Drop for BufferPool {
+    /// Runs on an owner's thread (the background threads never hold the handle), so it can wait for them.
     fn drop(&mut self) {
-        self.stop_writer();
+        self.core.stop_prefetcher();
+        self.core.stop_writer();
     }
 }

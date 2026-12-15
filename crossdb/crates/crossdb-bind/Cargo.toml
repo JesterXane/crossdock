@@ -13,6 +13,8 @@ layer = "query"
 [dependencies]
 # The parsed statements the binder reads (DB 35). Query layer.
 crossdb-crossql = { path = "../crossdb-crossql" }
+# The SQL/JSON path parser, which checks a path index's path (DB 18 decision 283). Query layer.
+crossdb-jsonpath = { path = "../crossdb-jsonpath" }
 # Types (DB 23). Platform layer.
 crossdb-types = { path = "../crossdb-types" }
 # Collation names (DB 24). Platform layer.

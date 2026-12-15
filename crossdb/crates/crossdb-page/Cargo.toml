@@ -11,6 +11,8 @@ publish.workspace = true
 layer = "storage"
 
 [dependencies]
+# lz4-block/1, the codec of compressed B+tree leaves (DB 18 decisions 41 and 130).
+crossdb-compress = { path = "../crossdb-compress" }
 # DB 11's error model and telemetry hub (error codes, metrics).
 crossdb-diag = { path = "../crossdb-diag" }
 # DB 11's quarantine log: pages that fail their checks and cannot be repaired.

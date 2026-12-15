@@ -1,0 +1,78 @@
+crossql-corpus 1
+# Key-value tables: CREATE TABLE ... WITH (MODEL = KEY_VALUE) and its limits (DB 18 decisions 236 and 252 to 256,
+# JAM-745).
+
+case kv-create-get
+spec CrossDB-CrossQL-Reference#key-value-tables
+expect valid
+CREATE TABLE sessions (id TEXT PRIMARY KEY, state TEXT NOT NULL) WITH (MODEL = KEY_VALUE);
+INSERT INTO sessions VALUES ('s1', 'open'), ('s2', 'closed');
+SELECT state FROM sessions WHERE id = 's2'
+----
+order exact
+column state TEXT
+row 'closed'
+====
+
+case kv-key-range
+spec CrossDB-CrossQL-Reference#key-value-tables
+expect valid
+CREATE TABLE ranges (k BIGINT PRIMARY KEY, v TEXT) WITH (model = key_value);
+INSERT INTO ranges VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd');
+FROM ranges |> WHERE k >= 2 AND k < 4 |> SELECT v |> ORDER BY v
+----
+order exact
+column v TEXT
+row 'b'
+row 'c'
+====
+
+case kv-relational-is-the-default
+spec CrossDB-CrossQL-Reference#key-value-tables
+expect valid
+CREATE TABLE plain (k BIGINT PRIMARY KEY, v TEXT) WITH (MODEL = RELATIONAL)
+====
+
+case kv-needs-primary-key
+spec CrossDB-CrossQL-Reference#key-value-tables
+expect error 42P16 CQ-DDL-0010 1:1-1:62
+CREATE TABLE bare (k BIGINT, v TEXT) WITH (MODEL = KEY_VALUE)
+====
+
+case kv-no-unique-beyond-key
+spec CrossDB-CrossQL-Reference#key-value-tables
+expect error 42P16 CQ-DDL-0010 1:1-1:84
+CREATE TABLE kv (k BIGINT PRIMARY KEY, v TEXT, UNIQUE (v)) WITH (MODEL = KEY_VALUE)
+====
+
+case kv-no-index
+spec CrossDB-CrossQL-Reference#key-value-tables
+expect error 42P16 CQ-DDL-0010 2:22-2:24
+CREATE TABLE kv (k BIGINT PRIMARY KEY, v TEXT) WITH (MODEL = KEY_VALUE);
+CREATE INDEX kv_v ON kv (v)
+====
+
+case kv-no-graph
+spec CrossDB-CrossQL-Reference#key-value-tables
+expect error 42P16 CQ-DDL-0010 2:38-2:40
+CREATE TABLE kv (k BIGINT PRIMARY KEY, v TEXT) WITH (MODEL = KEY_VALUE);
+CREATE PROPERTY GRAPH g NODE TABLES (kv KEY (k))
+====
+
+case kv-unknown-option
+spec CrossDB-CrossQL-Reference#key-value-tables
+expect error 22023 CQ-DDL-0011 1:45-1:55
+CREATE TABLE t (k BIGINT PRIMARY KEY) WITH (FILLFACTOR = high)
+====
+
+case kv-unknown-model
+spec CrossDB-CrossQL-Reference#key-value-tables
+expect error 22023 CQ-DDL-0011 1:53-1:61
+CREATE TABLE t (k BIGINT PRIMARY KEY) WITH (MODEL = COLUMNAR)
+====
+
+case kv-option-repeated
+spec CrossDB-CrossQL-Reference#key-value-tables
+expect error 22023 CQ-DDL-0011 1:64-1:82
+CREATE TABLE t (k BIGINT PRIMARY KEY) WITH (MODEL = KEY_VALUE, MODEL = RELATIONAL)
+====

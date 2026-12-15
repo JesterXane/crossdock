@@ -85,7 +85,7 @@ pub fn format(cache: &PageCache, txn: u64, index: u64) -> Appended {
             PageChange {
                 page: page(index),
                 slot: 0,
-                op: RowOp::Format,
+                op: RowOp::Format.into(),
             },
         )
         .unwrap()
@@ -103,7 +103,8 @@ pub fn insert(cache: &PageCache, txn: u64, index: u64, body: &str) -> u32 {
                 slot,
                 op: RowOp::Insert {
                     new: tuple(body.as_bytes()),
-                },
+                }
+                .into(),
             },
         )
         .unwrap();

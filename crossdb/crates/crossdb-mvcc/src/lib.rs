@@ -15,5 +15,5 @@ pub mod record;
 mod stats;
 mod store;
 
-pub use record::VersionRecord;
+pub use record::{Name, VersionRecord};
 pub use store::{Freed, Mvcc, MvccOptions, StoreStats};

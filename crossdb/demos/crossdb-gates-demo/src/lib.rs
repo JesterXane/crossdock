@@ -49,8 +49,9 @@ pub const SCENARIOS: [Scenario; 5] = [
             "crates/crossdb-access/Cargo.toml  + [dependencies] crossdb-exec (storage -> query)",
         ],
         apply: |s| {
-            s.append(
+            s.replace(
                 "crates/crossdb-access/Cargo.toml",
+                "\n[dependencies]\n",
                 "\n[dependencies]\ncrossdb-exec = { path = \"../crossdb-exec\" }\n",
             );
         },

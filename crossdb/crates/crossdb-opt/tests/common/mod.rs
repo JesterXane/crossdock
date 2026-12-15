@@ -8,7 +8,7 @@ use crossdb_bind::{ScanPolicy, Session};
 use crossdb_catalog::MemoryCatalog;
 use crossdb_crossql::lex::Dialect;
 use crossdb_ir::Ir;
-use crossdb_opt::{PlanError, Planned, plan_statement, write_rows};
+use crossdb_opt::{PlanError, Planned, plan_statement, write_rows, write_rows_version};
 
 /// Binds `setup` into a new catalog, then binds and lowers `statement`.
 pub fn prepare(setup: &str, statement: &str) -> (MemoryCatalog, Session, Statement, Ir) {
@@ -53,6 +53,14 @@ pub fn run_with(setup: &str, statement: &str, policy: ScanPolicy) -> Result<Plan
 pub fn explain(setup: &str, statement: &str) -> String {
     match run(setup, statement) {
         Ok(Planned::Explain(rows)) => write_rows(&rows),
+        other => panic!("{statement}: not EXPLAIN rows: {other:?}"),
+    }
+}
+
+/// The rows text of an `EXPLAIN` statement in format version `version`.
+pub fn explain_version(setup: &str, statement: &str, version: u32) -> String {
+    match run(setup, statement) {
+        Ok(Planned::Explain(rows)) => write_rows_version(&rows, version),
         other => panic!("{statement}: not EXPLAIN rows: {other:?}"),
     }
 }

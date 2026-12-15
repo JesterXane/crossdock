@@ -1,4 +1,5 @@
-//! CrossDB platform: std-only compression library (planned: DB 79).
-//!
-//! An empty shell of the layered design, created by DB 1 (JAM-728). Layer: platform.
+//! CrossDB platform: std-only compression library. DB 18 (JAM-745) adds its first codec, [`lz4`]: the LZ4 block
+//! format (`lz4-block/1`) for cold B+tree leaves. Layer: platform.
 #![forbid(unsafe_code)]
+
+pub mod lz4;

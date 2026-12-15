@@ -194,6 +194,28 @@ fn math_functions() {
     assert_eq!(code("SQRT(-1)"), "CQ-RUN-0011");
     assert_eq!(code("POWER(0, -1)"), "CQ-RUN-0010");
     assert_eq!(ok("MOD(n, 4)"), Some(Value::Int32(3)));
+    // The elementary functions are DB 18's libm (DB 18 decision 195), so they give the same bits on every platform.
+    use crossdb_prims::libm;
+    let cases = [
+        ("SIN(0.5)", libm::sin(0.5)),
+        ("COS(0.5)", libm::cos(0.5)),
+        ("TAN(0.5)", libm::tan(0.5)),
+        ("ASIN(0.5)", libm::asin(0.5)),
+        ("ACOS(0.5)", libm::acos(0.5)),
+        ("ATAN(0.5)", libm::atan(0.5)),
+        ("ATAN2(0.5, 2.0)", libm::atan2(0.5, 2.0)),
+        ("EXP(0.5)", libm::exp(0.5)),
+        ("LN(0.5)", libm::ln(0.5)),
+        ("LOG10(0.5)", libm::log10(0.5)),
+        ("LOG(2.0, 10.0)", libm::ln(10.0) / libm::ln(2.0)),
+        ("POWER(0.5, 2.5)", libm::pow(0.5, 2.5)),
+    ];
+    for (expr, want) in cases {
+        match ok(expr) {
+            Some(Value::Float64(got)) => assert_eq!(got.to_bits(), want.to_bits(), "{expr}"),
+            other => panic!("{expr} gave {other:?}"),
+        }
+    }
 }
 
 #[test]

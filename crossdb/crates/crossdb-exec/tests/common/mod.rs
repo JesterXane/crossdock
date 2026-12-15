@@ -70,6 +70,15 @@ pub fn options(memory: u64) -> Options {
 
 impl Db {
     pub fn new(schema: &str) -> Arc<Db> {
+        Db::build(schema, true)
+    }
+
+    /// A database whose edge tables keep no adjacency: graph searches read the endpoint columns.
+    pub fn without_adjacency(schema: &str) -> Arc<Db> {
+        Db::build(schema, false)
+    }
+
+    fn build(schema: &str, adjacency: bool) -> Arc<Db> {
         let mut cat = MemoryCatalog::new();
         let mut session = Session::default();
         bind_script(
@@ -91,6 +100,11 @@ impl Db {
             let m = MemTable::for_table(tb, &idx).unwrap();
             let q = QName(tb.name.parts.iter().map(|p| p.text.clone()).collect());
             tables.insert(q, Arc::new(m));
+        }
+        if adjacency {
+            for g in cat.graphs() {
+                tables.add_graph(g).unwrap();
+            }
         }
         Arc::new(Db {
             cat,
@@ -125,13 +139,25 @@ impl Db {
     }
 
     fn run_ir(&self, ir: &Ir, workers: usize) -> Result<QueryResult, ExecError> {
+        self.run_ir_with(ir, workers, Vec::new())
+    }
+
+    fn run_ir_with(
+        &self,
+        ir: &Ir,
+        workers: usize,
+        params: Vec<Option<Value>>,
+    ) -> Result<QueryResult, ExecError> {
         let plan =
             crossdb_opt::plan(ir, &self.cat).map_err(|e| ExecError::internal(e.to_string()))?;
         let mut res = block_on(execute(
             ir,
             &plan,
             self.tables.as_ref(),
-            Env::default(),
+            Env {
+                params,
+                ..Env::default()
+            },
             &ThreadWorkers(workers),
             options(self.memory),
         ))?;
@@ -186,6 +212,20 @@ pub fn try_ir(db: &Arc<Db>, text: &str) -> Result<Vec<Row>, ExecError> {
     big_stack(move || {
         let ir = crossdb_ir::text::read(&text).map_err(|e| ExecError::internal(e.to_string()))?;
         db.run_ir(&ir, 4)?.rows.values()
+    })
+}
+
+/// Runs an IR text with parameter values on 4 workers.
+pub fn try_ir_params(
+    db: &Arc<Db>,
+    text: &str,
+    params: Vec<Option<Value>>,
+) -> Result<Vec<Row>, ExecError> {
+    let db = Arc::clone(db);
+    let text = text.to_owned();
+    big_stack(move || {
+        let ir = crossdb_ir::text::read(&text).map_err(|e| ExecError::internal(e.to_string()))?;
+        db.run_ir_with(&ir, 4, params)?.rows.values()
     })
 }
 

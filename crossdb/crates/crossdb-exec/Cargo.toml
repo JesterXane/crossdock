@@ -13,6 +13,8 @@ layer = "query"
 [dependencies]
 # Values, types, row-key/1 and row-record/1 (DB 23). Platform layer.
 crossdb-types = { path = "../crossdb-types" }
+# The SQL/JSON path parser, its numbers and datetime templates (DB 18 decision 283). Query layer.
+crossdb-jsonpath = { path = "../crossdb-jsonpath" }
 # The logical IR the plans point at (DB 37). Query layer.
 crossdb-ir = { path = "../crossdb-ir" }
 # DB 46's physical plan, which the executor lowers (decisions 22 and 23). Query layer.
@@ -35,5 +37,16 @@ crossdb-diag = { path = "../crossdb-diag" }
 crossdb-crossql = { path = "../crossdb-crossql" }
 crossdb-bind = { path = "../crossdb-bind" }
 crossdb-lower = { path = "../crossdb-lower" }
+# The RowFilter hook that filtered indexes call, which `filter::IrFilter` implements (DB 18 decisions 103 and 196).
+# Transactions layer.
+crossdb-table = { path = "../crossdb-table" }
 
 [dev-dependencies]
+# Data directories for the filtered-index test (DB 2).
+crossdb-io = { path = "../crossdb-io" }
+# Event sinks for the tests.
+crossdb-sys = { path = "../crossdb-sys" }
+# The engine the filtered-index test writes through (DB 28a).
+crossdb-txn = { path = "../crossdb-txn" }
+# Small log segments for the tests.
+crossdb-wal = { path = "../crossdb-wal" }

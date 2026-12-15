@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use crossdb_catalog::{
-    Check, Column as CatColumn, ElementTable, Endpoint, ForeignKey, Generated, Ident, Index, Key,
-    Label, Name, Property, PropertyGraph, QueryPath, Table,
+    Check, Column as CatColumn, ElementTable, Endpoint, ForeignKey, Generated, Ident, Index,
+    IndexKind, Key, Label, Name, PathPart, Property, PropertyGraph, QueryPath, Table, TableModel,
 };
 use crossdb_crossql::ast::{self, ColumnConstraint, ColumnOption, TableConstraintKind};
 use crossdb_crossql::keywords::Kw;
@@ -30,6 +30,11 @@ pub(crate) fn string_value(src: &str, l: &ast::Literal) -> String {
         out.push_str(&t[start..end].replace("''", "'"));
     }
     out
+}
+
+/// The span of a literal's strings.
+fn literal_span(l: &ast::Literal) -> Span {
+    l.parts.iter().copied().reduce(Span::to).unwrap_or_default()
 }
 
 impl Binder<'_> {
@@ -548,12 +553,17 @@ impl Binder<'_> {
                         t.primary_key = Some(Key {
                             name: cn.as_ref().map(ident),
                             columns: vec![k],
+                            descending: Vec::new(),
                         });
                     }
                     ColumnConstraint::Unique => t.unique.push(Key {
                         name: cn.as_ref().map(ident),
                         columns: vec![k],
+                        descending: Vec::new(),
                     }),
+                    ColumnConstraint::JsonSchema(l) => {
+                        c.json_schema = Some(self.column_json_schema(&ty, l)?);
+                    }
                     other => pending.push(other.clone()),
                 },
             }
@@ -656,13 +666,20 @@ impl Binder<'_> {
         let n = tc.name.as_ref().map(ident);
         match &tc.kind {
             TableConstraintKind::PrimaryKey(cols) => {
-                let ks = self.table_columns(t, cols)?;
+                let names: Vec<ast::Ident> = cols.iter().map(|(c, _)| c.clone()).collect();
+                let ks = self.table_columns(t, &names)?;
                 for k in &ks {
                     t.columns[*k].nullable = false;
                 }
+                let descending = if cols.iter().any(|(_, asc)| *asc == Some(false)) {
+                    cols.iter().map(|(_, asc)| *asc == Some(false)).collect()
+                } else {
+                    Vec::new()
+                };
                 t.primary_key = Some(Key {
                     name: n,
                     columns: ks,
+                    descending,
                 });
             }
             TableConstraintKind::Unique(cols) => {
@@ -670,6 +687,7 @@ impl Binder<'_> {
                 t.unique.push(Key {
                     name: n,
                     columns: ks,
+                    descending: Vec::new(),
                 });
             }
             TableConstraintKind::ForeignKey {
@@ -690,6 +708,7 @@ impl Binder<'_> {
                     t.rule5.business_keys.push(Key {
                         name: n,
                         columns: ks,
+                        descending: Vec::new(),
                     });
                 }
                 ast::Rule5Declaration::FunctionalDependency { from, to } => {
@@ -815,7 +834,166 @@ impl Binder<'_> {
                 self.table_constraint(*k, &mut t)?;
             }
         }
+        self.table_options(ct, &mut t)?;
+        self.check_key_value(&t, span)?;
         Ok(t)
+    }
+
+    /// `WITH (name = value, ...)` (DB 18 decisions 236, 253, 256, 257 and 263): `MODEL` as `RELATIONAL`, `KEY_VALUE`
+    /// or `WIDE_COLUMN`, and `MAX_VERSIONS` as a whole number from 1 to 2^32 - 1 on a `WIDE_COLUMN` table, each at
+    /// most once. Any other name or value, or a repeated option, is `CQ-DDL-0011`. Names and values are matched as
+    /// identifiers, so `model = key_value` is the same.
+    fn table_options(&self, ct: &ast::CreateTable, t: &mut Table) -> Result<()> {
+        const TAKES: &str =
+            "WITH takes MODEL = RELATIONAL, KEY_VALUE or WIDE_COLUMN, and MAX_VERSIONS = n";
+        let mut model: Option<TableModel> = None;
+        let mut max_versions: Option<(u32, Span)> = None;
+        for o in &ct.options {
+            let (value_span, word) = match &o.value {
+                ast::TableOptionValue::Name(v) => (v.span, Some(ident(v))),
+                ast::TableOptionValue::Number(s) => (*s, None),
+            };
+            let at = Span::new(o.name.span.start, value_span.end);
+            let name = ident(&o.name);
+            if Ident::new("MODEL").matches(&name) {
+                if model.is_some() {
+                    return Err(self.err(Code::Ddl0011, at, "MODEL is given twice"));
+                }
+                let m = match &word {
+                    Some(v) if Ident::new("RELATIONAL").matches(v) => TableModel::Relational,
+                    Some(v) if Ident::new("KEY_VALUE").matches(v) => TableModel::KeyValue,
+                    Some(v) if Ident::new("WIDE_COLUMN").matches(v) => {
+                        TableModel::WideColumn { max_versions: None }
+                    }
+                    _ => {
+                        return Err(self.err(
+                            Code::Ddl0011,
+                            value_span,
+                            format!(
+                                "{} isn't a table model: MODEL takes RELATIONAL, KEY_VALUE or WIDE_COLUMN",
+                                self.text(value_span)
+                            ),
+                        ));
+                    }
+                };
+                model = Some(m);
+            } else if Ident::new("MAX_VERSIONS").matches(&name) {
+                if max_versions.is_some() {
+                    return Err(self.err(Code::Ddl0011, at, "MAX_VERSIONS is given twice"));
+                }
+                let n = match word {
+                    None => self.text(value_span).parse::<u32>().ok().filter(|n| *n > 0),
+                    Some(_) => None,
+                };
+                let Some(n) = n else {
+                    return Err(self.err(
+                        Code::Ddl0011,
+                        value_span,
+                        format!(
+                            "{} isn't a version count: MAX_VERSIONS takes a whole number from 1 to 4294967295",
+                            self.text(value_span)
+                        ),
+                    ));
+                };
+                max_versions = Some((n, at));
+            } else {
+                return Err(self.err(
+                    Code::Ddl0011,
+                    o.name.span,
+                    format!("{name} isn't a table option: {TAKES}"),
+                ));
+            }
+        }
+        t.model = model.unwrap_or_default();
+        if let Some((n, at)) = max_versions {
+            match &mut t.model {
+                TableModel::WideColumn { max_versions } => *max_versions = Some(n),
+                _ => {
+                    return Err(self.err(
+                        Code::Ddl0011,
+                        at,
+                        "MAX_VERSIONS needs MODEL = WIDE_COLUMN",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `CQ-DDL-0010` when `t` is a `KEY_VALUE` or `WIDE_COLUMN` table (DB 18 decisions 252 and 261): it has no UIDs,
+    /// which indexes and graph adjacency name rows by.
+    fn not_key_value(&self, t: &Table, span: Span, what: &str) -> Result<()> {
+        if t.model.is_keyed() {
+            return Err(self.err(
+                Code::Ddl0010,
+                span,
+                format!("{} table {} {what}", model_word(t.model), t.name),
+            ));
+        }
+        Ok(())
+    }
+
+    /// A `KEY_VALUE` or `WIDE_COLUMN` table's limits (DB 18 decisions 252, 255, 258, 259, 261 and 264): a primary key,
+    /// no `UNIQUE` constraint and no business key other than the primary key's columns; a `WIDE_COLUMN` table's shape
+    /// besides (`CQ-DDL-0010`).
+    pub(super) fn check_key_value(&self, t: &Table, span: Span) -> Result<()> {
+        if !t.model.is_keyed() {
+            return Ok(());
+        }
+        let m = model_word(t.model);
+        let refuse = |msg: String| Err(self.err(Code::Ddl0010, span, msg));
+        let Some(pk) = &t.primary_key else {
+            return refuse(format!("{m} table {} needs a PRIMARY KEY", t.name));
+        };
+        let same = |cols: &[usize]| {
+            let mut a = cols.to_vec();
+            let mut b = pk.columns.clone();
+            a.sort_unstable();
+            b.sort_unstable();
+            a == b
+        };
+        if t.unique.iter().any(|k| !same(&k.columns)) {
+            return refuse(format!(
+                "{m} table {} takes no UNIQUE constraint beyond its primary key",
+                t.name
+            ));
+        }
+        if t.rule5.business_keys.iter().any(|k| !same(&k.columns)) {
+            return refuse(format!(
+                "{m} table {} takes no business key other than its primary key",
+                t.name
+            ));
+        }
+        if matches!(t.model, TableModel::WideColumn { .. }) {
+            let n = pk.columns.len();
+            if n < 3 {
+                return refuse(format!(
+                    "WIDE_COLUMN table {}'s primary key is (row key columns, qualifier, version DESC): it needs at least three columns",
+                    t.name
+                ));
+            }
+            let version = &t.columns[pk.columns[n - 1]];
+            if pk.descending.get(n - 1) != Some(&true) {
+                return refuse(format!(
+                    "WIDE_COLUMN table {}'s version column {} must be the primary key's last column, sorted DESC",
+                    t.name, version.name
+                ));
+            }
+            if !matches!(version.ty, Type::Timestamp | Type::TimestampTz) {
+                return refuse(format!(
+                    "WIDE_COLUMN table {}'s version column {} must be a TIMESTAMP or TIMESTAMP WITH TIME ZONE",
+                    t.name, version.name
+                ));
+            }
+            let values = t.columns.len() - n;
+            if values != 1 {
+                return refuse(format!(
+                    "WIDE_COLUMN table {} needs exactly one column besides its primary key, not {values}",
+                    t.name
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Checks that `CREATE TABLE` may create `t` (`CQ-DDL-0001`).
@@ -919,9 +1097,50 @@ impl Binder<'_> {
 
     pub fn create_index(&mut self, c: &ast::CreateIndex) -> Result<Ddl> {
         let t = self.table_named(&c.table)?;
+        self.not_key_value(&t, c.table.span, "takes no index")?;
         let mut columns = Vec::new();
-        for (n, asc) in &c.columns {
-            columns.push((self.table_column(&t, n)?, asc.unwrap_or(true)));
+        let mut kind = IndexKind::Columns;
+        for (at, k) in c.columns.iter().enumerate() {
+            let col = self.table_column(&t, &k.column)?;
+            let asc = k.asc.unwrap_or(true);
+            if c.inverted {
+                self.document_column(&t, col, k.column.span, "an inverted index")?;
+                kind = IndexKind::Inverted { column: col };
+                continue;
+            }
+            let Some(p) = &k.path else {
+                columns.push((col, asc));
+                continue;
+            };
+            // Decisions 278, 284 and 285: a DOCUMENT or JSON column, one path part, a valid path, a key-able type.
+            let span = literal_span(&p.path);
+            self.document_column(&t, col, k.column.span, "a PATH key part")?;
+            if kind != IndexKind::Columns {
+                return Err(self.err(
+                    Code::Ddl0012,
+                    span,
+                    "an index has at most one PATH key part".to_owned(),
+                ));
+            }
+            let path = string_value(self.src, &p.path);
+            if let Err(e) = crossdb_jsonpath::parse::parse(&path) {
+                return Err(self.err(Code::Json0003, span, e.message));
+            }
+            let ty = self.ast_type(p.ty)?;
+            if !ty.is_keyable() {
+                return Err(self.err(
+                    Code::Ddl0012,
+                    span,
+                    format!("a PATH key part's type must be key-able, and {ty} isn't"),
+                ));
+            }
+            kind = IndexKind::Path(PathPart {
+                at,
+                column: col,
+                path,
+                ty,
+                asc,
+            });
         }
         let iname = Name::new(vec![ident(&c.name)]);
         if !c.if_not_exists && self.catalog.index(&iname).is_some() {
@@ -943,12 +1162,13 @@ impl Binder<'_> {
                 table: t.name.clone(),
                 unique: c.unique,
                 columns,
+                kind,
             },
             if_not_exists: c.if_not_exists,
             keys: c
                 .columns
                 .iter()
-                .map(|(n, asc)| self.clause(Clause::IndexKey(n, *asc)))
+                .map(|k| self.clause(Clause::IndexKey(k)))
                 .collect(),
         })
     }
@@ -1070,6 +1290,7 @@ impl Binder<'_> {
 
     fn vertex_table(&mut self, v: &ast::VertexTable) -> Result<ElementTable> {
         let t = self.table_named(&v.table)?;
+        self.not_key_value(&t, v.table.span, "can't be a vertex table")?;
         let alias = v
             .alias
             .as_ref()
@@ -1170,6 +1391,7 @@ impl Binder<'_> {
         vertices: &[ElementTable],
     ) -> Result<ElementTable> {
         let t = self.table_named(&e.table)?;
+        self.not_key_value(&t, e.table.span, "can't be an edge table")?;
         let alias = e
             .alias
             .as_ref()
@@ -1410,6 +1632,7 @@ impl Binder<'_> {
                 }
             }
         }
+        self.check_key_value(&t, n.span)?;
         self.need(
             ObjectRef::Table(old.name.to_string()),
             Action::Alter,
@@ -1501,7 +1724,65 @@ impl Binder<'_> {
                 if_exists: *if_exists,
                 cascade: false,
             },
+            ast::Drop::JsonSchema { if_exists, id: l } => {
+                let id = string_value(self.src, l);
+                if self.catalog.json_schema(&id).is_none() && !*if_exists {
+                    return Err(self.err(
+                        Code::Name0006,
+                        literal_span(l),
+                        format!("no JSON Schema has $id '{id}'"),
+                    ));
+                }
+                self.need(
+                    ObjectRef::JsonSchema(id.clone()),
+                    Action::Drop,
+                    vec![],
+                    literal_span(l),
+                );
+                Ddl::DropJsonSchema {
+                    id,
+                    if_exists: *if_exists,
+                }
+            }
         })
+    }
+
+    /// Refuses a column that isn't DOCUMENT or JSON for a path or inverted index (decision 284).
+    fn document_column(&self, t: &Table, col: usize, span: Span, what: &str) -> Result<()> {
+        let ty = &t.columns[col].ty;
+        if matches!(ty, Type::Document | Type::Json) {
+            return Ok(());
+        }
+        Err(self.err(
+            Code::Ddl0012,
+            span,
+            format!(
+                "{what} reads a DOCUMENT or JSON column, and {} is {ty}",
+                t.columns[col].name
+            ),
+        ))
+    }
+
+    /// A column's `JSON SCHEMA '<$id>'` (DB 18 decision 227): only on a `DOCUMENT` or `JSON` column, and naming a
+    /// registered schema.
+    fn column_json_schema(&mut self, ty: &Type, l: &ast::Literal) -> Result<String> {
+        let span = literal_span(l);
+        if !matches!(ty, Type::Document | Type::Json) {
+            return Err(self.err(
+                Code::Ddl0009,
+                span,
+                format!("JSON SCHEMA is only for a DOCUMENT or JSON column, not {ty}"),
+            ));
+        }
+        let id = string_value(self.src, l);
+        if self.catalog.json_schema(&id).is_none() {
+            return Err(self.err(
+                Code::Name0006,
+                span,
+                format!("no JSON Schema has $id '{id}'"),
+            ));
+        }
+        Ok(id)
     }
 
     fn drop_graph(&mut self, if_exists: bool, r: &ast::CatalogRef, cascade: bool) -> Result<Ddl> {
@@ -1715,6 +1996,7 @@ fn drop_column(t: &mut Table, k: usize) {
                 shift(&key.columns).map(|columns| Key {
                     name: key.name,
                     columns,
+                    descending: key.descending,
                 })
             })
             .collect();
@@ -1724,6 +2006,7 @@ fn drop_column(t: &mut Table, k: usize) {
         t.primary_key = shift(&pk.columns).map(|columns| Key {
             name: pk.name,
             columns,
+            descending: pk.descending,
         });
     }
     keys(&mut t.unique);
@@ -1762,4 +2045,13 @@ fn drop_column(t: &mut Table, k: usize) {
         .filter_map(|parts| parts.iter().map(|p| shift(p)).collect::<Option<Vec<_>>>())
         .collect();
     t.rule5.join = joins;
+}
+
+/// The `MODEL` word of a table model, for messages.
+fn model_word(m: TableModel) -> &'static str {
+    match m {
+        TableModel::Relational => "RELATIONAL",
+        TableModel::KeyValue => "KEY_VALUE",
+        TableModel::WideColumn { .. } => "WIDE_COLUMN",
+    }
 }

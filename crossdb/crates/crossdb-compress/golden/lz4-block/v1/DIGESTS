@@ -1,0 +1,12 @@
+empty.lz4 len=1 xxh64=e934a84adb052768
+empty.raw len=0 xxh64=ef46db3751d8e999
+leaf.lz4 len=5251 xxh64=86cfb4fef0b1e71e
+leaf.raw len=16384 xxh64=52574c3f96ec004a
+random.lz4 len=1029 xxh64=d59c7becd2012dd4
+random.raw len=1024 xxh64=5f04030b9e309f96
+run.lz4 len=14 xxh64=bfd8841e46e550e7
+run.raw len=1000 xxh64=82eff5a28992b6be
+short.lz4 len=10 xxh64=e59d3be9516b26b0
+short.raw len=9 xxh64=4e98d85f3989d83e
+text.lz4 len=136 xxh64=e36b34210f0a727b
+text.raw len=4560 xxh64=5e4c4dd8485d160f

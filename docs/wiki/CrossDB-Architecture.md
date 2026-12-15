@@ -20,7 +20,7 @@ For the code, see the [CrossDB Code Guide](CrossDB-Code-Guide). To build and tes
 | `crossdb/testing/` | The 13 test crates. |
 | `crossdb/tools/` | Tools that never ship: `crossdb-policy` and `crossdb-testreport` (CI), `crossdb-ucdgen`, the Unicode table generator (DB 24a), and `crossdb-tzgen`, the time zone table generator (DB 23). |
 | `crossdb/data/` | Pinned standards data: Unicode 18.0.0 and CLDR 49 files, the IANA time zone database 2026f, with their checksums and licences in `crossdb/data/README.md`. Files over 1 MB are in Git LFS. |
-| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3), `crossdb-prims-demo` (DB 4), `crossdb-fuzz-demo` (DB 6), `crossdb-format-demo` (DB 10), `crossdb-unicode-demo` (DB 24a), `crossdb-types-demo` (DB 23), `crossdb-bench-demo` (DB 9), `crossdb-crossql-demo` (DB 167), `crossdb-lock-demo` (DB 17a), `crossdb-diag-demo` (DB 11), `crossdb-parse-demo` (DB 35), `crossdb-bind-demo` (DB 36), `crossdb-ir-demo` (DB 37), `crossdb-plan-demo` (DB 46), `crossdb-page-demo` (DB 13), `crossdb-wal-demo` (DB 16), `crossdb-recovery-demo` (DB 17), `crossdb-txn-demo` (DB 28a), `crossdb-buffer-demo` (DB 14) and `crossdb-mvcc-demo` (DB 28). |
+| `crossdb/demos/` | Demo programs for visual demos: `crossdb-gates-demo` (DB 1), `crossdb-durability-demo` (DB 2), `crossdb-runtime-demo` (DB 3), `crossdb-prims-demo` (DB 4), `crossdb-fuzz-demo` (DB 6), `crossdb-format-demo` (DB 10), `crossdb-unicode-demo` (DB 24a), `crossdb-types-demo` (DB 23), `crossdb-bench-demo` (DB 9), `crossdb-crossql-demo` (DB 167), `crossdb-lock-demo` (DB 17a), `crossdb-diag-demo` (DB 11), `crossdb-parse-demo` (DB 35), `crossdb-bind-demo` (DB 36), `crossdb-ir-demo` (DB 37), `crossdb-plan-demo` (DB 46), `crossdb-page-demo` (DB 13), `crossdb-wal-demo` (DB 16), `crossdb-recovery-demo` (DB 17), `crossdb-txn-demo` (DB 28a), `crossdb-buffer-demo` (DB 14), `crossdb-mvcc-demo` (DB 28), and `crossdb-btree-demo`, `crossdb-placement-demo`, `crossdb-doc-demo` and `crossdb-graph-demo` (DB 18), with `crossdb-demo-shell`, the CrossQL shell the last two share. |
 
 ## Layers
 
@@ -37,15 +37,15 @@ Cargo ignores `package.metadata` and leaves it to tools ([the metadata table](ht
 | -- | -- | -- | -- |
 | 0 | platform | `crossdb-sys` (built, DB 2), `crossdb-rt`, `crossdb-prims` (built: CRC32C in DB 2, the generators and the SPSC ring in DB 3, the rest in DB 4), `crossdb-io` (file I/O and the durability self-test built, DB 2), `crossdb-crypto`, `crossdb-tls`, `crossdb-compress`, `crossdb-unicode` (case mapping, segmentation and collation names built, DB 24a; identifier classes built, DB 24b), `crossdb-types` (built, DB 23: types, values, `row-record/1`, `row-key/1`), `crossdb-diag` (built, DB 11) | DB 2, DB 3, DB 4, DB 102, DB 53, DB 79, DB 24, DB 23 |
 | 1 | storage | `crossdb-buffer` (built, DB 14), `crossdb-page` (built, DB 13), `crossdb-wal` (built, DB 16), `crossdb-recovery` (built, DB 17), `crossdb-access`; `crossdb-diag-store` (built, DB 11) | DB 13 to DB 20 |
-| 2 | transactions | `crossdb-txn`, `crossdb-lock`, `crossdb-mvcc` | `crossdb-txn`: single-writer transactions, built (DB 28a); `crossdb-mvcc`: the version store, built (DB 28); locks (DB 30) planned |
+| 2 | transactions | `crossdb-txn`, `crossdb-lock`, `crossdb-mvcc`, `crossdb-table` (built, DB 18: tables, secondary and filtered indexes) | `crossdb-txn`: single-writer transactions, built (DB 28a); `crossdb-mvcc`: the version store, built (DB 28); locks (DB 30) planned |
 | 3 | catalog | `crossdb-catalog` (built, DB 36: the read-only `Catalog` interface and the in-memory catalog; DB 25 adds the durable one) | DB 25 |
-| 4 | query | `crossdb-crossql` (built, DB 35), `crossdb-bind` (built, DB 36), `crossdb-ir` and `crossdb-lower` (built, DB 37), `crossdb-opt` (access paths and `EXPLAIN` built, DB 46), `crossdb-exec` (the executor built, DB 41), `crossdb-jit` | DB 35 to DB 43, DB 68, DB 167 |
+| 4 | query | `crossdb-crossql` (built, DB 35), `crossdb-bind` (built, DB 36), `crossdb-ir` and `crossdb-lower` (built, DB 37), `crossdb-opt` (access paths and `EXPLAIN` built, DB 46), `crossdb-exec` (the executor built, DB 41; filtered-index predicates, DB 18), `crossdb-jit` | DB 35 to DB 43, DB 68, DB 167 |
 | 5 | autonomy | `crossdb-tune` | DB 88 onwards |
 | 6 | distribution | `crossdb-raft`, `crossdb-cluster`, `crossdb-dfs`, `crossdb-batch` | DB 115, DB 122, DB 127, DB 130 |
 | 7 | interfaces | `crossdb-wire`, `crossdb-server` (binary), `crossdb-ffi` (built, DB 27: embedded mode, the C ABI), `crossdb-cli` (binary) | DB 51, DB 52, DB 137 |
 | – | test | `crossdb-sim`, `crossdb-jepsen`, `crossdb-certify`; `crossdb-probe` (built, DB 2), `crossdb-bench` (built, DB 3 and DB 9), `crossdb-fuzz`, `crossdb-logic` and `crossdb-md5` (built, DB 6), `crossdb-bench-format` (built, DB 9), `crossdb-golden` (built, DB 10), `crossdb-unicode-tables` (built, spike JAM-942: the table design prototypes), `crossdb-crossql-corpus` (built, DB 167), `crossdb-abigen` and `crossdb-abi-conformance` (built, DB 27) | DB 5, DB 8, DB 12 |
 | – | tool | `crossdb-policy`, `crossdb-testreport`, `crossdb-ucdgen`, `crossdb-tzgen`, `crossdb-errgen` | built (DB 1, DB 11, DB 23, DB 24a) |
-| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo`, `crossdb-fuzz-demo`, `crossdb-format-demo`, `crossdb-unicode-demo`, `crossdb-types-demo`, `crossdb-bench-demo`, `crossdb-crossql-demo`, `crossdb-lock-demo`, `crossdb-diag-demo`, `crossdb-parse-demo`, `crossdb-bind-demo`, `crossdb-ir-demo`, `crossdb-page-demo`, `crossdb-wal-demo`, `crossdb-recovery-demo`, `crossdb-txn-demo`, `crossdb-buffer-demo`, `crossdb-mvcc-demo`, `crossdb-plan-demo` | built (DB 1 to DB 4, DB 6, DB 9, DB 10, DB 11, DB 13, DB 14, DB 16, DB 17, DB 17a, DB 23, DB 24a, DB 28, DB 28a, DB 35, DB 36, DB 37, DB 46, DB 167) |
+| – | demo | `crossdb-gates-demo`, `crossdb-durability-demo`, `crossdb-runtime-demo`, `crossdb-prims-demo`, `crossdb-fuzz-demo`, `crossdb-format-demo`, `crossdb-unicode-demo`, `crossdb-types-demo`, `crossdb-bench-demo`, `crossdb-crossql-demo`, `crossdb-lock-demo`, `crossdb-diag-demo`, `crossdb-parse-demo`, `crossdb-bind-demo`, `crossdb-ir-demo`, `crossdb-page-demo`, `crossdb-wal-demo`, `crossdb-recovery-demo`, `crossdb-txn-demo`, `crossdb-buffer-demo`, `crossdb-mvcc-demo`, `crossdb-plan-demo`, `crossdb-btree-demo`, `crossdb-placement-demo`, `crossdb-demo-shell`, `crossdb-doc-demo`, `crossdb-graph-demo` | built (DB 1 to DB 4, DB 6, DB 9, DB 10, DB 11, DB 13, DB 14, DB 16, DB 17, DB 17a, DB 18, DB 23, DB 24a, DB 28, DB 28a, DB 35, DB 36, DB 37, DB 46, DB 167) |
 
 The rules (`crossdb/tools/crossdb-policy/src/layering.rs`, `Layer::may_depend_on`):
 
@@ -135,6 +135,8 @@ It never stops at the first failure, so the report lists every problem. An SMB s
 
 The test-only [probe journal](CrossDB-Probe-Journal-Format) proves this end to end: after an injected flush failure, in both modes, recovery keeps every acknowledged record and no torn one.
 
+Since DB 18 (decision 99) the transaction engine checks the instance too. Its page cache publishes a commit's pages before the commit's log flush, so after a failed flush the pages in memory may hold a commit that is not durable. Once the instance is poisoned, `Engine::begin_write` and every read transaction's `ReadTxn::pages` return the same `Poisoned` error through `Storage::check` (`crossdb/crates/crossdb-txn/src/engine.rs`, `Engine::healthy`). The test `a_poisoned_engine_refuses_reads_and_writes_until_it_is_reopened` (`crossdb/crates/crossdb-table/tests/engine.rs`) and the durability demo's parts 3c and 3d prove this on a table: the poisoned engine refuses both the next commit and any read, and after a reopen every acknowledged order is back.
+
 ### The data-directory lock (DB 17a)
 
 Only one open `Storage` at a time holds a data directory, so two processes can never write the same files (`crossdb/crates/crossdb-io/src/storage.rs`). Once the self-test lets the directory open, `Storage::open` takes an exclusive lock on one byte, at offset 2^62, of `crossdb.lock` in the directory's root (`crossdb_sys::lock`):
@@ -173,6 +175,9 @@ The platform reports through typed events (`crossdb_sys::events::Event`) sent to
 | `txn.snapshot_too_old` | a read transaction passed the snapshot age limit and its snapshot was released (DB 28a, WARN): `age_ms` and `limit_ms` |
 | `txn.version_store_large` | the version store's bytes (row undo plus page copies) passed its limit, 25% of the buffer budget; once per crossing (DB 28, WARN): `bytes`, `limit` and `oldest_age_ms` (the oldest pinned snapshot's age) |
 | `mvcc.pruned` | the pruner freed row versions no pinned snapshot reads (DB 28): `versions` and `bytes` |
+| `btree.online_build_done` | an online index build finished and the index is ready (DB 18): `index` (object ID), `entries`, `rounds` (catch-up rounds, the final one included) and `ms` |
+| `btree.online_build_abandoned` | an online index build did not finish and its pages were freed: it failed, or the engine found it unfinished when it opened (DB 18, WARN): `index` and `pages` |
+| `graph.csr_rebuilt` | the scheduler rebuilt a CSR region of an adjacency index with its delta merged in (DB 18): `edge_table`, `direction` (`out` or `in`), `first` and `last` (the region's source UIDs), `pages_written`, `pages_freed` and `delta_merged` |
 | `buffer.spill` | a write transaction's private pages first spilled to a spill file (DB 14): `txn`, `class` and `file` |
 | `buffer.full` | a page could not be loaded because every frame the pool could evict is pinned; the load fails with `OutOfMemory` (DB 14, WARN): `needed`, `budget` and `pinned` (bytes) |
 | `flush.failed` | a flush failed (`path`, `error`, `os_code`, `action`: `abort` or `poison`) |
@@ -247,6 +252,7 @@ Per core: queue depth, tasks spawned and completed, polls, poll time, operations
 | `bitset` | Fixed-length bitset in `u64` words (the bitmask layout of `simd`); `RankSelect`, a rank9 index (Vigna, 2008) with select hints | scanning rank and select |
 | `arena` | A bump arena in growing chunks; values with destructors are dropped at reset or drop; reset keeps the chunks | Miri; drop-order and alignment tests |
 | `epoch` | Epoch-based reclamation (Fraser, 2004): pinned guards, retired objects freed two epochs later | Miri; a pinned reader blocking reclamation; concurrent readers and writers never reading freed memory |
+| `libm` (DB 18) | `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `ln`, `log10` and `pow` on `f64`, on the algorithms of Sun's fdlibm 5.3 ([netlib.org/fdlibm](https://www.netlib.org/fdlibm/)): the same argument reduction (Payne–Hanek above 2^20 π/2), approximations and coefficients. Only IEEE 754 basic operations, `sqrt` and `floor`, and never a fused multiply-add, so each result is the same bits on every platform; `f64::sin` and its kin call the platform's C library, whose results differ between platforms (JAM-745 decision 104). `crossdb-exec`'s `SIN`, `COS`, `TAN`, `ASIN`, `ACOS`, `ATAN`, `ATAN2`, `EXP`, `LN`, `LOG`, `LOG10` and `POWER` call it (decision 195) | every special case of C11 Annex F (F.10) bit for bit; all 2,258 round-to-nearest vectors of libc-test's `sanity`, `special` and `ucb` sets (`crossdb/data/libc-test/`) within 1 ulp of the exact value; the platform's functions on 1,000,000 seeded inputs each, within 1 ulp, where a `log10` disagreement over 1 ulp (glibc's own error) is judged against log10 computed exactly with 256-bit fixed point (`crates/crossdb-prims/tests/libm.rs`) |
 
 ### SIMD tiers and measured dispatch
 
@@ -457,6 +463,72 @@ Each node has these properties. The rules are in `Ir::derive` and `Ir::nonnull` 
 - **Provenance** (decision 16): the base tables each output column may come from, kept while the column passes through; **row ids**: the tables whose row-id column is still an output.
 - **Outer columns**: the columns a subtree uses that no node in it produces. An `Apply` must list exactly its inner side's references to its outer side as `params`, and a returned node may have none.
 
+## Filtered indexes (DB 18)
+
+A filtered index's predicate is a DB 37 IR expression, evaluated by DB 41's expression evaluator in `crossdb-exec` ([Execution](#execution-db-41)). DB 18 first built its own evaluator in a `crossdb-eval` crate; once DB 41 merged, that crate was removed and the filter moved into `crossdb-exec` (DB 18 decisions 121 and 196).
+
+`IrFilter::new(ir, predicate, columns, text)` (`crossdb/crates/crossdb-exec/src/filter.rs`) compiles the predicate once, with each IR column mapped to its position in the table's rows, and wraps it as the `RowFilter` that `crossdb-table` calls on every insert, update and delete (decision 103). It refuses, when it is made:
+
+- a predicate that is not `BOOLEAN`;
+- parameters, and columns the table doesn't bind;
+- anything non-deterministic (`CURRENT_*`, `LOCAL*`);
+- rule 19 code, which does not ship until DB 18a (decision 107): a comparison or `COLLATE` in a non-binary collation, `LIKE`, `SIMILAR` and `LIKE_REGEX`, dates and times (their casts, comparisons, arithmetic, `EXTRACT`, `OVERLAPS`, `AT TIME ZONE`), `SUBSTRING`, `TRIM`, `OVERLAY`, and the Unicode text functions of `grammar/functions-1.txt`;
+- whatever the evaluator can't compile, with the evaluator's own error.
+
+The SQL/JSON functions, JSON parsing and document paths are allowed (decision 197). The elementary functions (`SIN`, `COS`, `TAN`, `ASIN`, `ACOS`, `ATAN`, `ATAN2`, `EXP`, `LN`, `LOG`, `LOG10`, `POWER`) are `crossdb-prims`' libm, built on fdlibm's algorithms, so a filter gives the same bits on every platform (decisions 104 and 195); Rust's own `f64` methods document their precision as non-deterministic ([`f64`](https://doc.rust-lang.org/std/primitive.f64.html), "Unspecified precision").
+
+A row is in the index when the predicate is TRUE; FALSE and unknown leave it out, as `WHERE` does. An evaluation error fails the write with its SQLSTATE (decision 106): `FilterError` maps the evaluator's error to the engine code with the same SQLSTATE in [CrossDB-Error-Codes](CrossDB-Error-Codes), with the CrossQL catalogue code as its `cq` field. DB 18 added the codes the SQL/JSON and string-length errors needed (decision 198). A syntax-class SQLSTATE (a SQL/JSON path text that doesn't parse, found when the filter is compiled) is reported as `CrossQlError`. The tests in `crossdb/crates/crossdb-exec/tests/filter.rs` prove this, `a_filtered_index_is_kept_by_an_ir_predicate` on a real data directory.
+
+## Path indexes (DB 18)
+
+A path index keys a B+tree on the values a SQL/JSON path finds in a document, one entry per value (DB 18 decision 45), so `ON orders (doc PATH '$.lines[*].sku' AS TEXT)` finds every order with a given SKU.
+
+- **The hook.** `crossdb-table` declares a `KeyValues` trait (`crossdb/crates/crossdb-table/src/def.rs`) that turns a row into tuples of values for the key columns the index's path part spans, with their types and its text; `crossdb-exec` implements it as `PathValues` (one column) and `InvertedValues` (two) in `crossdb/crates/crossdb-exec/src/pathkey.rs`, the same split as `RowFilter` and `IrFilter` (decisions 199 and 208). An `IndexDef` holds at most one path part, a `PathKey` with its position among the column parts and a `PartOrder` (order, null order and an optional collation for a `TEXT` column) per key column (decision 200).
+- **The column.** The path reads a `DOCUMENT` or `JSON` column; a text value is parsed as JSON first. The path is evaluated with DB 41's SQL/JSON path engine, in the mode its text gives (lax by default).
+- **Values.** Each item is converted to the index's type with the SQL/JSON conversion rules. An item the type can't hold fails the write with its SQLSTATE, as a filter error does (`TableError::Path`, decision 201). A NULL document, a path that finds nothing and JSON `null` items give no entry (decision 202).
+- **Entries.** A row gets one entry per distinct value it holds, however often the value repeats in the document (decision 203). A non-unique index appends the row's UID to each key; a unique one is checked across rows, so two rows can't share a value but one row may repeat it (decision 204).
+- **Maintenance.** An update deletes the keys the row no longer has, rewrites those whose stored values changed and inserts the new ones, and the unique check looks at new keys only (`crossdb/crates/crossdb-table/src/table.rs`, `entries_of`, `taken` and `apply`). `add_index` and the online build use the same entries.
+
+The tests in `crossdb/crates/crossdb-exec/tests/pathkey.rs` prove this on a real data directory: distinct values, no entry, an update and a delete, conversion errors and their SQLSTATEs, unique values across rows, a path part after a column part built by `add_index`, and an online build that follows writes made during it.
+
+## Inverted indexes (DB 18)
+
+An inverted index keys a B+tree on every leaf of a document as `(path, value, UID)` (DB 18 decision 58), so one index answers equality and range lookups on any path. It is a path index whose path part spans two key columns, `path TEXT` and `value ANY`, from `InvertedValues` (`crossdb/crates/crossdb-exec/src/pathkey.rs`), and it uses the path index's maintenance ([Path indexes](#path-indexes-db-18)).
+
+- **Paths.** A SQL/JSON path with array positions collapsed (decision 205): `$`, `.name` for a member whose name is an identifier (an ASCII letter, `_` or `$`, then ASCII letters, digits, `_` or `$`), `."name"` with the name as a JSON string otherwise, and `[*]` for an array element. So both SKUs of `{"lines":[{"sku":"A"},{"sku":"B"}]}` are under `$.lines[*].sku`.
+- **Leaves.** Scalars, empty arrays and empty objects (decision 206), so every non-NULL document has an entry. A NULL document has none.
+- **Values.** `ANY` (decision 207): a string is `TEXT`, a number `DECIMAL(38, s)` (`FLOAT64` past 38 digits, as SQL/JSON converts it), `true` and `false` `BOOLEAN`, `null` a NULL, an empty array an empty `INT64 ARRAY` and an empty object an empty `ROW`. [`row-key/2`](CrossDB-Storage-Format#row-key2) sorts every `DECIMAL` in an `ANY` column by value (decision 209), so a number range on one path is one range of keys, and 10 and 10.00 are one value.
+- **Entries.** One per distinct `(path, value)` per row (decision 203). The path alone is a key prefix, so a lookup on it finds every row that has a leaf there.
+
+The tests in `crossdb/crates/crossdb-exec/tests/inverted.rs` prove this: the leaves of a document, and on a real data directory lookups by path and value, by path alone, number ranges across scales, an update and a delete.
+
+## ECMA-262 regular expressions (DB 18)
+
+JSON Schema's `pattern` keyword uses ECMA-262 regular expressions, so CrossDB has its own engine for them, `crossdb/crates/crossdb-exec/src/regex/ecma.rs` (DB 18 decisions 213 and 218 to 222). [JSON Schema validation](#json-schema-validation-db-18) uses it for `pattern` and `patternProperties`.
+
+- **Language.** ECMA-262 2026, section 22.2 (<https://tc39.es/ecma262/2026/#sec-regexp-regular-expression-objects>), in Unicode mode (the `u` flag; decision 219): characters are code points, `\p{…}` property escapes are allowed and Annex B's extensions are not. A pattern matches if it matches any part of the text. No flags are set; the modifier groups `(?ims-ims:…)` set `i`, `m` and `s` inside a group. Case-insensitive matching uses simple case folding, as section 22.2.2.7.3 specifies for Unicode mode. Property escapes read `crossdb_unicode::ecma` (Unicode 18.0.0, generated by `crossdb-ucdgen`).
+- **Two matchers** (decision 218). A pattern without back-references or lookaround lowers to the shared regex IR and runs on DB 41's linear-time automata (the lazy DFA, or the Pike VM when the DFA is busy); `\b`, `\B` and multiline `^` and `$` are automaton assertions. Any other pattern runs on a backtracking VM that follows section 22.2.2: ordered alternation, greedy and lazy quantifiers, groups reset on each iteration, the empty-iteration check, back-references (also to duplicate group names), and atomic lookahead and lookbehind (which matches right to left).
+- **Limits.** A match on the backtracker may take at most 1,000,000 steps (`STEP_BUDGET`, decision 222); running out is `CQ-RUN-0021` (SQLSTATE 54001), not a hang. Patterns may nest at most 256 levels deep (`MAX_DEPTH`). A pattern ECMA-262 rejects is `CQ-RUN-0006` (SQLSTATE 2201B).
+
+Tests: `crossdb/crates/crossdb-exec/tests/ecma_regex.rs` covers the engine's semantics, flags, syntax errors and limits. `crossdb/crates/crossdb-exec/tests/test262.rs` runs the pinned test262 RegExp tests whose meaning can be read without a JavaScript engine (decision 215): every parse-negative test in `u` mode is refused, single-line `test`/`exec` assertions hold, and every generated property escape test matches. test262's property data is Unicode 17.0.0, so a difference is allowed only at a code point whose property value changed in 18.0.0, worked out from the pinned files of both versions (decision 221).
+
+## JSON Schema validation (DB 18)
+
+`crossdb/crates/crossdb-exec/src/jsonschema/` validates documents against JSON Schema Draft 2020-12 (Core: <https://json-schema.org/draft/2020-12/json-schema-core>; Validation: <https://json-schema.org/draft/2020-12/json-schema-validation>; DB 18 decisions 210 to 217, 224 and 225). CrossQL reaches it through `CREATE JSON SCHEMA`, a column's `JSON SCHEMA '<$id>'` constraint, `DROP JSON SCHEMA` and `JSON_SCHEMA_VALID` ([CrossQL Reference, JSON Schemas](CrossDB-CrossQL-Reference#json-schemas); decisions 226 to 231).
+
+- **Schemas and references** (decision 211). `Schema::compile` takes a schema and a `Registry`. The registry holds the nine 2020-12 meta-schemas, which are embedded from `crossdb/data/json-schema/2020-12/` (decision 224; their BSD 3-clause notice is in `crossdb/NOTICE`), plus any schemas added under an absolute URI. `$ref` and `$dynamicRef` resolve by RFC 3986 (`uri.rs`) to JSON Pointer fragments, `$anchor`, `$dynamicAnchor` and embedded `$id` resources. Nothing is fetched over a network.
+- **Dialect.** `$schema` picks the meta-schema, the 2020-12 one by default. A custom meta-schema's `$vocabulary` turns the core, applicator, unevaluated and validation vocabularies on or off. An unknown vocabulary it requires is refused; an optional one is ignored.
+- **Keywords.** All of 2020-12's applicator, unevaluated and validation keywords. `unevaluatedProperties` and `unevaluatedItems` use the annotations of the subschemas that passed. `format` (decision 212), the content keywords and the meta-data keywords are annotations only. `pattern` and `patternProperties` run on the [ECMA-262 engine](#ecma-262-regular-expressions-db-18).
+- **Numbers** are the document's exact decimals (`number.rs`), so `multipleOf: 0.01` holds for 19.99, and integers past 2^53 compare exactly. `1.0` is an integer.
+- **Results** (decision 216). `validate` gives `None`, or the first failure with its `keywordLocation` (through every reference followed) and `instanceLocation`, as JSON Pointers. `check` turns a failure into `CQ-DML-0009` (23514, decision 223).
+- **Invalid schemas** (decision 225). Compiling checks the schema against its meta-schema. A schema that fails it, names an unknown `$schema` or reference, or makes evaluation loop on the same value is refused with `CQ-DDL-0006` (42P17).
+- **Column constraint** (decision 210). `crossdb-table`'s `ColumnDef::with_check` takes any `ColumnCheck`; `Table::check_row` runs it on every non-NULL value before an insert or update changes anything, and a refusal is `TableError::Check`, naming the column. `jsonschema::SchemaCheck` is the JSON Schema one, for `DOCUMENT` and `JSON` columns: a failure keeps the code `JsonSchemaViolation` (CQ-DML-0009), not the `CheckViolation` its SQLSTATE would map to. Two column definitions are equal when their checks' canonical texts are. The check is not stored in the catalog yet: the table's creator passes it, as for a path index.
+- **Catalog registry** (decisions 217, 226 and 229). `crossdb-catalog`'s `JsonSchema` (`$id` and text) and `Column::json_schema` hold what the DDL declares. The catalog sits below the query layer, so it checks a new schema through its `JsonSchemaCompiler` trait, which `jsonschema::CatalogCompiler` implements (`MemoryCatalog::with_json_schema_compiler`); a catalog without one refuses every schema. `drop_json_schema` refuses while a column declares the schema. The binder checks the column constraint's type and `$id`; `apply::code_of` gives each catalog refusal its code (decision 230).
+- **Statements.** The data change rules (`dml::TableRules`) compile each column's schema from the registered ones (`TableSink::json_schemas`) and check every inserted and updated row. `JSON_SCHEMA_VALID` resolves a `$id` and `$ref`s through `Env::json_schemas`. The IR has `CreateJsonSchema` and `DropJsonSchema` ([IR Text Format](CrossDB-IR-Text-Format#schema-transactions-and-sessions)).
+- **Document vectors** (decision 231). The executor's vectors hold `DOCUMENT` and `JSON` values as their Storage-Format variable-width bytes, as the C ABI carries them (`Physical::Variable`), so documents flow through queries and data changes.
+
+Tests: `crossdb/crates/crossdb-exec/tests/json_schema_suite.rs` runs every JSON-Schema-Test-Suite case compatible with 2020-12 (the suite's `isCompatible` algorithm), each with its `externalSchemas`. It skips the cases and optional files that assert `format` or content, the cross-draft file and the pre-2019 `dependencies` file. All 470 cases and their 1,493 tests pass. The runner first checks every pinned file against `SHA256SUMS`. `tests/schema_check.rs` runs the column constraint on a real data directory: matching inserts and updates pass, NULL isn't checked, and a failing insert or update returns `JsonSchemaViolation` and leaves the row as it was. `tests/json_schema_sql.rs` runs the DDL, the column constraint and `JSON_SCHEMA_VALID` through the parser, binder, lowering, planner and executor, with every refusal's code.
+
 ## Access paths and EXPLAIN (DB 46)
 
 DB 46 (JAM-773) builds the first planner in `crossdb-opt`, a `query`-layer crate: for each table a statement's IR reads, it picks an access path from the catalog's indexes and keys, and checks it against the session's scan policy. The rules are in the CrossQL Reference, [Plans and EXPLAIN](CrossDB-CrossQL-Reference#plans-and-explain). `EXPLAIN` returns the plan as [crossdb-plan/1](CrossDB-Plan-Format) rows. DB 41 runs these plans ([Execution](#execution-db-41)).
@@ -609,7 +681,7 @@ DB 28a (JAM-1004) built `crossdb-txn`: one write transaction at a time, with rea
 | Piece | Where | What it does |
 | -- | -- | -- |
 | Committed page versions | `crates/crossdb-recovery/src/cache.rs` | `PageCache` keeps each page's committed versions, each tagged with the commit sequence number that published it. The one writer (`begin_private`) changes private copies (no-steal), which only it sees (`page_for`). Its commit appends the commit record and publishes every private page as the versions of a new sequence number, under one lock. A reader pins a sequence number (`pin`) and reads, per page, the newest version at or below it (`page_at`); a version is dropped once no pin can see it (`unpin`). A rollback writes the CLRs to the private copies, then drops them. `flush` writes only committed versions; `capture` lists the private pages too, with the batch LSN of the writer's first change, so redo replays the writer's records before undo removes them. Without a writer, a change is applied in place, as recovery does. |
-| Engine | `crates/crossdb-txn/src/engine.rs` | `Engine::open(storage, telemetry, EngineOptions)` opens the log and the page store, recovers (DB 17) and starts the checkpointer. `begin_read` returns a `ReadTxn` (`page`, `rows`); `begin_write` returns a `WriteTxn` (`format`, `insert`, `replace`, `delete`, `page`, `rows`, `commit`, `commit_with`, `rollback`), whose ID is the log's next LSN + 1. Dropping an uncommitted `WriteTxn` rolls it back. `format` refuses a page that exists. `close` writes the committed pages and takes the shutdown checkpoint. |
+| Engine | `crates/crossdb-txn/src/engine.rs` | `Engine::open(storage, telemetry, EngineOptions)` opens the log and the page store, recovers (DB 17) and starts the checkpointer. `begin_read` returns a `ReadTxn` (`page`, `rows`); `begin_write` returns a `WriteTxn` (`format`, `insert`, `replace`, `delete`, `page`, `rows`, `commit`, `commit_with`, `rollback`), whose ID is the log's next LSN + 1. Dropping an uncommitted `WriteTxn` rolls it back. `format` refuses a page that exists. `close` writes the committed pages and takes the shutdown checkpoint. Since DB 18 (decision 86) both transactions hand the access methods their pages (`ReadTxn::pages`, `WriteTxn::pages`) and `WriteTxn::new_uid` hands out record UIDs; rows live in tables (`crossdb-table`), and the `ROW` page methods by page and slot moved to `engine/rows.rs`, compiled for the crate's own tests only. A poisoned instance refuses both transactions (decision 99). |
 | Writer queue | `crates/crossdb-txn/src/queue.rs` | One writer at a time; the others wait first in, first out until `writer_wait` (5 seconds by default), then fail with `WriterBusy`. DB 30 replaces it with locks in `crossdb-lock` (planned). |
 | Snapshot age limit | `engine.rs` | A read transaction older than `snapshot_age` (15 minutes by default) fails its next read with `SnapshotTooOld`, and its snapshot is released; each begin and commit also releases the snapshots of idle readers past the limit. |
 | Events, errors and metrics | `engine.rs`, `src/stats.rs`, `src/error.rs` | Events: `txn.commit`, `txn.rollback` (INFO), `txn.busy` and `txn.snapshot_too_old` (WARN). `TxnError` implements `Diagnostic`, with the codes `WriterBusy` (55P03) and `SnapshotTooOld` (72000, class 72, `CrossDbSnapshotException` in .NET), both transient. With a telemetry hub: the counters `crossdb.txn.commits`, `crossdb.txn.rollbacks`, `crossdb.txn.busy` and `crossdb.txn.snapshot_too_old`, and the gauge `crossdb.txn.readers`. |
@@ -630,20 +702,21 @@ DB 14 (JAM-741) built `crossdb-buffer`: a classic buffer pool, as in PostgreSQL'
 | Eviction | `pool.rs`, `victim`, `evict` | Clock-sweep (PostgreSQL's policy): a hit raises a frame's usage count (at most 5); the hand lowers each count it passes and evicts the first unpinned frame at 0. A clean current version is dropped; a dirty one is written back first; an old version or a private page is written to its spill file (no-steal), unless a spill slot already holds those bytes. |
 | Write-back and the WAL rule | `pool.rs`, `write_back` | Dirty current versions are written through DB 13's `PageStore::write`, which flushes the log past the pages' LSNs before writing (`LogFlush`). Writing into the pool never fails for room: with nothing to evict, a private page goes straight to its spill file and a current version straight to its data file. |
 | Background writer | `pool.rs`, `start_writer`, `write_down` | The thread `crossdb-bgwriter` wakes when dirty pages pass `dirty_start` (10% of the budget) and at least every `writer_period` (1 second), and writes the dirty pages with the lowest recovery LSNs, 16 at a time, until they are under `dirty_stop` (5%). `Engine::close` stops it (decision 12). |
+| Prefetch (DB 18) | `crates/crossdb-buffer/src/prefetch.rs`, `pool.rs` | `start_prefetcher` (called by `Engine::open`) starts the thread `crossdb-prefetch`, which runs a one-core `crossdb-rt` runtime: io_uring on Linux, I/O completion ports on Windows, or crossdb-rt's blocking fallback (DB 18 decisions 30 and 74). `prefetch(keys)` reserves room for each current version that is not resident, marks it loading and queues it, then returns. The runtime reads every queued page at once, checks it as a normal read does and installs it unpinned; a reader that asks meanwhile waits for that read. A short, failed or damaged read, or one cancelled by `stop_prefetcher`, gives the frame back, and the next normal read loads it (repairing or quarantining it as DB 13 does). `PageCache::prefetch_at` and `prefetch_for` name the versions a pin or a transaction would read. |
 | Versions and publishing | `pool.rs`, `publish`, `remove`, `end_txn` | `publish` turns the writer's private copy into the page's new current version, dirty from the lower of its own and the old version's recovery LSNs; the old version is kept as an old version only if a reader's pin can see it. `end_txn` drops a transaction's private pages and deletes its spill files. |
 | Query memory (DB 41) | `crates/crossdb-buffer/src/pool.rs` | `BufferPool::reserve(bytes)` evicts unpinned frames as a load does, then counts the bytes as used, so pages and the executor's memory grants share one budget; it fails with `OutOfMemory` when pinned pages leave no room, and the operator spills instead. `release(bytes)` returns them. `PoolStats::reserved_bytes` counts them, outside `bytes_used` (DB 41 decision 8). |
 | Spill files | `crates/crossdb-buffer/src/spill.rs` | `spill/txn-<t>.<n>` (a transaction's private pages) and `spill/versions.<n>` (old versions), one per size class: a 4 KiB header, then slots of one page each, sealed. Free slots are reused. `spill/` is emptied when the pool opens and closes (decision 11). |
 | `PageCache` on the pool | `crates/crossdb-recovery/src/cache.rs` | Reads name the version under the cache's lock, then read it from the pool with the lock released. Changes, commits, rollbacks, redo and `capture` hold the cache's lock, so a checkpoint still sees each change whole; `capture` takes the dirty pages from the pool. |
-| Engine | `crates/crossdb-txn/src/engine.rs` | `EngineOptions::buffer` holds the budget and the ratios. `open` builds the pool, recovers through it and starts the background writer; `close` stops it, writes the dirty pages, takes the shutdown checkpoint and empties `spill/`. `ReadTxn::page` and `WriteTxn::page` return `PageRef` guards. |
-| Errors, events and metrics | `src/error.rs`, `src/stats.rs` | `BufferError` implements `Diagnostic` (`OutOfMemory`, 53200, not transient). Events: `buffer.spill` (INFO) and `buffer.full` (WARN). With a telemetry hub: the counters `crossdb.buffer.hits`, `.misses`, `.evictions`, `.writebacks`, `.spills` and `.stalls`, and the gauges `crossdb.buffer.bytes_used`, `.budget`, `.dirty_bytes`, `.spilled_bytes` and `.reserved_bytes` (DB 41). |
+| Engine | `crates/crossdb-txn/src/engine.rs` | `EngineOptions::buffer` holds the budget and the ratios. `open` builds the pool, recovers through it and starts the background writer and the prefetch thread (DB 18 decision 74); `close` stops it, writes the dirty pages, takes the shutdown checkpoint and empties `spill/`. `ReadTxn::page` and `WriteTxn::page` return `PageRef` guards. |
+| Errors, events and metrics | `src/error.rs`, `src/stats.rs` | `BufferError` implements `Diagnostic` (`OutOfMemory`, 53200, not transient). Events: `buffer.spill` (INFO) and `buffer.full` (WARN). With a telemetry hub: the counters `crossdb.buffer.hits`, `.misses`, `.evictions`, `.writebacks`, `.spills` and `.stalls`, the prefetch counters `crossdb.buffer.prefetch.issued`, `.used`, `.unused` and `.failed` (DB 18), and the gauges `crossdb.buffer.bytes_used`, `.budget`, `.dirty_bytes`, `.spilled_bytes` and `.reserved_bytes` (DB 41). |
 | Tests | `crates/crossdb-buffer/tests/`, `crates/crossdb-txn/tests/buffer.rs` | 40 dirty pages through a 4-page budget, written back and read again; no page reaches its data file before write-back, and only after the log is flushed past its LSN; private pages spill and read back; a spilled private page published; an old version spilled for a reader; `OutOfMemory` when every frame is pinned; writing bypasses a full pool; `write_down` and the background writer; one load for 8 concurrent readers; `spill/` emptied; `spill/1` golden files. Through the engine with a 4-page budget: a 40-page transaction across a restart and a crash, a reader's snapshot through a commit larger than the budget, and a rollback of a spilled transaction. |
 | Demo | `crossdb/demos/crossdb-buffer-demo` | A data set 10× the budget read back, the background writer at the dirty ratio with the log flushed first, a writer larger than the budget spilling while a reader keeps its old versions, and `OutOfMemory` with every frame pinned. `shell <dir> [pages]` by hand. |
 
-Scan prefetch, scan resistance, executor memory grants and the benchmarks are deferred to the final phase (rule 20; JAM-1044). The swizzling and vmcache spike, simulation and the `spill/1` fuzz target are DB 14a (JAM-1043), after the MVP ships. Latches for concurrent page access are DB 15 (planned).
+Scan resistance, executor memory grants and the benchmarks are deferred to the final phase (rule 20; JAM-1044). Scan prefetch was built in DB 18 (JAM-745, decision 30). The swizzling and vmcache spike, simulation and the `spill/1` fuzz target are DB 14a (JAM-1043), after the MVP ships. Latches for concurrent page access are DB 15 (planned).
 
 ## Multi-version reads (DB 28)
 
-DB 28 (JAM-755) built `crossdb-mvcc`, the version store. DB 28a kept a whole old copy of every page a commit changed while a snapshot still needed it; DB 28 keeps **row undo** instead, the before-images of the changed rows, as in HyPer, and keeps a page copy only where row undo would be larger: when the page did not exist before the commit, or when the commit's records for the page would pass half the page (`MvccOptions::copy_percent`, 50). The choice is made when a commit publishes a page, and only when a pinned snapshot still needs the page's old version. Row versions live in memory and are never logged (DB 28 decision 8); their layout, `version-record/1`, is on [CrossDB Storage Format, "Version records (DB 28)"](CrossDB-Storage-Format#version-records-db-28). The code:
+DB 28 (JAM-755) built `crossdb-mvcc`, the version store. DB 28a kept a whole old copy of every page a commit changed while a snapshot still needed it; DB 28 keeps **row undo** instead, the before-images of the changed rows, as in HyPer, and keeps a page copy only where row undo would be larger: when the page did not exist before the commit, or when the commit's records for the page would pass half the page (`MvccOptions::copy_percent`, 50). The choice is made when a commit publishes a page, and only when a pinned snapshot still needs the page's old version. Row versions live in memory and are never logged (DB 28 decision 8); their layout, `version-record/1`, is on [CrossDB Storage Format, "Version records (DB 28)"](CrossDB-Storage-Format#version-records-db-28). DB 18 (JAM-745) extends row undo to `BTREE` nodes: an entry's versions are named by its whole key, a commit keeps row undo for a node while it leaves the node's shape (fences, siblings, first child, level and kind) unchanged and a page copy otherwise, and the records' layout becomes `version-record/2`, a superset of version 1 (DB 18 decisions 91 and 93 to 95; `crates/crossdb-recovery/src/btree_undo.rs`). The code:
 
 | Piece | Where | What it does |
 | -- | -- | -- |
@@ -651,13 +724,331 @@ DB 28 (JAM-755) built `crossdb-mvcc`, the version store. DB 28a kept a whole old
 | Hybrid publish and reads | `crates/crossdb-recovery/src/cache.rs` | `publish` diffs the old and new page by slot (`changed_slots`), keeps row undo or the old page, and marks the live slots that have versions with the has-older-versions flag. `row_at` and `rows_at` read a snapshot's rows: a live tuple with the flag clear is read from the page directly; otherwise the oldest record above the snapshot fills it. `page_at` rebuilds a whole old page. Inline GC drops records and copies at or below the oldest pin. |
 | The flag on load | `crates/crossdb-buffer/src/pool.rs` | `read_data` clears the has-older-versions flag on every tuple of a page read from its data file: the versions do not survive a restart. `apply` (`crates/crossdb-recovery/src/apply.rs`) compares old images with the flag masked. |
 | The store | `crates/crossdb-mvcc/src/store.rs` | `Mvcc`: per page and slot, a chain of versions, oldest first. The background pruner (`start_pruner`, thread `crossdb-mvcc-pruner`) frees the versions no pinned snapshot reads, including those between two snapshots; it wakes when a chain passes `prune_chain` (8) and every `prune_every` (1 s). `prune` runs it by hand. The size alert fires `txn.version_store_large` once each time the bytes pass `alert_bytes`. |
-| The record | `crates/crossdb-mvcc/src/record.rs`, `src/golden.rs` | `VersionRecord::encode` and `decode` for `version-record/1`, with golden files under `crates/crossdb-mvcc/golden/version-record/v1/`. |
+| The record | `crates/crossdb-mvcc/src/record.rs`, `src/golden.rs` | `VersionRecord::encode` and `decode` for `version-record/2` (which reads every version 1 record), with golden files under `crates/crossdb-mvcc/golden/version-record/v1/` and `v2/`. |
 | Engine | `crates/crossdb-txn/src/engine.rs` | `Engine::open` builds the store with `EngineOptions::mvcc`, sets its alert to 25% of the buffer budget, hands it to the cache and starts the pruner; `close` and drop stop it. `ReadTxn::rows` and the new `ReadTxn::row` read through the store; `Engine::mvcc` exposes it. The engine clears the flag in every tuple it logs or returns. |
 | Events and metrics | `crates/crossdb-sys/src/events.rs`, `crates/crossdb-mvcc/src/stats.rs` | Events `txn.version_store_large` (WARN) and `mvcc.pruned` (INFO). With a telemetry hub: the gauges `crossdb.mvcc.store_bytes` and `crossdb.mvcc.oldest_snapshot_age`, the histogram `crossdb.mvcc.chain_length`, and the counters `crossdb.mvcc.gc.freed_versions`, `crossdb.mvcc.gc.freed_bytes`, `crossdb.mvcc.prune.freed_versions`, `crossdb.mvcc.prune.freed_bytes`, `crossdb.mvcc.page_copies`, `crossdb.mvcc.row_undo` and `crossdb.mvcc.store_large`. |
 | Tests | `crates/crossdb-txn/tests/mvcc.rs`, `crates/crossdb-mvcc/` | Snapshots at several commits read their own rows, one by one and as whole pages; a change over half the page and a new page take page copies; row undo fills the gaps between copies; the pruner removes versions between snapshots, by hand and when a chain grows long; the size alert fires once per crossing; the flag never reaches disk or callers; a crash with row versions held recovers every commit; record round trips, damaged records and golden files. |
 | Demo | `crossdb/demos/crossdb-mvcc-demo` | Snapshots at several commits, the store growing to its size alert, `SnapshotTooOld`, GC as snapshots end, and row undo against page copies with the pruner. `shell <dir>` by hand. |
 
 The machinery (simulation, crash harness, fuzzing of `version-record/1`, benchmarks) is deferred to DB 28m (JAM-1054), and the optimization to the final phase (rule 20, JAM-1055).
+
+## Online index builds and B+tree telemetry (DB 18)
+
+DB 18 (JAM-745, in progress) adds secondary indexes that are built while writes go on, and counters for every B+tree. The rest of DB 18's B+tree, table and multi-model work is described on this page when its PR is ready.
+
+**Online builds** (decisions 25 and 122 to 126). `OnlineBuild` runs in four steps:
+
+1. **Start.** One short system transaction allocates the index's first leaf and registers it in the object directory as kind 4, Building ([CrossDB Storage Format, "Leaf kinds"](CrossDB-Storage-Format#leaf-kinds)). The log is held (`online-build-<id>`) and a read snapshot S is pinned. The rows as of S are scanned and their index entries sorted, without the writer.
+2. **Load.** `BulkLoader` writes the leaves in chunks (`OnlineOptions::chunk_entries`, 4096), each its own short write transaction. After each chunk the leaves written so far are one valid chain. One more transaction builds the inner levels. Each leaf is filled to `FILLFACTOR` (90% by default) of its space as stored, after prefix truncation (decision 274): an entry is sized under the prefix the leaf's low fence shares with every key so far, including the next one, so the leaf's real prefix is never shorter. The last leaf has no high fence and so no prefix; when its entries do not fit without one, as many as fit stay in a leaf with a high fence and the rest start a new last leaf.
+3. **Catch up.** Each round pins a newer snapshot and runs `Btree::diff` on the primary tree. A leaf with the same page and page LSN in both snapshots is the same bytes, so it is skipped. The rows of the other leaves are compared, and each difference becomes index deletes and inserts. The rounds stop after one finds at most `final_round_leaves` (64) changed leaves, or after `max_rounds` (8).
+4. **Finish.** The last round runs inside one write transaction against the latest commit. That transaction also marks the object Secondary.
+
+The table's other handles never write the new index. A failure frees its pages and removes it (`OnlineBuild::abandon`, also on drop). After a crash, `Engine::open` frees every Building object's pages in one transaction and releases its hold. `Table::add_index_online` runs every step.
+
+**Telemetry** (decisions 59 and 127 to 129). The engine owns one `BtreeStats` (`crates/crossdb-access/src/stats.rs`). The page views it hands out (`ReadTxn::pages`, `WriteTxn::pages`) carry it, so the tree code counts where each operation happens.
+
+With a telemetry hub, it reports:
+
+- the counters `crossdb.btree.lookups`, `.scans`, `.inserts`, `.updates`, `.deletes`, `.splits`, `.merges`, `.root_splits`, `.bulk_loaded_entries`, `.online_builds.done` and `.online_builds.abandoned`;
+- the histogram `crossdb.btree.scan_entries`.
+
+These count every B+tree, the object directory included. Prefetch is counted by the buffer pool (`crossdb.buffer.prefetch.*`). `crossdb_access::index_stats(pages, id)` is the `crossdb.index_stats` call. It returns one index's shape from a walk at the view's snapshot (height, leaf and inner nodes, entries, bytes, leaf fill) and its operation counts since the engine opened. The counts live in memory only, keyed by root page.
+
+| Piece | Where |
+| -- | -- |
+| Chunked loads, page freeing, snapshot diff | `crates/crossdb-access/src/bulk.rs`, `src/tree.rs` (`pages`, `free_pages`), `src/diff.rs` |
+| Building objects | `crates/crossdb-access/src/directory.rs` (`ObjectKind::Building`, `register`, `set`); `crates/crossdb-txn/src/engine.rs` (`drop_abandoned_builds`) |
+| The build | `crates/crossdb-table/src/table/online.rs` |
+| Counters | `crates/crossdb-access/src/stats.rs`, `src/pages.rs` (`Pages::stats`) |
+| Tests | `crates/crossdb-access/tests/locator.rs` (a chunked load matches one load and frees every page); `tests/btree.rs` (a diff matches a reference); `crates/crossdb-table/tests/online.rs`: writes between every step and from another thread, each build compared with an offline `add_index` at the same commit; a unique repeat; a crash mid-build; the metrics and `index_stats` |
+
+## Compressed leaves (DB 18)
+
+DB 18 (JAM-745, in progress) compresses cold B+tree leaves. The page layout is on [CrossDB Storage Format, "Compressed leaves"](CrossDB-Storage-Format#compressed-leaves). The codec is `lz4-block/1`, implemented in `crossdb-compress` (decisions 41 and 130 to 133).
+
+**What a compressed leaf is** (decision 134). A leaf with codec 1 stands for a virtual uncompressed leaf of up to four pages, stored as one LZ4 block. Changes made after compression are kept as **deltas** after the block (decision 42). A put inserts or replaces an entry; a delete removes one. Readers decode the leaf: they decompress the block and apply the deltas (`BtreePage::decoded`, `crates/crossdb-page/src/btree/compressed.rs`). Nothing caches the decoded leaf yet. That is optimization, deferred under rule 20.
+
+**Compressing** (decisions 137 and 138). `Btree::compress_leaves(w, key, max)` takes the run of up to `max` adjacent uncompressed leaves under one parent, starting at the leaf that holds `key`. It packs their entries into compressed leaves, left to right. Each compressed leaf takes as many entries as fit, with 1/8 of its page kept free for deltas. The run is replaced only when that uses fewer pages. The compressed leaves reuse the run's first pages, the rest are freed, and the parent's separators are replaced. Until the scheduler (decision 39) exists, callers choose the runs.
+
+**Writing to a compressed leaf** (decisions 135, 136 and 139). An insert, update or delete appends a delta (WAL operation 6) when the leaf has room. Otherwise the writer first expands the leaf back into uncompressed leaves: as few as its entries need, the entries shared evenly by bytes, with their separators inserted into the parent. Then it does the write as usual. A compressed leaf never triggers a merge, and an uncompressed leaf never merges with a compressed neighbour. A delete that would remove a compressed leaf's last entry expands it first, so the leaf is freed like an empty uncompressed one.
+
+**Empty leaves** (decision 140). When deletes empty an uncompressed leaf whose only neighbours are compressed, the leaf is freed. Its neighbour is rebuilt as one compressed leaf with the wider fences and the same entries, deltas folded in. When that no longer fits, the neighbour is expanded and the empty leaf merged as usual.
+
+**Logging and recovery.** Compression, expansion and rebuilding are rewrites (operation 5). A rollback undoes a delta with operation 7, which removes it again. Row undo keeps whole page images for compressed leaves (decision 94).
+
+| Piece | Where |
+| -- | -- |
+| The page: check, decode, deltas, build | `crates/crossdb-page/src/btree/compressed.rs` |
+| WAL operations 6 and 7 | `crates/crossdb-wal/src/format.rs`; redo and undo in `crates/crossdb-recovery/src/apply.rs` |
+| The tree: reads, writes, expansion, `compress_leaves` | `crates/crossdb-access/src/tree.rs` (`Contents`, `expand`, `drop_empty_leaf`, `compress_leaves`), `src/scan.rs`, `src/diff.rs`, `src/stats.rs` (`IndexStats::compressed_leaves`) |
+| Tests | `crates/crossdb-page/src/btree/compressed.rs` (every page rule, deltas and their undo); `crates/crossdb-access/tests/compressed.rs` (reads and scans, a random mix of writes against a reference map, the empty-leaf rule, a primary tree's Locator, rollback, crash recovery) |
+
+## Co-access trees and placement groups (DB 18)
+
+DB 18 (JAM-745, in progress) lets related tables share one primary tree, so a record is stored beside the record it belongs with, whatever table each is in. The entry layout is leaf kind 3 on [CrossDB Storage Format, "Leaf kinds"](CrossDB-Storage-Format#leaf-kinds): an 8-byte coordinate as the key, then the table ID, the UID and the row's `row-record/1` body (decision 35). The coordinates are the tree's own: they are not values in the data.
+
+**Coordinates** (decisions 143 and 144). `CoAccessTree::insert_after(w, after, table, uid, body)` places a record:
+
+- **With `after` given:** the record takes the midpoint of the gap after the record at `after`.
+- **With no `after`:** the record goes 2^32 after the tree's last coordinate.
+- **Near the end of the space:** a record after the last one halves the gap to the end. `u64::MAX` is the Locator's hole and is never a coordinate.
+
+Every write keeps the record's Locator entry equal to its coordinate.
+
+**Relabeling** (decisions 32, 145 and 146). When the gap after a record is used up, the engine relabels:
+
+- It looks at aligned blocks of 2^i coordinates around the record, for i from 1 to 64.
+- It takes the smallest block whose density, counting the new record, is at most τ_i = (128 − i) / 128. That threshold is 1 for the smallest block and 1/2 for the whole space, linear between.
+- It spreads the block's records evenly, leaving a free coordinate right after the record. This follows Bender et al., ESA 2002.
+- A relabel caused by a user's insert is logged in that writer's transaction and rolls back with it.
+
+**Rekey** (decision 149). `Btree::rekey(w, lo, hi, keys)` gives the keys in `[lo, hi)` new, still increasing values in place. One map is applied to every copy of a value: each node whose range meets `[lo, hi)` is rewritten, top level first, with its keys, separators and fences mapped. A separator or fence that still lies between its neighbouring keys' new values keeps its bytes; any other one becomes the shortest separator between them. So records keep their leaves. Two cases need more work:
+
+- **A node that no longer fits** is split as on an insert. This happens because a shorter common fence prefix lengthens every stored suffix. It never happens in a co-access tree, whose 8-byte keys take 8 bytes in a node whatever prefix they share.
+- **Compressed leaves in the range** are expanded first.
+
+**Placement groups** (decisions 55, 141, 142 and 150 to 152). `PlacementGroup::create(w, node_class)` registers a co-access tree (object kind 3). Tables join through `Table::create_placed` or `Table::open_placed`.
+
+- **The hidden primary-key index:** a placed table has no primary tree of its own. It has a hidden unique index on its primary key, key → UID, and that index's object ID is the table's ID, the `u32` its records carry. Lookups and scans by key go key → UID → Locator → coordinate.
+- **The placement parent:** a table may declare one: the columns that hold the primary key of a row of another member, checked against that key's types.
+- **The member map:** the group keeps its members' row layouts and parent links in a shared, locked map, so a member opened again joins again. Parents are opened first.
+- **Updates** keep a row's coordinate, even when its parent columns change.
+
+**Where a new row goes** (decisions 143, 147 and 151).
+
+- **After its parent's last descendant.** The walk from the parent's coordinate goes forward past every record whose own parent is the parent, or a record already walked past, at any depth. So an order, its lines and each line's notes stay contiguous, in insert order.
+- **After a hinted record.** `Table::insert_near(w, row, uid)` places the row after the last descendant of record `uid` instead.
+- **At the end.** A row with no parent, a NULL parent column, or a parent or hint that names no record is appended.
+
+The CrossQL syntax is planned: `CREATE PLACEMENT GROUP` and `WITH (PLACEMENT = g, PLACEMENT PARENT = t (columns))` (decision 148) come once DB 18's query-language part is built on Lane B's code (decision 10).
+
+| Piece | Where |
+| -- | -- |
+| Rekey | `crates/crossdb-access/src/tree.rs` (`Btree::rekey`, `Rekey`) |
+| Coordinates, relabeling, the Locator | `crates/crossdb-access/src/coaccess.rs` (`CoAccessTree`) |
+| Groups, members, the walk | `crates/crossdb-table/src/placement.rs` |
+| Placed tables | `crates/crossdb-table/src/table.rs` (`create_placed`, `open_placed`, `insert_near`, the `*_placed` methods) |
+| Tests | `crates/crossdb-access/tests/coaccess.rs` (strides and midpoints, the end of the space, repeated inserts that relabel, records keeping their leaves, splits on overflow, refused rekeys, a random reference order, rollback, crash recovery); `crates/crossdb-table/tests/placement.rs` (three-level layout, reads by UID and key, hints and appends, updates and deletes, rollback, many children, restart, refused parents, an online index build) |
+
+### The co-access tracker (DB 18)
+
+The tracker learns which leaves are read together (decisions 36 and 153 to 157).
+
+**Sampling and traces.** `Tracker` (`crates/crossdb-table/src/track.rs`) is installed on an engine with `Engine::set_trace_sink`. It samples 1 in `sample_every` transactions (default 64). A sampled read or write transaction's page view carries a `Trace` (`crates/crossdb-access/src/trace.rs`), which notes:
+
+- each B+tree leaf the transaction's reads reach: a lookup's leaf, and each leaf a scan steps into;
+- each record UID it reads from a co-access tree.
+
+The engine's own reads are not the transaction's. Table writes, gap searches, relabels and placement walks read through a `Quiet` view, which notes nothing. When the transaction ends, committed, rolled back or dropped, its trace goes to the tracker.
+
+**Summaries.** The tracker keeps two Space-Saving summaries (Metwally, Agrawal and El Abbadi, ICDT 2005), each of `capacity` counters (default 4,096):
+
+- **Leaf pairs:** consecutive distinct leaves in a trace form a pair. A pair is unordered, kept smaller page ID first.
+- **Records:** each record's reads, and how many of them came in a transaction that also read another leaf. A record's drift is the second count divided by the first. A record outside the summary has no drift.
+
+A key the summary does not hold replaces the counter with the smallest count, ties broken by the smallest key, so the summaries are deterministic. Every `age_every` sampled transactions (default 10,000) every count is halved: no clock is involved. The summaries live in memory only, and a restart starts them afresh.
+
+| Piece | Where |
+| -- | -- |
+| Traces, `TraceSink`, the `Quiet` views | `crates/crossdb-access/src/trace.rs`, `src/pages.rs`; leaf notes in `src/tree.rs` (`note_leaf`) and `src/scan.rs`; record notes in `src/coaccess.rs` |
+| Sampling and handing traces over | `crates/crossdb-txn/src/engine.rs` (`set_trace_sink`, `ReadTxn`, `WriteTxn`) |
+| Summaries | `crates/crossdb-table/src/track.rs` (`Tracker`, `SpaceSaving`) |
+| Tests | `crates/crossdb-table/src/track.rs` (error bounds, unordered pairs, drift, sampling, aging); `crates/crossdb-table/tests/placement.rs` (sampled reads counted, a writer's own reads not, removing the sink) |
+
+### Placement ordering (DB 18)
+
+A re-placement moves records that are read together into the same leaves (decisions 37 and 158 to 161). `PlacementGroup::replace_region` (`crates/crossdb-table/src/placement.rs`) re-places one region of a group's co-access tree in one system transaction (its own write transaction, committed at the end).
+
+1. **Region.** The region is the run of up to `max_leaves` leaves (default 256) that starts at the leaf holding a start coordinate. `CoAccessTree::region` follows the leaves' right links.
+2. **Edges.** Each region record is a vertex. There are two kinds of edge:
+   - each placement-parent link between two records of the region, with weight 1;
+   - for each leaf pair the tracker holds with count c, an edge of weight c between every drifting record of one leaf and every drifting record of the other. A record is drifting when the tracker's record summary holds it with at least one read that came with another leaf.
+
+   Without a tracker only the parent links count.
+3. **Order.** Multilevel recursive bisection (`crates/crossdb-table/src/bisect.rs`), after Karypis and Kumar, "A Fast and High Quality Multilevel Scheme for Partitioning Irregular Graphs" (SIAM J. Sci. Comput. 20(1), 1998), orders the vertices (decisions 275 to 277; they amend decision 160, which used the log-gap cost of Dhulipala et al., KDD 2016):
+   - Each set is split in two halves that minimise the weighted edge cut between them, then each half is split the same way. The nested halves keep related parts near each other.
+   - **Coarsening.** Heavy-edge matching: each pass visits the vertices in a seeded random order (xorshift64*) and matches each unmatched vertex with its unmatched neighbour on the heaviest edge, so long as the merged vertex weighs at most one part, so that a cluster always fits one leaf. Matched pairs become one vertex, with their weights summed and their edges merged. Passes stop at 64 vertices or fewer, or when a pass shrinks the graph by less than 5%.
+   - **Initial split.** Greedy graph growing on the coarsest graph from 4 seeded start vertices: a half grows by the vertex whose move lowers the cut most, until it holds half the weight. Each try is refined, and the lowest cut is kept.
+   - **Refinement.** The split is projected to each finer graph in turn, back up to the records, and refined with Fiduccia-Mattheyses passes, at most `iterations` per level (default 20). In a pass, the vertex whose move lowers the cut most, among those whose move keeps the balance, moves and is locked. After the pass, the moves are rolled back to the prefix with the lowest cut. A pass that lowers nothing ends the level.
+   - **Balance.** Each half holds at most half the weight plus 3%, or plus the heaviest coarsest vertex if that is more, and never all of it.
+   - A part stops splitting when it holds at most the records one leaf takes at `fill_percent`, by their mean size. A set that no edge joins is cut into such parts in its input order.
+   - The result depends only on the input and the seed.
+4. **Rewrite.** `CoAccessTree::rearrange` (`crates/crossdb-access/src/coaccess.rs`) checks that the new order lists exactly the records in the region's coordinate range. It then gives them new coordinates, spread evenly over the free range between the records just outside the region: the j-th of n gets `lo + (2j + 1)·(hi − lo) / 2n`. `Btree::replace_range` (`crates/crossdb-access/src/tree.rs`) deletes the old entries. Then each leaf that still holds part of the range takes the new entries inside its fences (a leaf can keep entries of its own past the range's end, and so start inside it), packed into fresh leaves at `fill_percent` (default 90) of their space as stored, sized as the bulk loader sizes them (decision 274). A new leaf starts at each part, so the records of one part share a leaf. A new leaf also starts where the range's entries start and end in each such leaf, so a boundary leaf's own entries outside the range keep leaves of their own. Each record's Locator entry moves to its new coordinate.
+
+Lookups by key still find every record, through UID and then Locator. Secondary indexes hold UIDs, not coordinates, so they do not change. `Replaced::next` is the coordinate where the next region starts.
+
+| Piece | Where |
+| -- | -- |
+| Bisection | `crates/crossdb-table/src/bisect.rs` (`bisect`, `BisectOptions`) |
+| Region, rewrite | `crates/crossdb-access/src/coaccess.rs` (`region`, `rearrange`); `src/tree.rs` (`replace_range`, `replace_leaf`, `fit_chunks`) |
+| Re-placement | `crates/crossdb-table/src/placement.rs` (`replace_region`, `PlaceOptions`, `Replaced`) |
+| Tests | `crates/crossdb-table/src/bisect.rs` (interleaved clusters come out together, deterministic; a heavy pair shares a part beside a large star; heavy pairs of families far apart share a part, with no part over its size; no edges keep the order); `crates/crossdb-access/tests/coaccess.rs` (regions, a reversed range, each break starts a leaf, refusals, rollback); `crates/crossdb-access/tests/btree.rs` (a range that ends inside a leaf, a root leaf replaced by many leaves); `crates/crossdb-table/tests/placement.rs` (two orders read together end up in one leaf, every row is still found by key and index, a capped region and the next one) |
+
+### Forecasts (DB 18)
+
+The forecaster predicts each active leaf's write and read rates, for the scheduler (decisions 38 and 162 to 167). `Forecaster` (`crates/crossdb-table/src/forecast.rs`) is installed on an engine with `Engine::set_write_sink`.
+
+**Counting writes.** While a write sink is installed, every write transaction's page view carries a `Writes` (`crates/crossdb-access/src/writes.rs`). On each insert, update and delete, the tree code notes the leaf it lands in, with the bytes added or freed there: the entry's size before prefix truncation, so an estimate. The `Quiet` views still note writes, since a write fills its leaf whoever makes it. Entries a re-placement moves are not noted. On commit, the engine hands the counts to the sink. A rolled-back transaction's counts are dropped, since its writes never happened.
+
+**Counting reads.** A tracker made with `Tracker::with_forecaster` also hands each sampled transaction's leaves to the forecaster. Each leaf counts `sample_every` times.
+
+**Periods.** A period ends every `period_commits` committed write transactions (default 1,000). No clock is involved. At the end of a period, each forecast leaf's four rates (inserts, deletes, net bytes and reads) take that period's counts, or zero, by Holt's linear trend method (Holt 1957, reprinted in the International Journal of Forecasting 20(1), 2004):
+
+- forecast `f = ℓ + b`;
+- error `e ← α|x − f| + (1 − α)e`;
+- level `ℓ' = αx + (1 − α)f`;
+- trend `b ← β(ℓ' − ℓ) + (1 − β)b`.
+
+A rate starts with its first count as the level and no trend. The defaults are α = 0.3 and β = 0.1.
+
+**Leaves.** A leaf enters at the end of the first period in which it was written or read, while fewer than `capacity` leaves are forecast (default 65,536). A leaf that finds the map full waits for room. A leaf leaves after `idle_periods` periods in a row with no activity (default 8). `memory_bytes` counts the forecasts for the memory cap.
+
+**Time to full.** A leaf's room (`leaf_room`: the reclaimable bytes, or a compressed leaf's free delta area) divided by its forecast net bytes per period. A leaf not forecast to grow never fills.
+
+| Piece | Where |
+| -- | -- |
+| Write notes, `WriteSink`, `leaf_room` | `crates/crossdb-access/src/writes.rs`, `src/pages.rs`; notes in `src/tree.rs` (`note_write` in `insert`, `update` and `delete`) |
+| Handing counts over on commit | `crates/crossdb-txn/src/engine.rs` (`set_write_sink`, `WriteTxn::commit_with`) |
+| Forecasts | `crates/crossdb-table/src/forecast.rs` (`Forecaster`, `Holt`, `LeafForecast`); reads from `src/track.rs` (`Tracker::with_forecaster`) |
+| Tests | `crates/crossdb-access/src/writes.rs` (counts per leaf); `crates/crossdb-table/src/forecast.rs` (a linear trend is followed and its error shrinks, a constant, periods by commit count, capacity, idle leaves, a shrinking leaf); `crates/crossdb-table/tests/placement.rs` (committed writes counted and rolled-back ones not, time to full, sampled reads) |
+
+### The scheduler (DB 18)
+
+The scheduler turns the forecasts and the tracker into physical changes (decisions 39 and 168 to 175). `Scheduler` (`crates/crossdb-table/src/schedule.rs`) plans due jobs and runs each step in a system transaction of its own. `Scheduler::start` runs it on a thread named `crossdb-scheduler`.
+
+**Jobs.**
+
+- **Pre-split.** An uncompressed leaf whose `(room − net-bytes error) / forecast net bytes` is under `presplit_periods` (default 2) is split at its byte midpoint, as an insert would split it (`Btree::presplit`).
+- **Change-buffer merge.** A compressed leaf whose free delta bytes divided by `(forecast inserts + deletes) × mean entry bytes` is under `merge_periods` (default 2) is merged (`Btree::merge_deltas`). Its entries, with the deltas applied, are compressed again into the same page with 1/8 kept free. When they no longer fit one leaf, it is expanded and the leaves that makes are compressed again as a run.
+- **Cold-leaf sweep.** Each step looks at `sweep_leaves` leaves (default 64) of one tree, from where the last step stopped (`Btree::leaves_from`). It compresses the first run of at least two uncompressed, non-empty leaves that the forecasts do not hold, up to `compress_run` leaves (default 8). The sweep moves on tree by tree, in object-directory order.
+- **CSR rebuild.** A region of an adjacency index added with `add_adjacency` is rebuilt when its delta entries reach `csr_delta_ratio` (default 0.125) of the neighbours its CSR pages hold, and at least `csr_delta_min` (default 64) (decision 239; `Adjacency::regions_due`). A region is one CSR page's sources, or the sources between two pages, which hold no neighbours and so are due at the floor. The step runs `Adjacency::rebuild_range`, emits `graph.csr_rebuilt`, and is journaled with reason `csr-delta` and nothing to undo (the pages hold the same edges). `Scheduler::with_telemetry` also counts `crossdb.graph.csr_rebuilds` and `crossdb.graph.csr_delta_merged`.
+- **Re-placement.** The record with the highest tracker drift of at least `drift` (default 0.5), seen at least `drift_reads` times (default 8), starts a region of a placement group added with `add_group`. At most one runs per wake. The tracker then forgets the region's records and leaves (`Tracker::forget`).
+
+**Order.** Each job's urgency is in periods, and the lowest runs first. The sweep, CSR rebuilds and re-placement have a fixed low priority. Ties go to the kind (pre-split, merge, CSR rebuild, re-place, sweep), then the page (for a CSR rebuild, the region's first source).
+
+**Wakeups.** The thread waits on the forecaster (`Forecaster::wait_period`). It wakes at each period's end, or after `idle_timer` (default 10 seconds) with none.
+
+**Budget.** A token bucket (`TokenBucket`) holds seconds of work. It refills at `cpu_share` (default 0.10) of the monotonic time passed, up to `burst` (default 100 ms). Each step's monotonic elapsed time is charged against it. Rust's standard library has no per-thread CPU-time clock, so a step's elapsed time stands in for its CPU time. That is an upper bound when the step does not wait.
+
+**The writer.** A step begins an ordinary write transaction, so it waits its turn in the writer queue, and a user writer waits behind at most the one step running. A step's transaction is `WriteTxn::uncounted`: its writes and commit do not reach the forecaster, so the scheduler's own work ends no period. A step that fails, for example on a busy writer, is skipped and counted in `failures`.
+
+| Piece | Where |
+| -- | -- |
+| Leaf jobs | `crates/crossdb-access/src/tree.rs` (`presplit`, `merge_deltas`, `leaves_from`, `leaf_info`, `fill_limit`) |
+| Plan, steps, bucket, thread | `crates/crossdb-table/src/schedule.rs` |
+| Uncounted transactions, period waits | `crates/crossdb-txn/src/engine.rs` (`WriteTxn::uncounted`); `crates/crossdb-table/src/forecast.rs` (`wait_period`, `wake`) |
+| Tests | `crates/crossdb-table/src/schedule.rs` (the bucket's refill, debt and cap); `crates/crossdb-table/tests/schedule.rs` (a pre-split, a merge, the sweep skipping forecast leaves, an empty bucket, a re-placement and its forgetting, the thread's idle wakeup and stop) |
+
+### The decision journal (DB 18)
+
+Every change the scheduler makes is journaled and can be undone, as rule 16 asks (decisions 40 and 176 to 180). `Journal` (`crates/crossdb-table/src/journal.rs`) is a ring of the last `capacity` entries (default 4,096) held in memory by the `Scheduler`. IDs count up from 1 and are never reused; when the ring is full, the oldest entry drops out.
+
+**Entries.** A step that changed something records an entry; a step that changed nothing records none. Each entry holds its ID, its kind (`presplit`, `merge_deltas`, `compress`, `replace`, `undo` or `switch`), the pages it changed, the records it moved, a reason code, the job's urgency, the rate that made it due and that rate's error, its commit LSN, the entry an undo reverses, and the entry's inverse. Each entry is emitted as a `crossdb.decisions` event (`Event::Decision`, `crates/crossdb-sys/src/events.rs`) through the storage's event sink.
+
+**Undo.** `Scheduler::undo(id)` runs the entry's inverse in a system transaction of its own (`WriteTxn::uncounted`), records an `undo` entry naming it, and marks it undone.
+
+| Kind | Inverse |
+| -- | -- |
+| Pre-split | Merge the leaf with its right sibling (`Btree::merge_with_right`): both under the same parent, both uncompressed, and the two fit in one leaf. |
+| Compress | Expand each leaf the step compressed (`Btree::expand_leaf`). |
+| Change-buffer merge | Nothing: the merge keeps the same entries in the same page. |
+| Re-place | Put each record back at its old coordinate (`CoAccessTree::restore`): the records must all still exist, hold their range alone, and their old coordinates must fit between the range's neighbours. Leaves are packed at 90% fill. |
+
+The outcome is `Undone`, `NothingToUndo`, `AlreadyUndone`, `NoLongerApplies` (the layout has changed since, so nothing was changed) or `NotUndoable` (the entry has left the ring, or is an undo or a switch).
+
+**The switch.** `EngineOptions::scheduler` (default true) sets whether a scheduler starts switched on. `Scheduler::set_enabled` switches it off or on at run time and journals the change. While it is off, `run_due` plans and runs nothing.
+
+| Piece | Where |
+| -- | -- |
+| Ring, entries, event | `crates/crossdb-table/src/journal.rs` |
+| Journaling, undo, switch | `crates/crossdb-table/src/schedule.rs` (`run`, `undo`, `set_enabled`) |
+| Inverses | `crates/crossdb-access/src/tree.rs` (`merge_with_right`, `expand_leaf`); `crates/crossdb-access/src/coaccess.rs` (`restore`) |
+| Tests | `crates/crossdb-table/src/journal.rs` (IDs and the ring); `crates/crossdb-table/tests/journal.rs` (a pre-split journaled, emitted and merged back; a sweep step expanded; a merge with nothing to undo; a re-placement restored; the switch; an entry gone from the ring) |
+
+### The memory cap and fallback splits (DB 18)
+
+**The cap.** The predictive tree's extra structures may take at most `EngineOptions::extra_cap` (default 0.25) times the data size (decisions 15 and 181 to 187). `Scheduler::usage` measures both:
+
+- **Data size:** every allocated table and index page. It is the sum of the `ALLOC` pages' allocated counts times the page size (`crossdb_access::allocated`), minus the `ALLOC` pages themselves, the Locator's pages and the anchor. Only classes 12 to 16 are read, the classes pages are allocated from today.
+- **Extra structures:** the Locator's pages (`crossdb_access::locator_bytes`, found by walking the Locator from the anchor), change-buffer bytes, and the `memory_bytes` of the tracker, the forecasts and the decision journal.
+- **Change-buffer bytes** come from the cold sweep. As it passes a tree's leaves, it adds up each compressed leaf's delta bytes (`LeafInfo::deltas`). At the end of each pass it keeps the tree's total, so the figure is at most one full pass old.
+
+`Scheduler::check_cap` runs at every wake, before planning. If usage is over the cap:
+
+1. The tracker ages at once (`Tracker::age`).
+2. If usage is still over, the tracker halves its capacity, keeping its most frequent pairs and records (`Tracker::shrink`).
+3. Re-placement waits until a check finds usage under the cap. Pre-splits, merges and the sweep keep running.
+
+Under the cap, the tracker's capacity doubles back towards its option (`Tracker::grow`). `Scheduler::with_telemetry` reports the gauges `crossdb.place.data_bytes`, `crossdb.place.extra_bytes`, `crossdb.place.over_cap` and `crossdb.place.fallbacks_per_million`.
+
+**Fallback splits.** Every leaf split under a write is noted in the transaction's write counts (`Write::Split`). Writes inside scheduler steps are not counted. The scheduler shares its switch with the forecaster (`Forecaster::attach`). While the switch is on, each committed transaction's writes are counted, and each leaf that split is a fallback: a split the forecasts did not pre-empt. Each fallback emits a `btree.split_fallback` event (`Event::BtreeSplitFallback`) with the leaf, its tree, its split count, whether the leaf was forecast, and the engine-wide rate in fallbacks per million counted writes (`Forecaster::fallbacks_per_million`).
+
+| Piece | Where |
+| -- | -- |
+| Page accounting | `crates/crossdb-access/src/usage.rs` |
+| Usage, cap check, gauges | `crates/crossdb-table/src/schedule.rs` (`usage`, `check_cap`, `with_telemetry`) |
+| Tracker cut back | `crates/crossdb-table/src/track.rs` (`age`, `shrink`, `grow`) |
+| Fallback counting | `crates/crossdb-access/src/tree.rs` (`split`); `crates/crossdb-table/src/forecast.rs` (`attach`, `fallbacks_per_million`) |
+| Tests | `crates/crossdb-table/tests/cap.rs` (usage, the cut back and re-placement waiting, growing back, change-buffer bytes, fallback events on and off) |
+
+### Property graphs (DB 18)
+
+A property graph's edge tables each get two adjacency indexes, out (source node to destination node) and in (destination to source), in `CSR` pages plus a delta (wiki CrossDB-Storage-Format, "CSR pages"; decisions 49, 56, 57 and 232 to 234). `Graph` (`crates/crossdb-table/src/graph.rs`) keeps them in step with the edge tables.
+
+- **Endpoints.** An `EdgeSpec` names the edge table and its two `Endpoint`s: the node table, and the edge table's columns that hold the node's primary key, in key order, with the same types. An index entry is (node UID, (other node UID, edge UID)). A row keeps its UID for life, so node updates do not touch the indexes.
+- **Create and drop** (decision 234). `Graph::create` resolves every edge the tables already hold, then creates the indexes (four objects per edge table, kinds 5 and 6) and packs the edges into CSR pages, in the writer's transaction. `Graph::drop` frees every page and removes the objects; the tables stay. `Graph::open` takes the object IDs (`AdjacencyIds`).
+- **Edge writes.** `insert_edge`, `update_edge` and `delete_edge` change the edge table and both indexes in one transaction. An update that changes an endpoint moves the edge in both indexes.
+- **Refusals** (decisions 237 and 238). An endpoint holding a NULL is refused with `NotNullViolation`, and one naming no node with `ForeignKeyViolation`, as is `delete_node` or a primary-key change through `update_node` while an edge names the node. Every check runs before the first change.
+- **Reads.** `expand` returns a node's neighbours through one edge table in one direction, delta merged, as the transaction sees them. `expand_rows` returns each edge row with the node at its other end. `with_telemetry` counts `crossdb.graph.expands`, `crossdb.graph.neighbours` and `crossdb.graph.edge_writes`.
+- **Rebuilds.** Later writes go to the delta, and the scheduler rebuilds regions whose delta has grown (above). `Graph::rebuild` rebuilds one edge table's indexes whole.
+
+Tests: `crates/crossdb-access/tests/adjacency.rs` (the index itself) and `crates/crossdb-table/tests/graph.rs` (building from existing edges and refusing dangling ones, edge writes and refusals, reopening after a restart and a rollback, the scheduler's rebuild at the floor and at 1/8, a random workload against a model, dropping).
+
+#### Graph `MATCH` execution (DB 18)
+
+The executor runs every graph pattern the binder accepts, and the IR's `Expand` and `PathSearch` (decisions 235 and 240 to 249). Nothing in a graph `MATCH` is `CQ-EXEC-0003` any more.
+
+| Part | Where | What it does |
+| -- | -- | -- |
+| Graph definitions | `crates/crossdb-opt/src/build.rs` (`keep_graph`), `crates/crossdb-opt/src/plan.rs` (`PlanGraph`) | The planner copies each graph a plan reads, with its catalog graph ID (`Catalog::graph_id`), into the plan (decision 245). Each `ElementScan` also records its path pattern, whether it reads the path's first element, and whether the path is read from its last element. |
+| Elements | `crates/crossdb-exec/src/graph/mod.rs` (`PlanGraphs`) | A `NODE` or `EDGE` value is (graph ID, element table ID, `row-key/1` bytes of its key), the element table ID being its position in the graph, vertex tables first (decision 243). `PlanGraphs` turns values into rows and back through key reads, caches the rows it has read, and is the evaluator's `GraphInfo`, so `member(#v, 'p')` reads a property. |
+| Adjacency | `crates/crossdb-exec/src/source.rs` (`TableSource::adjacency`, `TableSource::rows`) | A table source gives an edge table's (other node, edge) pairs for a node in one direction, sorted (decision 242), and rows by row ID (decision 244). A source with no adjacency returns `None`, and the search reads the endpoint columns instead. `MemTable` keeps both maps as edges are written; `MemTables::add_graph` sets them up. |
+| Automaton | `crates/crossdb-exec/src/graph/nfa.rs` | Compiles a path pattern into node checks, edge steps and markers (decision 241). Quantifiers keep a counter (`Enter`, `Iter`, `Next`, `Leave`) rather than being unrolled; parenthesized paths are between `Open` and `Close`; multiset alternatives leave a `Mark`. Compiled reversed, it reads the pattern from its last element. |
+| Search | `crates/crossdb-exec/src/graph/search.rs` | Breadth-first by path length from each start node, so matches come shortest first. The path pattern's mode, DIFFERENT EDGES and each open parenthesized path's mode prune as the path grows. An iteration of an unbounded quantifier that moved along no edge may not repeat past the minimum. Matches with the same path, named bindings and multiset alternatives are one match; then the selection keeps, per pair of end nodes, what the prefix asks for. |
+| Walk limit | same file (`Limit`, `Key`) | With no mode that prunes (`REPEATABLE ELEMENTS`, `WALK`) and a selective prefix, walks may repeat without end. The search then keeps, per walk state that decides what can follow (automaton state, node, counters capped at an unbounded quantifier's minimum, singleton bindings, open parentheses' bindings and restrictive scopes, multiset alternatives), only as many walks as the selection can use: `k` for `ANY k` and `SHORTEST k`, the first length for `ALL SHORTEST`, the first `k` lengths for `SHORTEST k GROUPS`. |
+| Graph patterns | `crates/crossdb-exec/src/graph/run.rs` (`MatchPlan`) | Per input row: each path pattern's matches, made distinct, selected by its prefix and then by `KEEP`; the join of the path patterns, where a shared singleton variable binds one element and, under DIFFERENT EDGES, no edge is in two of them; then the graph pattern's `WHERE` (decision 248). A filter that names another path pattern's variables waits for the join. `OPTIONAL` gives the input row with NULLs when nothing matches. |
+| Operators | `crates/crossdb-exec/src/exec/graph.rs` | `Match`: the start nodes are what each path pattern's start scans read, with their seeks evaluated against the input row (an edge scan gives both ends); a variable of the input binds the element the input row holds. Output: the input's columns, each element variable (a group variable as an array of its bindings), each path variable as a `PATH`. `Expand` follows one edge; `PathSearch` runs a fixed automaton. A NULL or negative path count is `CQ-RUN-0022` (decision 249). |
+
+Two binder rules came with it (crossdb-bind): an unbounded quantifier outside a selective or restrictive path pattern is `CQ-GRAPH-0009` (decision 246), and inside a quantifier an element's or parenthesized path's `WHERE` sees the iteration's variables as single elements. A variable that repeats one of the input's now refers to the input's column, as the IR text format says.
+
+Tests: `crates/crossdb-exec/tests/graph.rs` (each direction, filters, bounded and unbounded quantifiers, every path mode, every selective prefix with and without the walk limit, `KEEP`, union and multiset alternation, joined path patterns under both match modes, `OPTIONAL`, group variables, a reversed read, the same answers without an adjacency index, `Expand`, `PathSearch`, and `CQ-RUN-0022`), and the corpus file `match-03.cqc` (`CQ-GRAPH-0009`).
+
+### Stored documents (DB 18)
+
+`DOCUMENT` and `JSON` columns are stored in `row-record/2` records (wiki CrossDB-Storage-Format, "row-record/2"; decisions 188, 191 and 194). A value that does not fit in its row is written once to a chain of `DOC` pages (`page-doc/1`) in the table's node size class (decisions 44, 189 and 192).
+
+| Part | Where | What it does |
+| -- | -- | -- |
+| Records | `crates/crossdb-types/src/record.rs:63` (`encode_stored`), `:428` (`decode_stored`) | The encoder keeps every value inline when the record fits the longest record it is given. Otherwise it moves the largest top-level `DOCUMENT` or `JSON` value to overflow, one at a time, until the record fits (decision 194). The decoder reads each overflowed value through a callback, which checks its length and `crc32c/1`. |
+| Chains | `crates/crossdb-access/src/doc.rs:15` (`write`), `:121` (`read`), `:132` (`free`) | Allocates and formats one page per chunk; every page is newly allocated and formatted (decision 193). Reading follows `next` and checks every link: page type, class, first page, sequence, full chunks and total length. Freeing clears each page's `ALLOC` bit. Every step is logged in the caller's transaction, so it commits and rolls back with it. |
+| Tables | `crates/crossdb-table/src/stored.rs:16` (`max_record`), `:39` (`encode`), `:69` (`decode`), `:117` (`free`) | Gives the encoder the longest record the table's tree can hold after the entry's key and fixed bytes (for a placed table, the co-access entry's 8-byte coordinate and 16 fixed bytes). Reads chains on every get and scan, and refuses a chain outside the table's node class. |
+
+An insert probes with no writer (the record names page 0) for its unique and size checks, then writes the chains. An update reads the old row's chains as it decodes it, checks the new row, then writes the new chains and frees the old ones. A delete frees the row's chains. A rolled-back write leaves no chain allocated and the old chain in place (`crates/crossdb-table/tests/documents.rs`). Recovery redoes `DOC` format and rewrite records and undoes a rewrite (`crates/crossdb-recovery/src/apply.rs`).
+
+### Key-value tables (DB 18)
+
+A table created `WITH (MODEL = KEY_VALUE)` (wiki CrossDB-CrossQL-Reference, "Key-value tables") is stored as one B+tree of leaf kind 7 and object kind 7 (wiki CrossDB-Storage-Format; decisions 236 and 251). An entry's key is the primary key's `row-key/1` bytes, and its value is the whole row's `row-record/2` body. There is no UID and no Locator entry. Documents that don't fit overflow to `DOC` chains, as in any table.
+
+| Part | Where | What it does |
+| -- | -- | -- |
+| Leaf kind | `crates/crossdb-page/src/btree.rs:119` (`LeafKind::KeyValue`), `crates/crossdb-access/src/directory.rs` (`ObjectKind::KeyValue`) | Kind 7: a variable-length key and no fixed part. Golden file `key-value-leaf-4k.page`. |
+| Storage | `crates/crossdb-table/src/kv.rs` (`KvTable`, `KvScan`) | `get`, `insert` (refuses a present key with `Unique`), `put` (inserts or replaces, and returns whether it replaced), `delete` and `scan` over a key range, forward or backward. A write checks the row (`NOT NULL`, types), probes its size before any chain is written, and frees the old row's chains on replace and delete. |
+| DDL | `crates/crossdb-bind/src/binder/stmt.rs:834` (`table_options`), `:870` (`not_key_value`), `:883` (`check_key_value`) | Reads the table options and refuses what a key-value table can't have (decision 252): no primary key, a unique or business key beyond the primary key, an index, and vertex or edge use (`CQ-DDL-0010`); an unknown option or model, or a repeated option (`CQ-DDL-0011`). `ALTER TABLE` is checked again. |
+| Catalog and IR | `crates/crossdb-catalog/src/object.rs` (`TableModel`), `crates/crossdb-ir/src/op.rs` (`CreateTable.model`) | The catalog records the model; the IR's `CreateTable` prints `model(key-value)` (golden file `ddl-17.cxir`). |
+
+**Wide-column tables** (decisions 54 and 257 to 268) use the same storage: the key is (row key columns, qualifier, version `DESC`), so one (row key, qualifier)'s cells are contiguous, newest first. `KvTable::insert_cell` (`crates/crossdb-table/src/kv.rs`) inserts a cell and, with `MAX_VERSIONS`, deletes the oldest cells beyond that many in the same transaction; the executor's in-memory tables trim the same way (`crates/crossdb-exec/src/source.rs`, `MemTables::apply`). The binder checks the shape (`check_key_value`) and rewrites `|> VERSIONS n` as a `ROW_NUMBER()` window, a filter and a projection, under a `LIMIT` that raises `CQ-RUN-0016` for a negative count (`crates/crossdb-bind/src/binder/pipe.rs`, `versions`). Tests: `crates/crossdb-exec/tests/wide_column.rs`, `crates/crossdb-table/tests/kv.rs` and the corpus file `ddl-05.cqc`.
+
+A get or a key range plans as the primary key's index seek or range (`crates/crossdb-exec/tests/key_value.rs`). Tests: `crates/crossdb-table/tests/kv.rs` (a random workload against a model through rollbacks and a crash, key ranges both ways, a collated key, `DOC` chains freed, row checks, kinds not confused) and the corpus file `ddl-04.cqc`. A put statement waits for Lane B's `UPSERT` (planned).
 
 ## Embedded mode: the C ABI (DB 27)
 

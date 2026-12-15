@@ -111,7 +111,7 @@ Some common words stay reserved because a real ambiguity needs them:
 
 **Reserved words** (235): `ACYCLIC`, `ALL`, `AND`, `ANY`, `ARRAY`, `AS`, `ASC`, `ASYMMETRIC`, `AT`, `BETWEEN`, `BIGINT`, `BINARY`, `BINDING`, `BINDINGS`, `BLOB`, `BOOL`, `BOOLEAN`, `BOTH`, `BYTES`, `CALL`, `CASCADE`, `CASE`, `CAST`, `CHAR`, `CHARACTER`, `CLOB`, `COLLATE`, `COMMIT`, `CONNECTING`, `CROSS`, `CUBE`, `CURRENT_DATE`, `CURRENT_GRAPH`, `CURRENT_PROPERTY_GRAPH`, `CURRENT_TIME`, `CURRENT_TIMESTAMP`, `DATE`, `DATETIME`, `DAY`, `DEC`, `DECIMAL`, `DEFAULT`, `DELETE`, `DESC`, `DETACH`, `DIFFERENT`, `DISTINCT`, `DOCUMENT`, `DOUBLE`, `DROP`, `DURATION`, `EDGE`, `ELSE`, `END`, `ESCAPE`, `EXCEPT`, `EXISTS`, `EXTRACT`, `FALSE`, `FETCH`, `FILTER`, `FINISH`, `FLAG`, `FLOAT`, `FLOAT128`, `FLOAT16`, `FLOAT256`, `FLOAT32`, `FLOAT64`, `FOR`, `FROM`, `FULL`, `GRAPH`, `GRAPH_TABLE`, `GROUP`, `GROUPING`, `GROUPS`, `HAS`, `HAVING`, `HIERARCHY`, `HOME_GRAPH`, `HOME_PROPERTY_GRAPH`, `HOUR`, `IF`, `IGNORE`, `IN`, `INITIAL`, `INNER`, `INSERT`, `INT`, `INT128`, `INT16`, `INT256`, `INT32`, `INT64`, `INT8`, `INTEGER`, `INTERSECT`, `INTERVAL`, `IS`, `JOIN`, `JSON`, `JSON_ARRAY`, `JSON_ARRAYAGG`, `JSON_EXISTS`, `JSON_OBJECT`, `JSON_OBJECTAGG`, `JSON_QUERY`, `JSON_SCALAR`, `JSON_SERIALIZE`, `JSON_TABLE`, `JSON_VALUE`, `KEY`, `KEYS`, `LABEL`, `LABELS`, `LATERAL`, `LAX`, `LEADING`, `LEFT`, `LET`, `LIKE`, `LIKE_REGEX`, `LIMIT`, `LIST`, `LOCAL`, `LOCALTIME`, `LOCALTIMESTAMP`, `MATCH`, `MEASURES`, `MINUTE`, `MONTH`, `MULTISET`, `NATURAL`, `NESTED`, `NODE`, `NODETACH`, `NOT`, `NULL`, `NULLS`, `NUMERIC`, `OBJECT`, `OF`, `OFFSET`, `ON`, `ONE`, `OPTIONAL`, `OR`, `ORDER`, `OVERLAPS`, `OVERLAY`, `PARTITION`, `PATH`, `PATTERN`, `PERMUTE`, `PLACING`, `PRECISION`, `PROPERTY`, `RANGE`, `REAL`, `RECORD`, `RECURSIVE`, `RELATIONSHIP`, `REMOVE`, `REPEATABLE`, `RESPECT`, `RESTRICT`, `RETURN`, `RETURNING`, `RIGHT`, `ROLLBACK`, `ROLLUP`, `ROW`, `ROWS`, `SAVEPOINT`, `SCALAR`, `SECOND`, `SEEK`, `SELECT`, `SESSION`, `SET`, `SHORTEST`, `SIMILAR`, `SIMPLE`, `SKIP`, `SMALLINT`, `SOME`, `STRICT`, `STRING`, `SUBSTRING`, `SYMMETRIC`, `TABLE`, `TABLESAMPLE`, `TEXT`, `THEN`, `TIME`, `TIMESTAMP`, `TIMEZONE_HOUR`, `TIMEZONE_MINUTE`, `TO`, `TRAIL`, `TRAILING`, `TRANSACTION`, `TRIM`, `TRUE`, `TYPED`, `UBIGINT`, `UINT`, `UINT128`, `UINT16`, `UINT256`, `UINT32`, `UINT64`, `UINT8`, `UNBOUNDED`, `UNION`, `UNKNOWN`, `UNNEST`, `USE`, `USING`, `USMALLINT`, `UUID`, `VALUE`, `VALUES`, `VARBINARY`, `VARCHAR`, `VERTEX`, `WALK`, `WHEN`, `WHERE`, `WINDOW`, `WITH`, `XOR`, `YEAR`, `ZONED`.
 
-**Non-reserved words** (149): `ABSENT`, `ACTION`, `ADD`, `AFTER`, `AGGREGATE`, `ALLOW`, `ALTER`, `ALWAYS`, `ANALYZE`, `ANCESTOR`, `ANCESTORS`, `ASCENDING`, `ASSERT`, `ATOMIC`, `BREADTH`, `BUSINESS`, `BY`, `CHAIN`, `CHARACTERISTICS`, `CHECK`, `CLOSE`, `COLUMN`, `COLUMNS`, `COMMITTED`, `COMPRESSION`, `CONDITIONAL`, `CONSTRAINT`, `COPY`, `CORRESPONDING`, `CREATE`, `CROSSQL`, `CURRENT`, `CURRENT_SCHEMA`, `CYCLE`, `DATA`, `DEFINE`, `DEPENDENCY`, `DEPTH`, `DESCENDANT`, `DESCENDANTS`, `DESCENDING`, `DESCRIBE`, `DESTINATION`, `DIALECT`, `DIRECTED`, `EDGES`, `ELEMENT`, `ELEMENTS`, `ELSEIF`, `EMPTY`, `ERROR`, `EXCLUDE`, `EXPLAIN`, `EXPORT`, `EXTEND`, `FIRST`, `FOLLOWING`, `FORBID`, `FOREIGN`, `FORK`, `FORMAT`, `FUNCTIONAL`, `GENERATED`, `GQL`, `HOME_SCHEMA`, `IDENTITY`, `INCLUDE`, `INCLUSIVE`, `INDEX`, `INTO`, `ISOLATION`, `KEEP`, `LABELED`, `LARGE`, `LAST`, `LEVEL`, `MATCHED`, `MATCHES`, `MATCH_RECOGNIZE`, `MAX`, `MERGE`, `MULTIVALUED`, `NAME`, `NAVIGATE`, `NEXT`, `NO`, `NULLABLE`, `OMIT`, `ONLY`, `ORDINALITY`, `OTHERS`, `OTHERWISE`, `OUTER`, `OVER`, `OVERWRITE`, `PARAMETER`, `PARAMETERS`, `PASSING`, `PAST`, `PATHS`, `PER`, `PERCENT`, `PIVOT`, `POLICY`, `PRECEDING`, `PRESERVE`, `PRIMARY`, `PROPERTIES`, `QUOTES`, `READ`, `REASON`, `REFERENCES`, `RELATIONSHIPS`, `RELEASE`, `RENAME`, `REPLACE`, `RESET`, `SCAN`, `SCHEMA`, `SEARCH`, `SERIALIZABLE`, `SETS`, `SHOW`, `SOURCE`, `START`, `SUBSET`, `TABLES`, `TEE`, `TEMP`, `TEMPORARY`, `TIES`, `TRUNCATE`, `TSQL`, `TYPE`, `UNCOMMITTED`, `UNCONDITIONAL`, `UNDIRECTED`, `UNIQUE`, `UNMATCHED`, `UNPIVOT`, `UPDATE`, `VARYING`, `WITHIN`, `WITHOUT`, `WORK`, `WRAPPER`, `WRITE`, `YIELD`, `ZONE`.
+**Non-reserved words** (151): `ABSENT`, `ACTION`, `ADD`, `AFTER`, `AGGREGATE`, `ALLOW`, `ALTER`, `ALWAYS`, `ANALYZE`, `ANCESTOR`, `ANCESTORS`, `ASCENDING`, `ASSERT`, `ATOMIC`, `BREADTH`, `BUSINESS`, `BY`, `CHAIN`, `CHARACTERISTICS`, `CHECK`, `CLOSE`, `COLUMN`, `COLUMNS`, `COMMITTED`, `COMPRESSION`, `CONDITIONAL`, `CONSTRAINT`, `COPY`, `CORRESPONDING`, `CREATE`, `CROSSQL`, `CURRENT`, `CURRENT_SCHEMA`, `CYCLE`, `DATA`, `DEFINE`, `DEPENDENCY`, `DEPTH`, `DESCENDANT`, `DESCENDANTS`, `DESCENDING`, `DESCRIBE`, `DESTINATION`, `DIALECT`, `DIRECTED`, `EDGES`, `ELEMENT`, `ELEMENTS`, `ELSEIF`, `EMPTY`, `ERROR`, `EXCLUDE`, `EXPLAIN`, `EXPORT`, `EXTEND`, `FIRST`, `FOLLOWING`, `FORBID`, `FOREIGN`, `FORK`, `FORMAT`, `FUNCTIONAL`, `GENERATED`, `GQL`, `HOME_SCHEMA`, `IDENTITY`, `INCLUDE`, `INCLUSIVE`, `INDEX`, `INTO`, `INVERTED`, `ISOLATION`, `KEEP`, `LABELED`, `LARGE`, `LAST`, `LEVEL`, `MATCHED`, `MATCHES`, `MATCH_RECOGNIZE`, `MAX`, `MERGE`, `MULTIVALUED`, `NAME`, `NAVIGATE`, `NEXT`, `NO`, `NULLABLE`, `OMIT`, `ONLY`, `ORDINALITY`, `OTHERS`, `OTHERWISE`, `OUTER`, `OVER`, `OVERWRITE`, `PARAMETER`, `PARAMETERS`, `PASSING`, `PAST`, `PATHS`, `PER`, `PERCENT`, `PIVOT`, `POLICY`, `PRECEDING`, `PRESERVE`, `PRIMARY`, `PROPERTIES`, `QUOTES`, `READ`, `REASON`, `REFERENCES`, `RELATIONSHIPS`, `RELEASE`, `RENAME`, `REPLACE`, `RESET`, `SCAN`, `SCHEMA`, `SEARCH`, `SERIALIZABLE`, `SETS`, `SHOW`, `SOURCE`, `START`, `SUBSET`, `TABLES`, `TEE`, `TEMP`, `TEMPORARY`, `TIES`, `TRUNCATE`, `TSQL`, `TYPE`, `UNCOMMITTED`, `UNCONDITIONAL`, `UNDIRECTED`, `UNIQUE`, `UNMATCHED`, `UNPIVOT`, `UPDATE`, `VARYING`, `VERSIONS`, `WITHIN`, `WITHOUT`, `WORK`, `WRAPPER`, `WRITE`, `YIELD`, `ZONE`.
 
 <!-- crossql:end keywords -->
 
@@ -236,6 +236,11 @@ The pattern grammar is GQL's ([Graph patterns](#grammar-graph-patterns)). These 
 - **Search prefixes.** `ALL`, `ANY`, `ANY k`, `ALL SHORTEST`, `ANY SHORTEST`, `SHORTEST k` and `SHORTEST k GROUPS` keep GQL's meaning. A count `k` is a number or a parameter; a negative parameter value is an error when the statement runs. `SHORTEST` and `SHORTEST GROUP` with no count both mean `ALL SHORTEST`: every path of the least length for each pair of endpoints. So the result never depends on an arbitrary choice among paths of equal length.
 - **Union and multiset alternation.** `a | b` is a path union and `a |+| b` a multiset alternation. One list can't mix them: `a | b |+| c` is `CQ-SYN-0008`, and parentheses say which is meant, as in `(a | b) |+| c`.
 - **Quantifiers.** `*`, `+` and `?` are `{0,}`, `{1,}` and `{0,1}`, and `{,m}` is `{0,m}`. A lower bound above the upper bound is `CQ-GRAPH-0008`. A quantified node pattern, `(n){2}`, repeats the node as a parenthesized path of one node.
+- **Unbounded quantifiers** (DB 18 decision 246). A quantifier with no upper bound (`*`, `+`, `{n,}`) must be inside a path pattern that has finitely many matches: its path pattern, or the statement's `KEEP`, has a selective search prefix (`ANY`, `ANY k`, `ANY SHORTEST`, `ALL SHORTEST`, `SHORTEST k`, `SHORTEST k GROUPS`) or a restrictive path mode (`TRAIL`, `ACYCLIC`, `SIMPLE`), or the quantifier is inside a parenthesized path with a restrictive mode. Otherwise it is `CQ-GRAPH-0009`. `ALL` alone is not selective, and a quantifier on a restrictive parenthesized path, `(ACYCLIC …)*`, is still unbounded, because each iteration is restricted but their repetition is not. GQL has a rule of this kind; this one is CrossQL's and is not verified against the ISO/IEC 39075 text.
+- **Match modes** (DB 18 decision 247). With no match mode, a graph pattern is `DIFFERENT EDGES`: no edge is bound twice in one match, within a path pattern or across its path patterns. `REPEATABLE ELEMENTS` allows repeats. This follows GQL's default as we read it; it is not verified against the ISO/IEC 39075 text.
+- **Evaluation order** (DB 18 decision 248). An element's `WHERE` and property map, and a parenthesized path's `WHERE`, hold while the pattern is matched; inside a quantifier they hold for each iteration, where the iteration's variables are single elements. Each path pattern's prefix then selects among its matches, by pair of end nodes; then `KEEP` applies its mode and selection to what each path pattern kept; the graph pattern's `WHERE` applies last, where a variable inside a quantifier is the list of its bindings.
+- **Path counts** (DB 18 decision 249). A count parameter that is NULL or negative when the statement runs is `CQ-RUN-0022`.
+- **Directions.** A property graph over tables has directed edges only: `~[ ]~` matches no edge, `<~[ ]~` reads as `<-[ ]-` and `~[ ]~>` as `-[ ]->`. A loop matches once under a pattern that allows both directions.
 - **Simplified path patterns.** `-/ A B /->` is shorthand for full edge patterns. The binder rewrites it as follows, with `D` the direction of its delimiters: `-/ /->` right, `<-/ /-` left, `~/ /~` undirected, `<-/ /->` left or right, `<~/ /~` left or undirected, `~/ /~>` undirected or right, and `-/ /-` any direction:
   - A label `L` becomes the edge pattern `-[:L]->` in direction `D`, with no variable; `!L` becomes an edge labeled `!L`.
   - A direction override changes `D` for the item it marks: `<x` left, `x>` right, `~x` undirected, `<x>` left or right, `<~x` left or undirected, `~x>` undirected or right, `-x` any direction. `-x>` and `<~x>` are `CQ-GRAPH-0007`.
@@ -317,7 +322,7 @@ A negative `MAX DEPTH` is `CQ-HIER-0002`, and an operand that isn't a `HIERARCHY
 
 ## Schema definition
 
-`CREATE`, `ALTER` and `DROP` cover tables, indexes, property graphs and schemas. A table is created with `CREATE TABLE name (elements)`, where the elements are columns (with `DEFAULT`, `GENERATED`, `COLLATE` and constraints) and table constraints (`PRIMARY KEY`, `UNIQUE`, `FOREIGN KEY`, `CHECK`).
+`CREATE`, `ALTER` and `DROP` cover tables, indexes, property graphs, schemas and [JSON Schemas](#json-schemas). A table is created with `CREATE TABLE name (elements)`, optionally with [table options](#key-value-tables), where the elements are columns (with `DEFAULT`, `GENERATED`, `COLLATE` and constraints) and table constraints (`PRIMARY KEY`, `UNIQUE`, `FOREIGN KEY`, `CHECK`).
 
 ### Temporary tables
 
@@ -352,9 +357,59 @@ A table carries rule 5's declarations as table constraints and column options, s
 - `ALLOW SCAN` (DB 46, JAM-773) added the non-reserved words `ALLOW` and `SCAN`. The reason is a character string literal; an empty one is accepted by the grammar, and DB 57 decides whether to refuse it.
 - What the engine does with each declaration (storing it, the DDL-time BCNF check and its errors, `VERIFY DEPENDENCIES`) is specified by DB 57. Until then, the grammar accepts the clauses and nothing checks them.
 
+### JSON Schemas
+
+DB 18 (JAM-745) adds JSON Schema Draft 2020-12 ([Core](https://json-schema.org/draft/2020-12/json-schema-core), [Validation](https://json-schema.org/draft/2020-12/json-schema-validation)) to CrossQL 1 as a minor revision. `JSON` and `SCHEMA` were already keywords, so every statement that was valid before still is.
+
+- `CREATE JSON SCHEMA [IF NOT EXISTS] 'text'` registers a schema in the catalog (decisions 217 and 226). The text is the schema's JSON. Its `$id`, without an empty fragment, is its name and must be an absolute URI. The catalog checks the schema against its meta-schema, with `$ref`s resolved against the bundled 2020-12 meta-schemas and the schemas already registered; nothing is fetched over a network. An invalid schema is `CQ-DDL-0006`; a `$id` that is already registered is `CQ-DDL-0007`, unless `IF NOT EXISTS` is given.
+- `JSON SCHEMA '<$id>'` is a column constraint for a `DOCUMENT` or `JSON` column (decisions 210 and 227). On any other type it is `CQ-DDL-0009`, and a `$id` that isn't registered is `CQ-NAME-0006`. Every `INSERT` and `UPDATE` checks each non-NULL value of the column against the schema; a value that doesn't match fails the statement with `CQ-DML-0009` (23514), and the statement changes nothing. NULL is not checked, as for `CHECK`.
+- `DROP JSON SCHEMA [IF EXISTS] '<$id>'` removes a schema. An unknown `$id` is `CQ-NAME-0006`, unless `IF EXISTS` is given. A schema that a column declares can't be dropped: `CQ-DDL-0008`.
+- `JSON_SCHEMA_VALID(s, v)` returns whether the `DOCUMENT` or `JSON` value `v` matches the schema `s` (decision 228): true or false, or NULL when either argument is NULL. When `s` starts with `{` (after white space), it is the schema's JSON text; otherwise it is a registered `$id`. An invalid or unknown schema is `CQ-DDL-0006`. A stored filter can't use it until its rule 19 conditions are met.
+
+### Key-value tables
+
+DB 18 (JAM-745) adds table options to CrossQL 1 as a minor revision: `CREATE TABLE t (elements) WITH (MODEL = KEY_VALUE)` makes a **key-value table** (decisions 53, 236 and 253 to 256). `WITH` was already a keyword. `MODEL`, `RELATIONAL` and `KEY_VALUE` are not keywords: the grammar reads `WITH (name = name, …)` and the binder checks the words, matched as identifiers (so `model = key_value` is the same).
+
+- `WITH` comes after the element list and before `ON COMMIT`, in the pipe `CREATE TABLE` too.
+- The options are `MODEL`, given at most once: `RELATIONAL` (the default, the same as no `WITH`), `KEY_VALUE` or `WIDE_COLUMN` ([wide-column tables](#wide-column-tables)); and `MAX_VERSIONS`, on a wide-column table only. Any other option name or model, or a repeated option, is `CQ-DDL-0011` (22023). An option's value is a name or, for `MAX_VERSIONS`, an unsigned number.
+- A key-value table's rows are stored in one B+tree clustered by its primary key, with no UID and no Locator entry (wiki [CrossDB Storage Format](CrossDB-Storage-Format), leaf kind 7). So it has only its key and its values (decision 252): it needs a `PRIMARY KEY`, and a `UNIQUE` constraint or `BUSINESS KEY` on other columns than the primary key's, a `CREATE INDEX` on it, and its use as a vertex or edge table of a property graph are `CQ-DDL-0010` (42P16). An `ALTER TABLE` that would break these rules is refused the same way. `CHECK`, `NOT NULL`, `JSON SCHEMA` and foreign keys from the table are allowed.
+- It is queried with the ordinary forms (decision 236): `FROM kv |> WHERE k = $1` is a get and a key-range `WHERE` is a scan, both read through the primary key [access path](#access-paths). `INSERT`, `UPDATE` and `DELETE` work as on any table. A put that inserts or replaces in one step comes with the pipe `UPSERT` step (JAM-1057, planned).
+- The storage is `crossdb-table`'s `KvTable` (wiki CrossDB Architecture, "Key-value tables"). The executor's in-memory tables run a key-value table like any table; running the executor on `crossdb-table`'s durable storage is planned.
+
+### Wide-column tables
+
+DB 18 (JAM-745) adds **wide-column tables** (column families) to CrossQL 1 as a minor revision (decisions 54 and 257 to 268). A wide-column table is an ordinary `CREATE TABLE` with `WITH (MODEL = WIDE_COLUMN)`:
+
+```
+CREATE TABLE metrics (host TEXT, metric TEXT, taken TIMESTAMP, reading BIGINT,
+                      PRIMARY KEY (host, metric, taken DESC))
+  WITH (MODEL = WIDE_COLUMN, MAX_VERSIONS = 3)
+```
+
+- **Key order.** `PRIMARY KEY (…)` takes `ASC` or `DESC` after each column, on every table, as `CREATE INDEX` does (decision 258). `ASC` is the default.
+- **Shape.** The primary key is one or more row-key columns, then one qualifier column, then one version column sorted `DESC`, and the table has exactly one other column, the value, of any type (decision 259). The version column is a `TIMESTAMP` or `TIMESTAMP WITH TIME ZONE` that the application supplies on `INSERT`; the engine reads no clock for it (decision 264). A table of another shape is `CQ-DDL-0010` (42P16).
+- **Storage.** Its cells are stored as a key-value table's rows (leaf kind 7, no UID, no Locator entry; decision 260), so one (row key, qualifier)'s cells are contiguous, newest first. It has the same limits as a key-value table, with the same code: no index, no `UNIQUE` or business key beyond the primary key, no property-graph use (decision 261).
+- **Retention.** `MAX_VERSIONS = n` (1 to 4294967295) keeps at most n cells per (row key, qualifier): an `INSERT` that leaves more deletes the oldest in the same statement, a new cell that is itself among the oldest included (decision 263). `MAX_VERSIONS` on another model, or a count out of range, is `CQ-DDL-0011` (22023). Retention by age is planned with the retention policy (CLAUDE.md rule 6's declarative policies), since it needs a clock.
+- **Reads.** The pipe step `|> VERSIONS n` keeps the newest n cells of each (row key, qualifier) (decision 262). `VERSIONS` is a non-reserved word. Its input is the table, with only `WHERE` steps before it, for example `FROM metrics |> WHERE host = 'h1' |> VERSIONS 1` (decision 265); any other input is `CQ-PIPE-0009` (42601). n is an integer expression evaluated once, as `LIMIT`'s count is: a negative n is `CQ-RUN-0016` (2201W), 0 keeps no cell and `NULL` keeps every cell (decisions 266 and 268). It means `ROW_NUMBER() OVER (PARTITION BY` the row key and qualifier `ORDER BY` the version `DESC) <= n`, and the binder plans it so (decision 267); a `WHERE` on the row key before it is still read through the primary key [access path](#access-paths).
+
+### Path and inverted indexes
+
+DB 18 (JAM-745) adds two kinds of index on a `DOCUMENT` or `JSON` column to CrossQL 1 as a minor revision (decisions 278, 279, 284 and 285). `PATH` was already a keyword; `INVERTED` is a new non-reserved word, so every statement that was valid before still is.
+
+```
+CREATE INDEX orders_sku ON orders (doc PATH '$.lines[*].sku' AS TEXT, id DESC)
+CREATE INVERTED INDEX orders_doc ON orders (doc)
+```
+
+- **Path key part.** In `CREATE [UNIQUE] INDEX`, a key part may be `column PATH 'path' AS type [ASC | DESC]`. The index then keys each row on the values the SQL/JSON path finds in the column, one entry per distinct value, as wiki [CrossDB Architecture](CrossDB-Architecture#path-indexes-db-18) describes: a NULL document, a path that finds nothing and JSON `null` items give no entry, and an item the type can't hold fails the write. An index has at most one path part, in any position among its column parts.
+- **Inverted index.** `CREATE INVERTED INDEX [IF NOT EXISTS] i ON t (column)` keys each row on every leaf of the document as (path, value), as wiki [CrossDB Architecture](CrossDB-Architecture#inverted-indexes-db-18) describes. It takes one column, no `ASC` or `DESC` and no `UNIQUE`.
+- **Checks.** The column of a path part or an inverted index must be `DOCUMENT` or `JSON`; a second path part, and a path part's type that can't be a key (`JSON`, `DOCUMENT`, or an array, multiset or row of them), are also `CQ-DDL-0012` (42P16). A path's text is parsed when the index is bound, and a path that doesn't parse is `CQ-JSON-0003` (42601), as it is at run time.
+- **Catalog and IR.** The catalog's index records the path part (its position, column, path text, type and order) or the inverted column. The IR's `CreateIndex` prints a path part as its key text and an inverted index with the `inverted` flag (wiki [CrossDB IR Text Format](CrossDB-IR-Text-Format)).
+- **Reads.** Which predicates the planner reads through these indexes is in [Access paths](#access-paths).
+
 ### The pipe CREATE TABLE
 
-`query |> CREATE [OR REPLACE] [TEMPORARY] TABLE [IF NOT EXISTS] t [(elements)] [ON COMMIT ...]` creates t and fills it with the query's rows. The columns come from the input. The optional list declares, for input columns, the stored type and column options, and adds table constraints; each column it lists must be an input column (`CQ-DDL-0005`), and its values are assigned as `INSERT` assigns them. The new table follows rule 5 like any other.
+`query |> CREATE [OR REPLACE] [TEMPORARY] TABLE [IF NOT EXISTS] t [(elements)] [WITH (options)] [ON COMMIT ...]` creates t and fills it with the query's rows. The columns come from the input. The optional list declares, for input columns, the stored type and column options, and adds table constraints; each column it lists must be an input column (`CQ-DDL-0005`), and its values are assigned as `INSERT` assigns them. The new table follows rule 5 like any other.
 
 ## Transactions and sessions
 
@@ -398,7 +453,14 @@ A conjunct passes into an input only when every column it names is an output of 
 
 where `c` is a column of this read of `t`, and `v` is a **value known before the read**: a constant, a parameter, a **known column**, or `cast(…)` of one of these. The known columns are the outputs of an `Apply`'s left input (for reads in its right input), of a `Match`'s input (for its element tables), and of the outer input of a join planned as an index nested-loop join (for its inner input). Any other form, such as a function of `c`, `or`, `in`, `like` or `collate`, is not usable; it is still evaluated, by its `Filter`. A `v` that names columns of another input of a join makes the read a **lookup**: the join becomes an `IndexNestedLoopJoin` with this read as its inner side. A `v` that names an `Apply`'s outer columns makes the read a lookup per outer row.
 
-**Choice.** For each candidate, the planner takes the longest prefix of its columns that each have a usable equality, and then, on the next column, a usable range if there is one. A candidate with no matched column is not used. Among the rest, the planner chooses the one with the most matched columns, then the most equalities, then a unique one, then the first in candidate order. The access is `index-seek` with only equalities and `index-range` with a range. With no candidate, it is `full-scan`.
+**Document conjuncts** (DB 18, JAM-745, decisions 280, 282, 287 and 288). A [path or inverted index](#path-and-inverted-indexes) is a candidate only for these conjuncts on its document column `d`; it is never read for its order (`index-scan`):
+
+- `JSON_EXISTS(d, 'P ? (@ op lit)')` or `JSON_EXISTS(d, 'P ? (lit op @)')`, where `op` is `==`, `<`, `<=`, `>` or `>=` and `lit` is a string, number or boolean literal. On a path index, `P` must be the index's path in the same mode (`lax` or `strict`) and `lit` of the JSON kind of the index's type; the conjunct is an equality for `==` and a range otherwise, widened to include its bound, because converting `lit` to the index's type may round it. On an inverted index, `P` is any chain of member and `[*]` steps; the read seeks every stored path `P` can match ([CrossDB Plan Format, "Inverted index seeks"](CrossDB-Plan-Format#inverted-index-seeks)), and is not used when there are more than 64. A boolean is sought only by `==`, and a numeric range seeks both the exact and the floating-point keys; for a range bounded by a number of more than 38 digits, which no exact key can bound, the executor reads every row and the `Filter` decides.
+- `JSON_VALUE(d, 'P' RETURNING T) op v`, in either order, with `op` one of `eq`, `lt`, `le`, `gt`, `ge`, on a path index whose path is `P`, with no wildcard, and whose type is `T`; `v` is a value known before the read. When `T` is a text type, `v` must be a constant or a parameter.
+
+The index isn't used for a `JSON_EXISTS` with `ERROR ON ERROR`, a `JSON_VALUE` with an `ON EMPTY` or `ON ERROR` other than `NULL ON …`, or a `PASSING` clause. A document conjunct matches the index's document key part as one column, and is still evaluated by its `Filter`.
+
+**Choice.** For each candidate, the planner takes the longest prefix of its columns that each have a usable equality, and then, on the next column, a usable range if there is one. A candidate with no matched column is not used. Among the rest, the planner chooses the one with the most matched columns, then, on a tie, a path index before an inverted index (decision 288), then the most equalities, then a unique one, then the first in candidate order. The access is `index-seek` with only equalities and `index-range` with a range. With no candidate, it is `full-scan`.
 
 **Joins.** For a `Join`, the planner considers the right input as the inner side, then, for an inner or cross join, the left input. A side can be the inner side when its read would be a lookup on the other input's columns. Of the sides that can, the planner takes the first whose outer input isn't a full scan, or else the first. The inner side's path from the join down to its `Scan` may pass only `Filter` and `Project` nodes. A `Left` join's inner side can only be its right input, a `Right` join's only its left, and a `Full` join gets no lookup. A join with no lookup stays a `Join`, and both inputs are planned on their own.
 
@@ -592,6 +654,13 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-DDL-0003` | `2BP01` | run | relational | other objects depend on the table: DROP ... RESTRICT and CREATE OR REPLACE refuse |
 | `CQ-DDL-0004` | `42P16` | bind | relational | ON COMMIT is only for a TEMPORARY table |
 | `CQ-DDL-0005` | `42P16` | bind | relational | a column of the pipe's CREATE TABLE list isn't a column of its input |
+| `CQ-DDL-0006` | `42P17` | run | document | a JSON Schema isn't valid: it fails its meta-schema, names an unknown $schema or reference, or loops while evaluating |
+| `CQ-DDL-0007` | `42710` | run | document | a JSON Schema with this $id already exists |
+| `CQ-DDL-0008` | `2BP01` | run | document | a column declares the JSON Schema: DROP JSON SCHEMA refuses |
+| `CQ-DDL-0009` | `42804` | bind | document | JSON SCHEMA is only for a DOCUMENT or JSON column |
+| `CQ-DDL-0010` | `42P16` | bind | relational | a KEY_VALUE table has only its primary key and values: it needs a PRIMARY KEY, and takes no index, no UNIQUE constraint or business key beyond its key, and no part in a property graph |
+| `CQ-DDL-0011` | `22023` | bind | relational | an unknown or repeated table option, or an unknown MODEL: WITH takes MODEL = RELATIONAL or KEY_VALUE |
+| `CQ-DDL-0012` | `42P16` | bind | document | a path or inverted index needs a DOCUMENT or JSON column, at most one PATH part and a key-able type |
 | `CQ-DIAL-0001` | `0A000` | bind | - | this CrossQL version doesn't exist; DIALECT CROSSQL 1 is the only version |
 | `CQ-DIAL-0002` | `0A000` | bind | - | the T-SQL dialect isn't available yet (DB 50) |
 | `CQ-DML-0001` | `42601` | bind | relational | INSERT has a different number of values than target columns |
@@ -602,6 +671,7 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-DML-0006` | `21000` | run | relational | MERGE matched one target row with more than one source row |
 | `CQ-DML-0007` | `428C9` | run | relational | an identity column GENERATED ALWAYS or a generated column was given a value |
 | `CQ-DML-0008` | `21000` | run | relational | one statement would change the same row more than once |
+| `CQ-DML-0009` | `23514` | run | document | a document doesn't match the JSON Schema its column declares |
 | `CQ-DOC-0001` | `2203A` | run | document | STRICT path: the member doesn't exist |
 | `CQ-DOC-0002` | `22033` | run | document | STRICT path: the subscript is out of range |
 | `CQ-DOC-0003` | `22034` | run | document | the path found more than one item where its type needs one |
@@ -623,11 +693,12 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-GRAPH-0006` | `42704` | bind | graph | no element table of the graph has this label |
 | `CQ-GRAPH-0007` | `42601` | bind | graph | a simplified path pattern has a form with no rewrite into edge patterns |
 | `CQ-GRAPH-0008` | `42601` | bind | graph | a graph quantifier's lower bound is greater than its upper bound |
+| `CQ-GRAPH-0009` | `42601` | bind | graph | an unbounded graph quantifier needs a search prefix (ANY, SHORTEST) or a restrictive path mode (TRAIL, ACYCLIC, SIMPLE) |
 | `CQ-HIER-0001` | `42804` | bind | hierarchy | the operand isn't a HIERARCHY value |
 | `CQ-HIER-0002` | `22023` | run | hierarchy | MAX DEPTH is negative |
 | `CQ-JSON-0001` | `22030` | run | document | a JSON object would have a duplicate key WITH UNIQUE KEYS |
 | `CQ-JSON-0002` | `22032` | run | document | the text isn't valid JSON |
-| `CQ-JSON-0003` | `42601` | run | document | the SQL/JSON path text isn't valid |
+| `CQ-JSON-0003` | `42601` | bind | document | the SQL/JSON path text isn't valid |
 | `CQ-JSON-0004` | `2203G` | run | document | a strict SQL/JSON path found an item of the wrong type, or its item method can't apply |
 | `CQ-LEX-0001` | `42601` | lex | - | the character string has no closing quote |
 | `CQ-LEX-0002` | `42601` | lex | - | the delimited identifier has no closing quote |
@@ -639,6 +710,7 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-NAME-0003` | `42702` | bind | - | the column name matches more than one column |
 | `CQ-NAME-0004` | `42883` | bind | - | no function has this name and these argument types |
 | `CQ-NAME-0005` | `42704` | bind | - | no index has this name |
+| `CQ-NAME-0006` | `42704` | bind | document | no JSON Schema has this $id |
 | `CQ-PARAM-0001` | `42601` | bind | - | a statement can't mix named ($name, $1) and positional (?) parameters |
 | `CQ-PARAM-0002` | `42P02` | run | - | the parameter has no value |
 | `CQ-PIPE-0001` | `42803` | bind | relational | AGGREGATE: the expression is neither aggregated nor grouped |
@@ -649,6 +721,7 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-PIPE-0006` | `42601` | bind | - | an IF condition is TRUE, FALSE, a BOOLEAN parameter, or NOT of one of those |
 | `CQ-PIPE-0007` | `0A000` | bind | - | EXPORT DATA needs CrossDB FS (DB 127) and the file formats (DB 85) |
 | `CQ-PIPE-0008` | `42704` | bind | - | no file format or compression codec has this name |
+| `CQ-PIPE-0009` | `42601` | bind | relational | VERSIONS needs a wide-column table's rows, with only WHERE steps before it |
 | `CQ-PLAN-0001` | `42Z01` | plan | relational | SCAN POLICY FORBID refuses a full scan of a permanent table: add an index or an exempt path |
 | `CQ-PLAN-0002` | `54001` | plan | - | the statement's plan would have more than 1,000,000 nodes |
 | `CQ-PLAN-0003` | `0A000` | bind | - | EXPLAIN ANALYZE isn't available yet (DB 46b) |
@@ -682,6 +755,8 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-RUN-0018` | `22013` | run | relational | a window frame's PRECEDING or FOLLOWING offset is negative |
 | `CQ-RUN-0019` | `22004` | run | relational | a window frame's PRECEDING or FOLLOWING offset is NULL |
 | `CQ-RUN-0020` | `22000` | run | relational | AFTER MATCH SKIP TO names a variable that maps no row of the match, or the match's first row |
+| `CQ-RUN-0021` | `54001` | run | - | a regular expression used up its step budget while matching |
+| `CQ-RUN-0022` | `22023` | run | graph | a path search count (ANY k, SHORTEST k) is negative or NULL |
 | `CQ-SYN-0001` | `42601` | parse | - | unexpected token |
 | `CQ-SYN-0002` | `42601` | parse | - | unexpected end of input |
 | `CQ-SYN-0003` | `42601` | parse | - | the characters of a graph arrow or a dependency arrow (-> or ->>) must touch |
@@ -746,6 +821,8 @@ CrossQL 1's built-in functions are listed in `crossdb/crates/crossdb-crossql/gra
 | `FIRST_VALUE` | window | `(T)` | `T` | pg-win |
 | `FLOOR` | scalar | `(numeric)` | `T` | pg-math |
 | `GREATEST` | scalar | `(T, …)` | `T` | pg-cond |
+| `JSON_SCHEMA_VALID` | scalar | `(TEXT, DOCUMENT)` | `BOOLEAN` | jschema |
+| `JSON_SCHEMA_VALID` | scalar | `(TEXT, JSON)` | `BOOLEAN` | jschema |
 | `LABELS` | scalar | `(element)` | `TEXT ARRAY` | gql |
 | `LAG` | window | `(T)` | `T` | pg-win |
 | `LAG` | window | `(T, INT64)` | `T` | pg-win |
@@ -833,6 +910,7 @@ The grammar accepts a little more than CrossQL in a few places, to stay LL(1) or
 | A binary string has an even number of hex digits | `CQ-SYN-0010` |
 | A simplified path pattern has a rewrite into edge patterns ([Path patterns](#path-patterns)) | `CQ-GRAPH-0007` |
 | A graph quantifier's lower bound is at most its upper bound | `CQ-GRAPH-0008` |
+| An unbounded graph quantifier is in a selective or restrictive path pattern ([Path patterns](#path-patterns)) | `CQ-GRAPH-0009` |
 | `position(a IN b)` is an ordinary call whose one argument is an `IN` predicate; the binder reads it as the standard's `POSITION` | none |
 | Under `DIALECT GQL`, `"x"` is a string or a name by position (see [Name resolution](#name-resolution)) | none |
 
@@ -1078,6 +1156,7 @@ PipeOperator ::= 'SELECT' SetQuantifier? SelectList
                | PipeSetOperation
                | 'ORDER' 'BY' SortSpecification (',' SortSpecification)*
                | 'LIMIT' Expr ('OFFSET' Expr)?
+               | 'VERSIONS' Expr
                | 'TABLESAMPLE' Identifier '(' Expr ('PERCENT' | 'ROWS')? ')' ('REPEATABLE' '(' Expr ')')?
                | 'WITH' CommonTable (',' CommonTable)*
                | 'PIVOT' '(' PivotAggregate (',' PivotAggregate)* 'FOR' Additive 'IN' '(' PivotValue (',' PivotValue)* ')' ')' Alias?
@@ -1094,7 +1173,7 @@ PipeOperator ::= 'SELECT' SetQuantifier? SelectList
                | 'TEE' (Subpipeline (',' Subpipeline)*)?
                | 'FORK' Subpipeline (',' Subpipeline)*
                | 'FINISH'
-               | 'CREATE' CreateTableHead ('(' TableElement (',' TableElement)* ')')? OnCommit?
+               | 'CREATE' CreateTableHead ('(' TableElement (',' TableElement)* ')')? TableOptions? OnCommit?
                | 'INSERT' 'INTO' Name ('(' IdentifierList ')')?
                | 'EXPORT' 'DATA' 'TO' (StringLiteral | PARAMETER | '?') 'FORMAT' FileFormatName 'OVERWRITE'? ('COMPRESSION' Identifier)?
 /* A file format name, checked by the binder against DB 85's list. JSON is a keyword elsewhere, so it is listed. */
@@ -1144,16 +1223,20 @@ TruncateStatement ::= 'TRUNCATE' 'TABLE'? Name
 ### Grammar: Schema definition
 
 Tables, indexes and graphs, and rule 5's declarations (ORM 3, JAM-960). Rule 6's policies come with their own tickets.
+A JSON Schema (DB 18, JAM-745) is registered by its text and named by its own $id; a DOCUMENT or JSON column's
+JSON SCHEMA constraint names a registered $id, and DROP JSON SCHEMA names one too.
 
 ```ebnf
-CreateStatement ::= 'CREATE' ( TemporaryWord? 'TABLE' IfNotExists? Name '(' TableElement (',' TableElement)* ')' OnCommit?
+CreateStatement ::= 'CREATE' ( TemporaryWord? 'TABLE' IfNotExists? Name '(' TableElement (',' TableElement)* ')' TableOptions? OnCommit?
                              | 'UNIQUE' 'INDEX' IndexRest
                              | 'INDEX' IndexRest
+                             | 'INVERTED' 'INDEX' InvertedIndexRest
                              | 'PROPERTY' 'GRAPH' ('TYPE' GraphTypeRest | (IfNotExists CatalogName | NewGraphName) (PropertyGraphTables | GqlGraphSpecification))
                              | 'GRAPH' ('TYPE' GraphTypeRest | (IfNotExists CatalogName | NewGraphName) GqlGraphSpecification)
-                             | 'OR' 'REPLACE' ( TemporaryWord? 'TABLE' Name '(' TableElement (',' TableElement)* ')' OnCommit?
+                             | 'OR' 'REPLACE' ( TemporaryWord? 'TABLE' Name '(' TableElement (',' TableElement)* ')' TableOptions? OnCommit?
                                               | 'PROPERTY'? 'GRAPH' ('TYPE' CatalogName GraphTypeSource | NewGraphName GqlGraphSpecification) )
-                             | 'SCHEMA' IfNotExists? SchemaPath )
+                             | 'SCHEMA' IfNotExists? SchemaPath
+                             | 'JSON' 'SCHEMA' IfNotExists? CHARACTER_STRING )
 IfNotExists ::= 'IF' 'NOT' 'EXISTS'
 /* CREATE [OR REPLACE] [TEMPORARY] TABLE. OR REPLACE and IF NOT EXISTS contradict each other, so they never meet; ON
    COMMIT is only for a temporary table (the binder checks it, since the pipe form shares this head). */
@@ -1161,12 +1244,22 @@ CreateTableHead ::= TemporaryWord? 'TABLE' IfNotExists? Name
                   | 'OR' 'REPLACE' TemporaryWord? 'TABLE' Name
 TemporaryWord ::= 'TEMPORARY' | 'TEMP'
 OnCommit ::= 'ON' 'COMMIT' ('PRESERVE' | 'DELETE') 'ROWS'
+/* Table options (DB 18, JAM-745): WITH (MODEL = RELATIONAL | KEY_VALUE). The binder checks the option names and
+   values, so neither MODEL nor KEY_VALUE is a keyword. */
+TableOptions ::= 'WITH' '(' TableOption (',' TableOption)* ')'
+TableOption ::= Identifier '=' (Identifier | EXACT_NUMBER)
 /* The name of a graph being created, right after GRAPH: there TYPE is the keyword (CREATE GRAPH TYPE), so a graph
    named type needs quotes. TYPE is a name everywhere else. */
 NewGraphName ::= (Identifier - 'TYPE') ('.' Identifier)* | '/' Identifier ('/' Identifier)*
 IfExists ::= 'IF' 'EXISTS'
-IndexRest ::= IfNotExists? Identifier 'ON' Name '(' IndexColumn (',' IndexColumn)* ')'
+IndexRest ::= IfNotExists? Identifier 'ON' Name '(' IndexKeyPart (',' IndexKeyPart)* ')'
+IndexKeyPart ::= Identifier IndexPath? ('ASC' | 'DESC')?
 IndexColumn ::= Identifier ('ASC' | 'DESC')?
+/* A path key part (DB 18, JAM-745): one key column holding each value the SQL/JSON path finds in a DOCUMENT or JSON
+   column, converted to the type. An index has at most one; the binder checks that, the path and the type. */
+IndexPath ::= 'PATH' CHARACTER_STRING 'AS' Type
+/* An inverted index (DB 18, JAM-745) keys every leaf of one DOCUMENT or JSON column by its path and value. */
+InvertedIndexRest ::= IfNotExists? Identifier 'ON' Name '(' Identifier ')'
 
 TableElement ::= ColumnDefinition | TableConstraint
 ColumnDefinition ::= Identifier Type ColumnOption*
@@ -1183,7 +1276,8 @@ DefaultValue ::= Literal | ('+' | '-') (EXACT_NUMBER | APPROXIMATE_NUMBER)
 ColumnConstraint ::= 'NOT' 'NULL' | 'NULL' | 'PRIMARY' 'KEY' | 'UNIQUE'
                    | 'REFERENCES' Name ('(' IdentifierList ')')? ReferentialAction*
                    | 'CHECK' '(' Expr ')'
-TableConstraint ::= ('CONSTRAINT' Identifier)? ( 'PRIMARY' 'KEY' '(' IdentifierList ')'
+                   | 'JSON' 'SCHEMA' CHARACTER_STRING
+TableConstraint ::= ('CONSTRAINT' Identifier)? ( 'PRIMARY' 'KEY' '(' IndexColumn (',' IndexColumn)* ')'
                                               | 'UNIQUE' '(' IdentifierList ')'
                                               | 'FOREIGN' 'KEY' '(' IdentifierList ')' 'REFERENCES' Name ('(' IdentifierList ')')? ReferentialAction*
                                               | 'CHECK' '(' Expr ')'
@@ -1212,7 +1306,8 @@ DropStatement ::= 'DROP' ( 'TABLE' IfExists? Name DropBehavior?
                          | 'INDEX' IfExists? Name
                          | 'PROPERTY' 'GRAPH' ('TYPE' IfExists? CatalogName | IfExists? CatalogName DropBehavior?)
                          | 'GRAPH' ('TYPE' IfExists? CatalogName | IfExists? CatalogName)
-                         | 'SCHEMA' IfExists? SchemaPath )
+                         | 'SCHEMA' IfExists? SchemaPath
+                         | 'JSON' 'SCHEMA' IfExists? CHARACTER_STRING )
 
 /* SQL/PGQ property graphs: a graph is a mapping over tables (ISO/IEC 9075-16; not verified against the ISO text). */
 PropertyGraphTables ::= ('VERTEX' | 'NODE') 'TABLES' '(' VertexTable (',' VertexTable)* ')'
@@ -1603,7 +1698,7 @@ NonReservedWord ::= 'ABSENT' | 'ACTION' | 'ADD' | 'AFTER' | 'AGGREGATE' | 'ALLOW
                   | 'DESCENDANTS' | 'DESCENDING' | 'DESCRIBE' | 'DESTINATION' | 'DIALECT' | 'DIRECTED' | 'EDGES'
                   | 'ELEMENT' | 'ELEMENTS' | 'ELSEIF' | 'EMPTY' | 'ERROR' | 'EXCLUDE' | 'EXPLAIN' | 'EXPORT' | 'EXTEND'
                   | 'FIRST' | 'FOLLOWING' | 'FORBID' | 'FOREIGN' | 'FORK' | 'FORMAT' | 'FUNCTIONAL' | 'GENERATED' | 'GQL' | 'HOME_SCHEMA'
-                  | 'IDENTITY' | 'INCLUDE' | 'INCLUSIVE' | 'INDEX' | 'INTO' | 'ISOLATION' | 'KEEP' | 'LABELED'
+                  | 'IDENTITY' | 'INCLUDE' | 'INCLUSIVE' | 'INDEX' | 'INTO' | 'INVERTED' | 'ISOLATION' | 'KEEP' | 'LABELED'
                   | 'LARGE' | 'LAST' | 'LEVEL' | 'MATCHED' | 'MATCHES' | 'MATCH_RECOGNIZE' | 'MAX' | 'MERGE'
                   | 'MULTIVALUED' | 'NAME' | 'NAVIGATE' | 'NEXT' | 'NO' | 'NULLABLE' | 'OMIT' | 'ONLY' | 'ORDINALITY'
                   | 'OTHERS' | 'OTHERWISE' | 'OUTER' | 'OVER' | 'OVERWRITE' | 'PARAMETER' | 'PARAMETERS' | 'PASSING'
@@ -1612,7 +1707,7 @@ NonReservedWord ::= 'ABSENT' | 'ACTION' | 'ADD' | 'AFTER' | 'AGGREGATE' | 'ALLOW
                   | 'RELEASE' | 'RENAME' | 'REPLACE' | 'RESET' | 'SCAN' | 'SCHEMA' | 'SEARCH' | 'SERIALIZABLE' | 'SETS'
                   | 'SHOW' | 'SOURCE' | 'START' | 'SUBSET' | 'TABLES' | 'TEE' | 'TEMP' | 'TEMPORARY' | 'TIES'
                   | 'TRUNCATE' | 'TSQL' | 'TYPE' | 'UNCOMMITTED' | 'UNCONDITIONAL' | 'UNDIRECTED' | 'UNIQUE'
-                  | 'UNMATCHED' | 'UNPIVOT' | 'UPDATE' | 'VARYING' | 'WITHIN' | 'WITHOUT' | 'WORK' | 'WRAPPER'
+                  | 'UNMATCHED' | 'UNPIVOT' | 'UPDATE' | 'VARYING' | 'VERSIONS' | 'WITHIN' | 'WITHOUT' | 'WORK' | 'WRAPPER'
                   | 'WRITE' | 'YIELD' | 'ZONE'
 IdentifierList ::= Identifier (',' Identifier)*
 Name ::= Identifier ('.' Identifier)*
@@ -1830,3 +1925,6 @@ DB 36 (JAM-763) built CrossQL 1's semantic analysis, in `crossdb/crates/crossdb-
 | CrossQL 1 | DB 35 (JAM-762) | The parser: [Lex and parse errors](#lex-and-parse-errors), [Parser](#parser), `check-parser`, and `CQ-SYN-0007` for statements nested more than 256 levels deep. |
 | CrossQL 1, minor revision | ORM 3 (JAM-960) | [Rule 5 declarations](#rule-5-declarations): `BUSINESS KEY`, `FUNCTIONAL DEPENDENCY`, `MULTIVALUED DEPENDENCY`, `JOIN DEPENDENCY` and `PATH` table constraints, and the `NULLABLE REASON` and `ATOMIC REASON` column options. New non-reserved words: `ATOMIC`, `BUSINESS`, `DEPENDENCY`, `FUNCTIONAL`, `MULTIVALUED`, `NULLABLE`, `REASON`. Corpus file `ddl-02.cqc`. |
 | CrossQL 1, minor revision | DB 46 (JAM-773) | [Plans and EXPLAIN](#plans-and-explain): `EXPLAIN [ANALYZE]`, `SET SESSION SCAN POLICY FORBID \| ALLOW`, `PATH … ALLOW SCAN '…'`, the `plan` stage and `CQ-PLAN-0001` to `CQ-PLAN-0004`. New non-reserved words: `ALLOW`, `ANALYZE`, `EXPLAIN`, `FORBID`, `POLICY`, `SCAN`. Corpus file `plan-01.cqc`. |
+| CrossQL 1, minor revision | DB 18 (JAM-745) | [JSON Schemas](#json-schemas): `CREATE JSON SCHEMA`, `DROP JSON SCHEMA`, the `JSON SCHEMA` column constraint and `JSON_SCHEMA_VALID`; codes `CQ-DDL-0006` to `CQ-DDL-0009`, `CQ-DML-0009` and `CQ-NAME-0006`. No new words. |
+| CrossQL 1, minor revision | DB 18 (JAM-745) | [Key-value tables](#key-value-tables): `WITH (MODEL = RELATIONAL \| KEY_VALUE)` on `CREATE TABLE`; codes `CQ-DDL-0010` and `CQ-DDL-0011`. No new words. Corpus file `ddl-04.cqc`. |
+| CrossQL 1, minor revision | DB 18 (JAM-745) | [Wide-column tables](#wide-column-tables): `MODEL = WIDE_COLUMN` and `MAX_VERSIONS = n`; `ASC` and `DESC` in `PRIMARY KEY (…)`; the pipe step `VERSIONS n`; code `CQ-PIPE-0009`. One new non-reserved word, `VERSIONS`. Corpus file `ddl-05.cqc`. |

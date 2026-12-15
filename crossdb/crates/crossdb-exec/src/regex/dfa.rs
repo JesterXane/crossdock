@@ -4,13 +4,13 @@
 //! <https://swtch.com/~rsc/regexp/regexp3.html>): a DFA state is the set of NFA threads alive at a position, built
 //! the first time it is needed and cached with its transitions. Characters are grouped into classes that every
 //! character set of the program treats alike, so a state has one transition per class. The assertions `^` and `$`
-//! depend on the characters around a position, so a state also records whether it is at the start and whether the
-//! previous character was a newline, and the empty-width closure is taken only once the next character (or the
+//! depend on the characters around a position, so a state also records whether it is at the start and the previous
+//! character's kinds (newline, ECMA-262 line terminator, word character; [`Kind`]), and the empty-width closure is taken only once the next character (or the
 //! end) is known. The cache is cleared when it grows past [`MAX_STATES`], so memory stays bounded.
 
 use std::collections::HashMap;
 
-use super::prog::{Context, Inst, Prog};
+use super::prog::{Context, Inst, Kind, Prog};
 
 /// The most cached states before the cache is cleared.
 pub const MAX_STATES: usize = 4096;
@@ -24,7 +24,8 @@ struct Key {
     /// The threads waiting at a position, before the empty-width closure; sorted.
     pcs: Vec<u32>,
     at_start: bool,
-    after_newline: bool,
+    /// The kinds of the character before the position ([`Kind`]).
+    prev: u8,
 }
 
 pub struct Dfa {
@@ -42,7 +43,7 @@ pub struct Dfa {
 
 impl Dfa {
     pub fn new(prog: &Prog) -> Dfa {
-        let mut bounds = vec![0x0A, 0x0B];
+        let mut bounds = Kind::BOUNDS.to_vec();
         for set in &prog.sets {
             for &(lo, hi) in set.ranges() {
                 bounds.push(lo);
@@ -148,11 +149,11 @@ impl Dfa {
         }
         let key = self.states[state as usize].clone();
         let rep = self.representative(class);
-        let newline = rep == 0x0A;
+        let kind = char::from_u32(rep).map_or(0, Kind::of);
         let ctx = Context {
             at_start: key.at_start,
-            after_newline: key.after_newline,
-            next_newline: Some(newline),
+            prev: key.prev,
+            next: Some(kind),
         };
         let mut reached = Vec::new();
         self.closure(prog, &key, ctx, &mut reached);
@@ -177,14 +178,14 @@ impl Dfa {
                 let id = self.intern(Key {
                     pcs,
                     at_start: false,
-                    after_newline: newline,
+                    prev: kind,
                 });
                 return id;
             }
             self.intern(Key {
                 pcs,
                 at_start: false,
-                after_newline: newline,
+                prev: kind,
             })
         };
         let at = state as usize * self.classes() + class;
@@ -200,8 +201,8 @@ impl Dfa {
                 let key = self.states[state as usize].clone();
                 let ctx = Context {
                     at_start: key.at_start,
-                    after_newline: key.after_newline,
-                    next_newline: None,
+                    prev: key.prev,
+                    next: None,
                 };
                 let mut reached = Vec::new();
                 self.closure(prog, &key, ctx, &mut reached);
@@ -219,7 +220,7 @@ impl Dfa {
         let mut state = self.intern(Key {
             pcs: Vec::new(),
             at_start: true,
-            after_newline: false,
+            prev: 0,
         });
         for c in text.chars() {
             let class = self.class_of(c as u32);

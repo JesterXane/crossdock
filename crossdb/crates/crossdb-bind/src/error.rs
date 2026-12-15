@@ -34,6 +34,13 @@ codes! {
     Ddl0002 "CQ-DDL-0002" "42710" "-" "an index or graph with this name already exists";
     Ddl0004 "CQ-DDL-0004" "42P16" "relational" "ON COMMIT is only for a TEMPORARY table";
     Ddl0005 "CQ-DDL-0005" "42P16" "relational" "a column of the pipe's CREATE TABLE list isn't a column of its input";
+    Ddl0006 "CQ-DDL-0006" "42P17" "document" "a JSON Schema isn't valid: it fails its meta-schema, names an unknown $schema or reference, or loops while evaluating";
+    Ddl0007 "CQ-DDL-0007" "42710" "document" "a JSON Schema with this $id already exists";
+    Ddl0008 "CQ-DDL-0008" "2BP01" "document" "a column declares the JSON Schema: DROP JSON SCHEMA refuses";
+    Ddl0009 "CQ-DDL-0009" "42804" "document" "JSON SCHEMA is only for a DOCUMENT or JSON column";
+    Ddl0010 "CQ-DDL-0010" "42P16" "relational" "a KEY_VALUE table has only its primary key and values: it needs a PRIMARY KEY, and takes no index, no UNIQUE constraint or business key beyond its key, and no part in a property graph";
+    Ddl0011 "CQ-DDL-0011" "22023" "relational" "an unknown or repeated table option, or an unknown MODEL: WITH takes MODEL = RELATIONAL or KEY_VALUE";
+    Ddl0012 "CQ-DDL-0012" "42P16" "document" "a path or inverted index needs a DOCUMENT or JSON column, at most one PATH part and a key-able type";
     Dial0001 "CQ-DIAL-0001" "0A000" "-" "this CrossQL version doesn't exist; DIALECT CROSSQL 1 is the only version";
     Dial0002 "CQ-DIAL-0002" "0A000" "-" "the T-SQL dialect isn't available yet (DB 50)";
     Dml0001 "CQ-DML-0001" "42601" "relational" "INSERT has a different number of values than target columns";
@@ -47,12 +54,15 @@ codes! {
     Graph0006 "CQ-GRAPH-0006" "42704" "graph" "no element table of the graph has this label";
     Graph0007 "CQ-GRAPH-0007" "42601" "graph" "a simplified path pattern has a form with no rewrite into edge patterns";
     Graph0008 "CQ-GRAPH-0008" "42601" "graph" "a graph quantifier's lower bound is greater than its upper bound";
+    Graph0009 "CQ-GRAPH-0009" "42601" "graph" "an unbounded graph quantifier needs a search prefix (ANY, SHORTEST) or a restrictive path mode (TRAIL, ACYCLIC, SIMPLE)";
     Hier0001 "CQ-HIER-0001" "42804" "hierarchy" "the operand isn't a HIERARCHY value";
+    Json0003 "CQ-JSON-0003" "42601" "document" "the SQL/JSON path text isn't valid";
     Name0001 "CQ-NAME-0001" "42P01" "relational" "no table has this name";
     Name0002 "CQ-NAME-0002" "42703" "-" "no column has this name";
     Name0003 "CQ-NAME-0003" "42702" "-" "the column name matches more than one column";
     Name0004 "CQ-NAME-0004" "42883" "-" "no function has this name and these argument types";
     Name0005 "CQ-NAME-0005" "42704" "-" "no index has this name";
+    Name0006 "CQ-NAME-0006" "42704" "document" "no JSON Schema has this $id";
     Param0001 "CQ-PARAM-0001" "42601" "-" "a statement can't mix named ($name, $1) and positional (?) parameters";
     Pipe0001 "CQ-PIPE-0001" "42803" "relational" "AGGREGATE: the expression is neither aggregated nor grouped";
     Pipe0002 "CQ-PIPE-0002" "42703" "relational" "the pipe step names a column its input doesn't have";
@@ -61,6 +71,7 @@ codes! {
     Pipe0006 "CQ-PIPE-0006" "42601" "-" "an IF condition is TRUE, FALSE, a BOOLEAN parameter, or NOT of one of those";
     Pipe0007 "CQ-PIPE-0007" "0A000" "-" "EXPORT DATA needs CrossDB FS (DB 127) and the file formats (DB 85)";
     Pipe0008 "CQ-PIPE-0008" "42704" "-" "no file format or compression codec has this name";
+    Pipe0009 "CQ-PIPE-0009" "42601" "relational" "VERSIONS needs a wide-column table's rows, with only WHERE steps before it";
     Plan0003 "CQ-PLAN-0003" "0A000" "-" "EXPLAIN ANALYZE isn't available yet (DB 46b)";
     Plan0004 "CQ-PLAN-0004" "42601" "-" "EXPLAIN can't explain another EXPLAIN";
     Qry0001 "CQ-QRY-0001" "42803" "relational" "the column must be grouped or used in an aggregate";
@@ -191,10 +202,11 @@ mod tests {
                 );
             }
         }
+        // CQ-DDL-0006 to 0008 are the catalog's refusals when a script applies JSON Schema DDL (DB 18).
         assert_eq!(
-            bind_lines + 1,
+            bind_lines + 4,
             Code::ALL.len(),
-            "the bind codes and CQ-RUN-0002"
+            "the bind codes, CQ-RUN-0002 and CQ-DDL-0006 to 0008"
         );
     }
 

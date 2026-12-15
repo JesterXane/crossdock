@@ -128,7 +128,12 @@ impl Event {
             | Event::TxnCommit { .. }
             | Event::TxnRollback { .. }
             | Event::BufferSpill { .. }
-            | Event::MvccPruned { .. } => Severity::Info,
+            | Event::MvccPruned { .. }
+            | Event::OnlineBuildDone { .. }
+            | Event::BtreeSplitFallback { .. }
+            | Event::CsrRebuilt { .. }
+            | Event::Decision { .. } => Severity::Info,
+            Event::OnlineBuildAbandoned { .. } => Severity::Warn,
         }
     }
 
@@ -383,6 +388,44 @@ mod tests {
             Event::MvccPruned {
                 versions: 7,
                 bytes: 448,
+            },
+            Event::OnlineBuildDone {
+                index: 9,
+                entries: 1_000,
+                rounds: 2,
+                ms: 15,
+            },
+            Event::OnlineBuildAbandoned {
+                index: 9,
+                pages: 12,
+            },
+            Event::BtreeSplitFallback {
+                leaf: 4103,
+                tree: 4097,
+                splits: 1,
+                forecast: true,
+                per_million: 250,
+            },
+            Event::CsrRebuilt {
+                edge_table: 21,
+                direction: "out",
+                first: 4,
+                last: 90,
+                pages_written: 2,
+                pages_freed: 1,
+                delta_merged: 70,
+            },
+            Event::Decision {
+                id: 3,
+                kind: "presplit",
+                pages: vec![4103, 4110],
+                records: 0,
+                reason: "presplit-forecast",
+                urgency_milli: Some(1_250),
+                rate_milli: 840_000,
+                error_milli: 12_500,
+                lsn: 9_001,
+                undoes: None,
             },
         ]
     }

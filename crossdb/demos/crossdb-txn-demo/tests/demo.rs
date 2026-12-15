@@ -60,15 +60,15 @@ fn the_demo_shows_all_four_scenes() {
         &[
             "1. A commit survives a restart",
             "ok: all three orders are back",
-            "event=recovery.finished losers=0 records_redone=1",
+            "event=recovery.finished losers=0 records_redone=3",
             "ok: recovery redid the commit: order 1004 is back",
             "2. A rollback leaves no trace",
-            "the writer sees        0: order 1001 CANCELLED | 1: order 1005 placed",
-            "clrs=3",
-            "ok: the committed page is byte for byte what it was, its LSN now the abort record's",
+            "the writer sees        1001: CANCELLED | 1003: placed | 1004: placed | 1005: placed",
+            "clrs=8",
+            "ok: the committed leaf is byte for byte what it was, its LSN now the abort record's",
             "3. A reader keeps its snapshot while the writer commits",
-            "old reader (after)     0: order 1001 placed",
-            "new reader             0: order 1001 shipped",
+            "old reader (after)     1001: placed",
+            "new reader             1001: shipped",
             "row versions in memory (DB 28): 2",
             "the old reader ends; row versions in memory: 0",
             "4. A second writer waits, then times out with WriterBusy",
@@ -107,14 +107,14 @@ fn the_shell_commits_rolls_back_keeps_snapshots_and_survives_a_crash() {
     let dir = scratch("shell");
     let out = shell(
         &dir,
-        "begin\ninsert hello\nsnap\ncommit\nread 0\nread\nbegin\ndelete 0\nbusy\nrollback\nbogus\ncrash\n",
+        "begin\ninsert 1 hello\nsnap\ncommit\nread 0\nread\nbegin\ndelete 1\nbusy\nrollback\nbogus\ncrash\n",
     );
     assert_has(
         &out,
         &[
-            "inserted into slot 0",
+            "inserted order 1",
             "snapshot 0 sees        (no rows)",
-            "a new reader sees      0: hello",
+            "a new reader sees      1: hello",
             "this one did not start",
             "event=txn.rollback",
             "error: unknown command \"bogus\"",
@@ -129,12 +129,12 @@ fn the_shell_commits_rolls_back_keeps_snapshots_and_survives_a_crash() {
     assert!(output.status.success(), "{out}");
     assert_has(
         &out,
-        &["records_redone=", "rows                   0: hello"],
+        &["records_redone=", "rows                   1: hello"],
     );
-    let out = shell(&dir, "begin\nreplace 0 bye\nrelaxed\nread\nquit\n");
+    let out = shell(&dir, "begin\nreplace 1 bye\nrelaxed\nread\nquit\n");
     assert_has(
         &out,
-        &["durability=relaxed", "a new reader sees      0: bye"],
+        &["durability=relaxed", "a new reader sees      1: bye"],
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -1,6 +1,7 @@
 //! crossdb-plan golden files (wiki CrossDB-Plan-Format, "Golden files"): each `.cxplan` file's setup and statement
-//! give exactly its rows, version 1's files (DB 46) as well as version 2's (DB 42). `CROSSDB_WRITE_GOLDEN=1` writes
-//! the files of [`CASES`] and [`CASES_V2`] that are missing, for review; it never rewrites a file that exists.
+//! give exactly its rows, version 1's files (DB 46), version 2's (DB 42) and version 3's (DB 18); a version 1 or 2
+//! file's rows are the planner's less `seeks`. `CROSSDB_WRITE_GOLDEN=1` writes the files of [`CASES`],
+//! [`CASES_V2`] and [`CASES_V3`] that are missing, for review; it never rewrites a file that exists.
 
 #![forbid(unsafe_code)]
 
@@ -8,7 +9,7 @@ mod common;
 
 use std::path::PathBuf;
 
-use crossdb_opt::{check_version, read_rows};
+use crossdb_opt::{check_version, read_rows, read_rows_version};
 
 const SHOP: &str = "CREATE TABLE item (id BIGINT PRIMARY KEY, sku TEXT NOT NULL UNIQUE, name TEXT, price BIGINT NOT NULL);
 CREATE INDEX item_name_price ON item (name, price);
@@ -107,6 +108,36 @@ const CASES_V2: &[(&str, &str, &str)] = &[
     ),
 ];
 
+const ORDERS: &str =
+    "CREATE TABLE orders (id BIGINT PRIMARY KEY, status TEXT NOT NULL, doc DOCUMENT);
+CREATE INDEX orders_sku ON orders (doc PATH '$.lines[*].sku' AS TEXT);
+CREATE INDEX orders_status_total ON orders (status, doc PATH '$.total' AS DECIMAL(12, 2));
+CREATE INVERTED INDEX orders_doc ON orders (doc);";
+
+/// Version 3's cases (DB 18, JAM-745): path and inverted index seeks and ranges (decisions 280 to 282, 287, 288).
+const CASES_V3: &[(&str, &str, &str)] = &[
+    (
+        "path-index-exists",
+        ORDERS,
+        "EXPLAIN SELECT id FROM orders WHERE JSON_EXISTS(doc, '$.lines[*].sku ? (@ == \"A-1\")')",
+    ),
+    (
+        "path-index-value-range",
+        ORDERS,
+        "EXPLAIN SELECT id FROM orders WHERE status = 'open' AND JSON_VALUE(doc, '$.total' RETURNING DECIMAL(12, 2)) > 100",
+    ),
+    (
+        "inverted-lax",
+        ORDERS,
+        "EXPLAIN SELECT id FROM orders WHERE JSON_EXISTS(doc, '$.customer.region ? (@ == \"north\")')",
+    ),
+    (
+        "inverted-strict-range",
+        ORDERS,
+        "EXPLAIN SELECT id FROM orders WHERE JSON_EXISTS(doc, 'strict $.lines[*].qty ? (@ >= 10)')",
+    ),
+];
+
 fn dir(version: u32) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("golden/crossdb-plan/v{version}"))
 }
@@ -139,11 +170,12 @@ fn split(version: u32, name: &str, text: &str) -> (String, String, String) {
 #[test]
 fn every_case_has_a_golden_file() {
     let write = std::env::var_os("CROSSDB_WRITE_GOLDEN").is_some();
-    for (version, cases) in [(1, CASES), (2, CASES_V2)] {
+    for (version, cases) in [(1, CASES), (2, CASES_V2), (3, CASES_V3)] {
         for (stem, setup, statement) in cases {
             let path = dir(version).join(format!("{stem}.cxplan"));
             if !path.exists() && write {
-                let rows = common::explain(setup, statement);
+                std::fs::create_dir_all(dir(version)).unwrap();
+                let rows = common::explain_version(setup, statement, version);
                 std::fs::write(&path, file(version, setup, statement, &rows)).unwrap();
             }
             assert!(
@@ -157,7 +189,7 @@ fn every_case_has_a_golden_file() {
 
 #[test]
 fn every_golden_file_gives_its_rows() {
-    for (version, cases) in [(1, CASES), (2, CASES_V2)] {
+    for (version, cases) in [(1, CASES), (2, CASES_V2), (3, CASES_V3)] {
         let mut n = 0;
         for e in std::fs::read_dir(dir(version)).unwrap() {
             let path = e.unwrap().path();
@@ -168,9 +200,13 @@ fn every_golden_file_gives_its_rows() {
             n += 1;
             let text = std::fs::read_to_string(&path).unwrap();
             let (setup, statement, rows) = split(version, &name, &text);
-            let read = read_rows(&rows).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let read = read_rows_version(&rows, version).unwrap_or_else(|e| panic!("{name}: {e}"));
             check_version(&read, version).unwrap_or_else(|e| panic!("{name}: {e}"));
-            assert_eq!(common::explain(&setup, &statement), rows, "{name}");
+            assert_eq!(
+                common::explain_version(&setup, &statement, version),
+                rows,
+                "{name}"
+            );
         }
         assert!(n >= cases.len(), "v{version}: {n} golden files");
     }

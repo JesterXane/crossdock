@@ -328,7 +328,7 @@ typedef struct crossdb_str { const uint8_t *ptr; uint64_t len; } crossdb_str;
 
 typedef struct crossdb_element {
     uint64_t graph;                     /* graph ID */
-    uint32_t label;                     /* label ID */
+    uint32_t label;                     /* element table ID */
     uint32_t reserved;
     const uint8_t *key;                 /* the element's key, as row-key/1 bytes of its key columns */
     uint64_t key_len;
@@ -369,7 +369,7 @@ crossdb_status crossdb_explain(crossdb_conn *conn, const uint8_t *text, uint64_t
                                const crossdb_exec_options *options, crossdb_batch **out_batch);
 ```
 
-Specified by DB 46 (JAM-773, decision 10) and built here (decision 30). `crossdb_explain` binds one CrossQL statement against the database's in-memory catalog, plans it with DB 46's planner, and returns the plan as one ordinary batch of [`crossdb-plan/1`](CrossDB-Plan-Format) rows: one column per plan column, in that page's order and types. It does not run the statement, and the session's scan policy does not refuse it. Preparing `EXPLAIN <statement>` with `CROSSDB_LANG_CROSSQL` returns the same batch through `crossdb_fetch`.
+Specified by DB 46 (JAM-773, decision 10) and built here (decision 30). `crossdb_explain` binds one CrossQL statement against the database's in-memory catalog, plans it with DB 46's planner, and returns the plan as one ordinary batch of [`crossdb-plan`](CrossDB-Plan-Format) rows of its current version, 3: one column per plan column, in that page's order and types, so 13 columns with `seeks` last. A new plan column is added at the end of the batch within C ABI 1.0, because the ABI's versions cover its declarations, and a reader of the earlier columns reads them unchanged (DB 18, JAM-745, decision 289). It does not run the statement, and the session's scan policy does not refuse it. Preparing `EXPLAIN <statement>` with `CROSSDB_LANG_CROSSQL` returns the same batch through `crossdb_fetch`.
 
 Executing a CrossQL statement whose plan needs a full scan of a permanent table, under the session's default `SCAN POLICY FORBID`, fails with `CQ-PLAN-0001` (SQLSTATE `42Z01`) through the normal error path, before the statement would run.
 

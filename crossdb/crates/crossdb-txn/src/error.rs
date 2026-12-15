@@ -17,6 +17,8 @@ pub enum TxnError {
     /// A read transaction `age` old passed the age limit `limit`; its snapshot was released (`SnapshotTooOld`,
     /// decision 5).
     SnapshotTooOld { age: Duration, limit: Duration },
+    /// An access method (the B+tree, the Locator, the anchor) failed (its own codes, DB 18).
+    Access(crossdb_access::AccessError),
     /// A call passed a value outside what it accepts (`InvalidArgument`).
     InvalidArgument { what: String },
 }
@@ -42,7 +44,17 @@ impl fmt::Display for TxnError {
                 age.as_millis(),
                 limit.as_millis()
             ),
+            TxnError::Access(e) => write!(f, "{e}"),
             TxnError::InvalidArgument { what } => write!(f, "{what}"),
+        }
+    }
+}
+
+impl From<crossdb_access::AccessError> for TxnError {
+    fn from(e: crossdb_access::AccessError) -> TxnError {
+        match e {
+            crossdb_access::AccessError::Recovery(r) => TxnError::Recovery(r),
+            e => TxnError::Access(e),
         }
     }
 }
@@ -51,6 +63,7 @@ impl std::error::Error for TxnError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             TxnError::Recovery(e) => Some(e),
+            TxnError::Access(e) => Some(e),
             _ => None,
         }
     }
@@ -86,6 +99,7 @@ impl Diagnostic for TxnError {
             TxnError::Recovery(e) => e.code(),
             TxnError::WriterBusy { .. } => Code::WriterBusy,
             TxnError::SnapshotTooOld { .. } => Code::SnapshotTooOld,
+            TxnError::Access(e) => e.code(),
             TxnError::InvalidArgument { .. } => Code::InvalidArgument,
         }
     }
@@ -100,6 +114,7 @@ impl Diagnostic for TxnError {
                 out.push(Field::new("age_ms", age.as_millis() as u64));
                 out.push(Field::new("limit_ms", limit.as_millis() as u64));
             }
+            TxnError::Access(e) => e.fields(out),
             TxnError::InvalidArgument { .. } => {}
         }
     }

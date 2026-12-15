@@ -551,9 +551,17 @@ pub const FORMATS: &[&str] = &[
     "spill",
     "crossdb-ir-text",
     "version-record",
+    "page-btree",
+    "page-alloc",
+    "page-locator",
+    "page-anchor",
     "crossdb-plan",
     "c-abi",
+    "lz4-block",
     "exec-spill",
+    "page-doc",
+    "doc-binary",
+    "page-csr",
 ];
 
 /// The table of write epochs (wiki: CrossDB-Storage-Format, "Epochs"). Epoch `n` is entry `n - 1`.
@@ -577,25 +585,38 @@ pub const EPOCHS: &[Epoch] = &[Epoch {
         ("lock-holder", 1),
         // DB 27 (JAM-754): before the first release, epoch 1 writes the corpus's version 2, as DB 17 did for the WAL.
         ("crossql-corpus", 2),
-        ("row-record", 1),
-        ("row-key", 1),
+        // DB 18 (JAM-745, decisions 188 and 191): epoch 1 writes version 2 of the row record, as with the WAL below.
+        ("row-record", 2),
+        // DB 18 (decision 209): version 2 sorts every DECIMAL in an ANY column by value.
+        ("row-key", 2),
         ("quarantine-log", 1),
         ("otlp-file", 1),
         ("page-row", 1),
         ("data-file", 1),
         ("doublewrite", 1),
         ("uca-sortkey", 1),
-        // DB 17 (JAM-744, decision 19): before the first release, epoch 1 writes the WAL's version 2.
-        ("wal-segment", 2),
+        // DB 17 (JAM-744, decision 19): before the first release, epoch 1 writes the WAL's version 2; DB 18 (JAM-745,
+        // decision 66) moves the segments on to version 3 the same way.
+        ("wal-segment", 3),
         ("wal-control", 2),
         ("spill", 1),
         // DB 41 (JAM-768, decision 55): before the first release, epoch 1 writes the IR text's version 2.
         ("crossdb-ir-text", 2),
-        ("version-record", 1),
-        // DB 42 (JAM-769, decision 16): before the first release, epoch 1 writes the plan rows' version 2.
-        ("crossdb-plan", 2),
+        // DB 18 (JAM-745, decision 95): epoch 1 writes version 2 of the version record, as with the WAL above.
+        ("version-record", 2),
+        ("page-btree", 1),
+        ("page-alloc", 1),
+        ("page-locator", 1),
+        ("page-anchor", 1),
+        // DB 42 (JAM-769, decision 16): before the first release, epoch 1 writes the plan rows' version 2; DB 18
+        // (JAM-745, decision 282) moves it on to version 3 the same way.
+        ("crossdb-plan", 3),
         ("c-abi", 1),
+        ("lz4-block", 1),
         ("exec-spill", 1),
+        ("page-doc", 1),
+        ("doc-binary", 1),
+        ("page-csr", 1),
     ],
 }];
 
