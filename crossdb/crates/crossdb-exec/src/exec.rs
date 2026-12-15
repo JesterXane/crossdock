@@ -959,6 +959,7 @@ impl<'a> Exec<'a> {
             }
             Op::WorkTable { cols } => self.work_table(n, cols, cx),
             Op::Match { .. } => self.graph_match(n, inputs, cx).await,
+            Op::NodeScan { .. } => self.node_scan(n, inputs, cx).await,
             Op::Expand { .. } => self.expand(n, inputs, cx).await,
             Op::PathSearch { .. } => self.path_search(n, inputs, cx).await,
             other => Err(not_supported(format!("the {} operator", other.name()))),

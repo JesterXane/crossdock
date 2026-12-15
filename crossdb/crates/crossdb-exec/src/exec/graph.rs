@@ -6,8 +6,9 @@ use std::sync::Arc;
 
 use crossdb_catalog::Ident;
 use crossdb_ir::expr::Arg;
+use crossdb_ir::graph::PathMode;
 use crossdb_ir::graph::{EdgeDir, LabelExpr, PathPrefix, Search as IrSearch};
-use crossdb_ir::op::{Direction, MatchMode, Op, PathSelect};
+use crossdb_ir::op::{Direction, HopCount, MatchMode, Op, PathSelect, RepeatUnit};
 use crossdb_ir::{ColId, Expr, ExprId, Func, NodeId};
 use crossdb_opt::{PlanId, PlanOp};
 use crossdb_types::ty::Type;
@@ -16,9 +17,9 @@ use crossdb_types::value::Value;
 use super::{Cx, Exec};
 use crate::dml::rows_of;
 use crate::error::{ExecError, Result};
-use crate::graph::nfa::Nfa;
-use crate::graph::run::{self, MatchPlan, PathPlan};
-use crate::graph::search::Sel;
+use crate::graph::nfa::{Elem, Nfa, StepHop};
+use crate::graph::run::{self, MatchPlan, PathPlan, StepChecks};
+use crate::graph::search::{Found, Sel};
 use crate::graph::{ElemRef, GraphDef, PlanGraphs};
 use crate::pipeline::{Flow, collect};
 use crate::source::{AdjDir, ROWID, Row};
@@ -369,6 +370,226 @@ impl Exec<'_> {
             .collect()
     }
 
+    /// The plan's start scans of graph step `n`: the element scans after its input that read start nodes.
+    fn step_start_scans<'p>(
+        &'p self,
+        n: NodeId,
+        inputs: &[PlanId],
+    ) -> Vec<(ColId, &'p crossdb_opt::Access)> {
+        let first_scan = usize::from(!self.ir.node(n).inputs.is_empty());
+        let mut out = Vec::new();
+        for id in &inputs[first_scan.min(inputs.len())..] {
+            if let PlanOp::ElementScan {
+                element,
+                access,
+                start: true,
+                ..
+            } = &self.plan.node(*id).op
+            {
+                out.push((*element, access));
+            }
+        }
+        out
+    }
+
+    /// An automaton element over the tables of `g` that `labels` matches, binding `col`. Its conditions are kept
+    /// beside it; `filter` only marks that it has some.
+    fn step_elem(
+        &self,
+        g: &GraphDef,
+        col: Option<ColId>,
+        labels: Option<&LabelExpr>,
+        edge: bool,
+        group: bool,
+        conds: &[(Option<ColId>, ExprId)],
+    ) -> Elem {
+        Elem {
+            col,
+            named: col.is_some_and(|c| !self.ir.column(c).name.is_empty()),
+            edge,
+            tables: g.matching(labels, edge),
+            filter: conds.first().map(|c| c.1),
+            group,
+        }
+    }
+
+    /// Runs a graph step's automaton for each input row and makes its output rows. `starts` gives a row's start
+    /// nodes; `extra` a match's values for the step's own columns; `post` a condition applied to each match's
+    /// output row (the step's columns, then the input's).
+    #[allow(clippy::too_many_arguments)]
+    async fn run_step(
+        &self,
+        n: NodeId,
+        inputs: &[PlanId],
+        cx: &Cx<'_>,
+        graph: &crossdb_ir::op::QName,
+        nfa: Nfa,
+        conds: Vec<Vec<(Option<ColId>, ExprId)>>,
+        mode: Option<PathMode>,
+        sel: Sel,
+        optional: bool,
+        starts: &(
+             dyn Fn(&Self, &GraphDef, &PlanGraphs, &Input, &Row, &Cx<'_>) -> Result<Vec<ElemRef>>
+                 + Sync
+         ),
+        extra: &(
+             dyn Fn(&PlanGraphs, &GraphDef, &Found) -> Result<Vec<(ColId, Option<Value>)>> + Sync
+         ),
+        post: Option<ExprId>,
+    ) -> Result<Flow> {
+        let graphs = Arc::clone(self.plan_graphs()?);
+        let g = graphs.graph(graph)?;
+        let input = self.graph_input(n, inputs, cx).await?;
+        let mut eval_layout = input.layout.clone();
+        for (el, cs) in nfa.elems.iter().zip(&conds) {
+            for c in el.col.into_iter().chain(cs.iter().filter_map(|c| c.0)) {
+                if !eval_layout.contains(&c) {
+                    eval_layout.push(c);
+                }
+            }
+        }
+        let mut programs = Vec::with_capacity(conds.len());
+        for cs in &conds {
+            let mut ps = Vec::with_capacity(cs.len());
+            for (var, e) in cs {
+                ps.push((*var, self.compile(*e, &eval_layout)?));
+            }
+            programs.push(ps);
+        }
+        let outputs = self.outputs(n).to_vec();
+        let mut post_layout: Vec<ColId> = outputs.clone();
+        post_layout.extend(input.layout.iter().copied());
+        let post = match post {
+            Some(e) => Some(self.compile(e, &post_layout)?),
+            None => None,
+        };
+        let mut rows = Vec::new();
+        for row in &input.rows {
+            cx.shared.cancel.check()?;
+            let mut fixed = HashMap::new();
+            for el in &nfa.elems {
+                let Some(c) = el.col else { continue };
+                let Some(p) = input.layout.iter().position(|x| *x == c) else {
+                    continue;
+                };
+                let at = match &row[p] {
+                    Some(Value::Node(ge) | Value::Edge(ge)) if ge.graph == g.id => {
+                        graphs.resolve(ge)?.map(|(_, r, _)| r)
+                    }
+                    _ => None,
+                };
+                fixed.insert(c, at);
+            }
+            let st = starts(self, g, &graphs, &input, row, cx)?;
+            let checks = StepChecks {
+                g,
+                graphs: &graphs,
+                env: &cx.shared.env,
+                cancel: &cx.shared.cancel,
+                eval_layout: &eval_layout,
+                input: row,
+                conds: &programs,
+                fixed: &fixed,
+            };
+            let mut any = false;
+            for f in run::step_search(&checks, &nfa, mode, sel, &st)? {
+                let out = self.graph_row(n, &input, row, &extra(&graphs, g, &f)?);
+                if let Some(p) = &post {
+                    let mut full = out.clone();
+                    full.extend(row.iter().cloned());
+                    if p.test(&full, &cx.shared.env)? != Some(true) {
+                        continue;
+                    }
+                }
+                any = true;
+                rows.push(out);
+            }
+            if !any && optional {
+                rows.push(self.graph_row(n, &input, row, &[]));
+            }
+        }
+        self.graph_flow(n, &rows, cx)
+    }
+
+    /// The start node an input row's `from` column names, if any.
+    fn from_start(
+        g: &GraphDef,
+        graphs: &PlanGraphs,
+        input: &Input,
+        row: &Row,
+        from: ColId,
+    ) -> Result<Vec<ElemRef>> {
+        let fp = input
+            .layout
+            .iter()
+            .position(|c| *c == from)
+            .ok_or_else(|| ExecError::internal("a graph step's from column isn't in its input"))?;
+        Ok(Self::from_node(graphs, g, &row[fp])?.into_iter().collect())
+    }
+
+    /// `NodeScan` (CrossQL's `MATCH`): the nodes the plan's start scans read, or every node, that pass its labels
+    /// and `where`; once for each input row.
+    pub(super) async fn node_scan(
+        &self,
+        n: NodeId,
+        inputs: &[PlanId],
+        cx: &Cx<'_>,
+    ) -> Result<Flow> {
+        let Op::NodeScan {
+            graph,
+            node,
+            labels,
+            filter,
+            optional,
+        } = &self.ir.node(n).op
+        else {
+            return Err(ExecError::internal("node_scan on another operator"));
+        };
+        let graphs = Arc::clone(self.plan_graphs()?);
+        let g = graphs.graph(graph)?;
+        let cs: Vec<(Option<ColId>, ExprId)> = filter.iter().map(|f| (Some(*node), *f)).collect();
+        let start = self.step_elem(g, Some(*node), labels.as_ref(), false, false, &cs);
+        let nfa = Nfa::steps(Some(start), Vec::new(), None, None);
+        let scans = self.step_start_scans(n, inputs);
+        let node = *node;
+        let starts = |ex: &Self,
+                      g: &GraphDef,
+                      graphs: &PlanGraphs,
+                      input: &Input,
+                      row: &Row,
+                      cx: &Cx<'_>| {
+            let set = if scans.is_empty() {
+                ex.all_nodes(g)?
+            } else {
+                let rcx = ex.row_cx(cx, input, row);
+                let mut set = BTreeSet::new();
+                for (element, access) in &scans {
+                    set.extend(ex.element_starts(g, graphs, *element, access, &rcx)?);
+                }
+                set
+            };
+            Ok(set.into_iter().collect())
+        };
+        let extra = |graphs: &PlanGraphs, g: &GraphDef, f: &Found| {
+            Ok(vec![(node, run::element_value(graphs, g, f.path[0])?)])
+        };
+        self.run_step(
+            n,
+            inputs,
+            cx,
+            graph,
+            nfa,
+            vec![cs],
+            None,
+            Sel::All,
+            *optional,
+            &starts,
+            &extra,
+            None,
+        )
+        .await
+    }
+
     pub(super) async fn expand(&self, n: NodeId, inputs: &[PlanId], cx: &Cx<'_>) -> Result<Flow> {
         let Op::Expand {
             graph,
@@ -377,45 +598,60 @@ impl Exec<'_> {
             dir,
             to,
             via,
+            edge_where,
+            to_labels,
+            to_where,
+            optional,
         } = &self.ir.node(n).op
         else {
             return Err(ExecError::internal("expand on another operator"));
         };
         let graphs = Arc::clone(self.plan_graphs()?);
         let g = graphs.graph(graph)?;
-        let input = self.graph_input(n, inputs, cx).await?;
-        let fp = input
-            .layout
-            .iter()
-            .position(|c| c == from)
-            .ok_or_else(|| ExecError::internal("Expand's from column isn't in its input"))?;
-        let tables = g.matching(Some(&LabelExpr::Name(label.clone())), true);
-        let dirs: &[AdjDir] = match dir {
-            Direction::Out => &[AdjDir::Out],
-            Direction::In => &[AdjDir::In],
-            Direction::Any => &[AdjDir::Out, AdjDir::In],
+        let edge_cs: Vec<(Option<ColId>, ExprId)> = edge_where.iter().map(|f| (*via, *f)).collect();
+        let to_cs: Vec<(Option<ColId>, ExprId)> =
+            to_where.iter().map(|f| (Some(*to), *f)).collect();
+        let hop = StepHop {
+            edge: self.step_elem(g, *via, Some(label), true, false, &edge_cs),
+            dir: edge_dir(*dir),
+            node: self.step_elem(g, Some(*to), to_labels.as_ref(), false, false, &to_cs),
         };
-        let mut rows = Vec::new();
-        for row in &input.rows {
-            cx.shared.cancel.check()?;
-            let Some(at) = Self::from_node(&graphs, g, &row[fp])? else {
-                continue;
+        let nfa = Nfa::steps(None, vec![hop], None, None);
+        let (from, to, via) = (*from, *to, *via);
+        let starts =
+            |_: &Self, g: &GraphDef, graphs: &PlanGraphs, input: &Input, row: &Row, _: &Cx<'_>| {
+                Self::from_start(g, graphs, input, row, from)
             };
-            let mut cands = BTreeSet::new();
-            for &et in &tables {
-                for &d in dirs {
-                    cands.extend(graphs.neighbours(g, et, d, at)?);
-                }
+        let extra = |graphs: &PlanGraphs, g: &GraphDef, f: &Found| {
+            let mut v = vec![(to, run::element_value(graphs, g, f.path[2])?)];
+            if let Some(e) = via {
+                v.push((e, run::element_value(graphs, g, f.path[1])?));
             }
-            for (other, edge) in cands {
-                let mut extra = vec![(*to, run::element_value(&graphs, g, other)?)];
-                if let Some(v) = via {
-                    extra.push((*v, run::element_value(&graphs, g, edge)?));
-                }
-                rows.push(self.graph_row(n, &input, row, &extra));
-            }
+            Ok(v)
+        };
+        self.run_step(
+            n,
+            inputs,
+            cx,
+            graph,
+            nfa,
+            vec![edge_cs, to_cs],
+            None,
+            Sel::All,
+            *optional,
+            &starts,
+            &extra,
+            None,
+        )
+        .await
+    }
+
+    /// A REACH bound (decision 25am): a number, or a parameter that must be a count.
+    fn hop_bound(&self, c: &HopCount, cx: &Cx<'_>) -> Result<u64> {
+        match c {
+            HopCount::Lit(k) => Ok(u64::from(*k)),
+            HopCount::Expr(e) => self.path_count(*e, cx),
         }
-        self.graph_flow(n, &rows, cx)
     }
 
     pub(super) async fn path_search(
@@ -424,18 +660,23 @@ impl Exec<'_> {
         inputs: &[PlanId],
         cx: &Cx<'_>,
     ) -> Result<Flow> {
+        let ir = self.ir;
         let Op::PathSearch {
             graph,
             from,
-            label,
-            dir,
+            unit,
             min_hops,
             max_hops,
             mode,
             select,
             to,
             path,
-        } = &self.ir.node(n).op
+            to_labels,
+            filter,
+            each_edge,
+            each_node,
+            optional,
+        } = &ir.node(n).op
         else {
             return Err(ExecError::internal("path_search on another operator"));
         };
@@ -444,51 +685,111 @@ impl Exec<'_> {
         let sel = match select {
             PathSelect::All => Sel::All,
             PathSelect::Any => Sel::Any(1),
+            PathSelect::AnyK(k) => Sel::Any(self.path_count(*k, cx)?),
             PathSelect::Shortest(k) => Sel::Shortest(self.path_count(*k, cx)?),
+            PathSelect::AllShortest => Sel::AllShortest,
         };
-        if sel == Sel::All && max_hops.is_none() && *mode == crossdb_ir::graph::PathMode::Walk {
+        let min = self.hop_bound(min_hops, cx)?;
+        let max = match max_hops {
+            Some(c) => Some(self.hop_bound(c, cx)?),
+            None => None,
+        };
+        if sel == Sel::All && max.is_none() && *mode == PathMode::Walk {
             return Err(ExecError::internal(
-                "an unbounded WALK path search needs a selection (ANY or SHORTEST)",
+                "an unbounded REPEATS ALLOWED path search needs a selection (ANY or SHORTEST)",
             ));
         }
-        let edir = match dir {
-            Direction::Out => EdgeDir::Right,
-            Direction::In => EdgeDir::Left,
-            Direction::Any => EdgeDir::Any,
+        let ee: Vec<(Option<ColId>, ExprId)> =
+            each_edge.iter().map(|(c, e)| (Some(*c), *e)).collect();
+        let en: Vec<(Option<ColId>, ExprId)> =
+            each_node.iter().map(|(c, e)| (Some(*c), *e)).collect();
+        let mut conds: Vec<Vec<(Option<ColId>, ExprId)>> = Vec::new();
+        // Every node of the path meets EACH NODE's conditions, its first one included.
+        let start = if en.is_empty() {
+            None
+        } else {
+            conds.push(en.clone());
+            Some(self.step_elem(g, None, None, false, false, &en))
         };
-        let nfa = Nfa::hops(
-            g,
-            Some(label),
-            edir,
-            u64::from(*min_hops),
-            max_hops.map(u64::from),
-            *to,
-        );
-        let input = self.graph_input(n, inputs, cx).await?;
-        let fp =
-            input.layout.iter().position(|c| c == from).ok_or_else(|| {
-                ExecError::internal("PathSearch's from column isn't in its input")
-            })?;
-        let mut rows = Vec::new();
-        for row in &input.rows {
-            cx.shared.cancel.check()?;
-            let Some(at) = Self::from_node(&graphs, g, &row[fp])? else {
-                continue;
-            };
-            for f in run::hop_search(
-                g,
-                &graphs,
-                &cx.shared.env,
-                &cx.shared.cancel,
-                &nfa,
-                *mode,
-                sel,
-                at,
-            )? {
-                let (end, p) = run::hop_values(&graphs, g, &f)?;
-                rows.push(self.graph_row(n, &input, row, &[(*to, end), (*path, p)]));
+        let mut hops = Vec::new();
+        match unit {
+            RepeatUnit::Edge(labels, dir) => {
+                conds.push(ee.clone());
+                conds.push(en.clone());
+                hops.push(StepHop {
+                    edge: self.step_elem(g, None, Some(labels), true, true, &ee),
+                    dir: edge_dir(*dir),
+                    node: self.step_elem(g, None, None, false, true, &en),
+                });
+            }
+            RepeatUnit::Steps(steps) => {
+                for h in steps {
+                    let mut ecs: Vec<(Option<ColId>, ExprId)> =
+                        h.edge_where.iter().map(|f| (h.via, *f)).collect();
+                    ecs.extend(ee.iter().copied());
+                    let mut ncs: Vec<(Option<ColId>, ExprId)> =
+                        h.to_where.iter().map(|f| (Some(h.to), *f)).collect();
+                    ncs.extend(en.iter().copied());
+                    hops.push(StepHop {
+                        edge: self.step_elem(g, h.via, Some(&h.label), true, true, &ecs),
+                        dir: edge_dir(h.dir),
+                        node: self.step_elem(
+                            g,
+                            Some(h.to),
+                            h.to_labels.as_ref(),
+                            false,
+                            true,
+                            &ncs,
+                        ),
+                    });
+                    conds.push(ecs);
+                    conds.push(ncs);
+                }
             }
         }
-        self.graph_flow(n, &rows, cx)
+        // The step's WHERE filters the last node as the search goes; one that names the path is applied to each
+        // path found, after the selection.
+        let names_path = filter.is_some_and(|f| ir.expr_cols(f).contains(*path));
+        let last_cs: Vec<(Option<ColId>, ExprId)> = if names_path {
+            Vec::new()
+        } else {
+            filter.iter().map(|f| (Some(*to), *f)).collect()
+        };
+        let last = self.step_elem(g, Some(*to), to_labels.as_ref(), false, false, &last_cs);
+        conds.push(last_cs);
+        let nfa = Nfa::steps(start, hops, Some((min, max)), Some(last));
+        let (from, to, path) = (*from, *to, *path);
+        let starts =
+            |_: &Self, g: &GraphDef, graphs: &PlanGraphs, input: &Input, row: &Row, _: &Cx<'_>| {
+                Self::from_start(g, graphs, input, row, from)
+            };
+        let extra = |graphs: &PlanGraphs, g: &GraphDef, f: &Found| {
+            let (end, p) = run::hop_values(graphs, g, f)?;
+            Ok(vec![(to, end), (path, p)])
+        };
+        self.run_step(
+            n,
+            inputs,
+            cx,
+            graph,
+            nfa,
+            conds,
+            Some(*mode),
+            sel,
+            *optional,
+            &starts,
+            &extra,
+            if names_path { *filter } else { None },
+        )
+        .await
+    }
+}
+
+/// The automaton direction of a graph step's direction.
+fn edge_dir(d: Direction) -> EdgeDir {
+    match d {
+        Direction::Out => EdgeDir::Right,
+        Direction::In => EdgeDir::Left,
+        Direction::Any => EdgeDir::Any,
     }
 }

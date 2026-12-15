@@ -431,6 +431,97 @@ pub fn hop_values(
     Ok((value(graphs, g, end)?, path_value(graphs, g, &f.path)?))
 }
 
+/// The latest binding of `col` in `trace`, as a value.
+fn latest(
+    graphs: &PlanGraphs,
+    g: &GraphDef,
+    nfa: &Nfa,
+    trace: &[Ev],
+    col: ColId,
+) -> Result<Option<Value>> {
+    for ev in trace.iter().rev() {
+        if let Ev::Node(e, r) | Ev::Edge(e, r) = ev
+            && nfa.elems[*e].col == Some(col)
+        {
+            return value(graphs, g, *r);
+        }
+    }
+    Ok(None)
+}
+
+/// The checks of a CrossQL graph step's search (JAM-1057, decision 25az) for one input row: each automaton element's
+/// conditions, each with the column it binds to the element being checked.
+pub struct StepChecks<'a> {
+    pub g: &'a GraphDef,
+    pub graphs: &'a PlanGraphs,
+    pub env: &'a Env,
+    pub cancel: &'a CancelToken,
+    /// The columns a condition sees: the input row's, then the step's own.
+    pub eval_layout: &'a [ColId],
+    pub input: &'a [Option<Value>],
+    /// By automaton element: its conditions, compiled over `eval_layout`, and the column each binds.
+    pub conds: &'a [Vec<(Option<ColId>, Program)>],
+    /// The step's columns the input row already holds, and the elements they hold.
+    pub fixed: &'a HashMap<ColId, Option<ElemRef>>,
+}
+
+impl Checks for StepChecks<'_> {
+    fn element(&self, nfa: &Nfa, elem: usize, at: ElemRef, trace: &[Ev]) -> Result<bool> {
+        let own = nfa.elems[elem].col;
+        for (var, p) in &self.conds[elem] {
+            let mut row: Row = self.input.to_vec();
+            for c in &self.eval_layout[self.input.len()..] {
+                row.push(if Some(*c) == own || Some(*c) == *var {
+                    value(self.graphs, self.g, at)?
+                } else {
+                    latest(self.graphs, self.g, nfa, trace, *c)?
+                });
+            }
+            if p.test(&row, self.env)? != Some(true) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn paren(&self, _: &Nfa, _: usize, _: &[Ev], _: usize) -> Result<bool> {
+        Ok(true)
+    }
+
+    fn cancel(&self) -> Result<()> {
+        self.cancel.check()
+    }
+
+    fn fixed(&self, col: ColId) -> Option<Option<ElemRef>> {
+        self.fixed.get(&col).copied()
+    }
+}
+
+/// A CrossQL graph step's matches from `starts`, made distinct and selected. The conditions prune as the search
+/// goes, so a path that fails one is never extended.
+pub fn step_search(
+    checks: &StepChecks<'_>,
+    nfa: &Nfa,
+    mode: Option<PathMode>,
+    sel: Sel,
+    starts: &[ElemRef],
+) -> Result<Vec<Found>> {
+    let search = Search {
+        nfa,
+        g: checks.g,
+        graphs: checks.graphs,
+        checks,
+        mode,
+        different_edges: false,
+        limit: if mode.is_none_or(|m| m == PathMode::Walk) {
+            sel.limit()
+        } else {
+            None
+        },
+    };
+    Ok(select(dedupe(nfa, search.run(starts)?), sel))
+}
+
 /// The element value of `e`.
 pub fn element_value(graphs: &PlanGraphs, g: &GraphDef, e: ElemRef) -> Result<Option<Value>> {
     value(graphs, g, e)

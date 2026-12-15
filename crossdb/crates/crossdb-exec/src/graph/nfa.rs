@@ -308,4 +308,101 @@ impl Nfa {
         push(Step::Accept, Vec::new());
         nfa
     }
+
+    /// The automaton of a CrossQL graph step (JAM-1057, decision 25az): a check of the start node when `start` is
+    /// given, then `unit`'s hops, repeated `min..max` times when `bounds` is given, then a check of the last node
+    /// when `last` is given. Its elements are, in order, `start`, each hop's edge and node, then `last`.
+    pub fn steps(
+        start: Option<Elem>,
+        unit: Vec<StepHop>,
+        bounds: Option<(u64, Option<u64>)>,
+        last: Option<Elem>,
+    ) -> Nfa {
+        let mut nfa = Nfa {
+            states: Vec::new(),
+            start: 0,
+            elems: Vec::new(),
+            parens: Vec::new(),
+            reversed: false,
+            restrictive: false,
+        };
+        let push = |nfa: &mut Nfa, step: Step| {
+            nfa.states.push(State {
+                step,
+                next: Vec::new(),
+            });
+            nfa.states.len() - 1
+        };
+        fn link(nfa: &mut Nfa, from: usize, to: usize) {
+            nfa.states[from].next.push(to);
+        }
+        let entry = push(&mut nfa, Step::Pass);
+        let mut exit = entry;
+        if let Some(e) = start {
+            nfa.elems.push(e);
+            let s = {
+                let i = nfa.elems.len() - 1;
+                push(&mut nfa, Step::Node(i))
+            };
+            link(&mut nfa, exit, s);
+            exit = s;
+        }
+        let lp = match bounds {
+            Some((min, max)) => {
+                let enter = push(&mut nfa, Step::Enter(min, max));
+                let lp = push(&mut nfa, Step::Pass);
+                let iter = push(&mut nfa, Step::Iter(max));
+                link(&mut nfa, exit, enter);
+                link(&mut nfa, enter, lp);
+                link(&mut nfa, lp, iter);
+                exit = iter;
+                Some((lp, min, max))
+            }
+            None => None,
+        };
+        for h in unit {
+            nfa.elems.push(h.edge);
+            let e = {
+                let i = nfa.elems.len() - 1;
+                push(&mut nfa, Step::Edge(i, h.dir))
+            };
+            nfa.elems.push(h.node);
+            let v = {
+                let i = nfa.elems.len() - 1;
+                push(&mut nfa, Step::Node(i))
+            };
+            link(&mut nfa, exit, e);
+            link(&mut nfa, e, v);
+            exit = v;
+        }
+        if let Some((lp, min, max)) = lp {
+            let next = push(&mut nfa, Step::Next(min, max.is_none()));
+            let leave = push(&mut nfa, Step::Leave(min));
+            link(&mut nfa, exit, next);
+            link(&mut nfa, next, lp);
+            link(&mut nfa, lp, leave);
+            exit = leave;
+        }
+        if let Some(e) = last {
+            nfa.elems.push(e);
+            let s = {
+                let i = nfa.elems.len() - 1;
+                push(&mut nfa, Step::Node(i))
+            };
+            link(&mut nfa, exit, s);
+            exit = s;
+        }
+        let acc = push(&mut nfa, Step::Accept);
+        link(&mut nfa, exit, acc);
+        nfa.start = entry;
+        nfa
+    }
+}
+
+/// One hop of [`Nfa::steps`]: the edge it moves along, in direction `dir` from the current node, and the node it
+/// reaches.
+pub struct StepHop {
+    pub edge: Elem,
+    pub dir: EdgeDir,
+    pub node: Elem,
 }

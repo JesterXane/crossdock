@@ -64,6 +64,7 @@ impl From<crossdb_jsonpath::PathError> for ExecError {
             code: e.code,
             sqlstate: e.sqlstate,
             message: e.message,
+            at: None,
         }
     }
 }
