@@ -1,0 +1,23 @@
+plan 1
+topology nested
+unit Zeta
+listen 127.0.0.1:9001
+router 127.0.0.1:8080
+peer alpha_1 127.0.0.1:9002
+peer beta 127.0.0.1:9003
+
+plan 1
+topology nested
+unit alpha_1
+listen 127.0.0.1:9002
+router 127.0.0.1:8080
+peer Zeta 127.0.0.1:9001
+peer beta 127.0.0.1:9003
+
+plan 1
+topology nested
+unit beta
+listen 127.0.0.1:9003
+router 127.0.0.1:8080
+peer Zeta 127.0.0.1:9001
+peer alpha_1 127.0.0.1:9002

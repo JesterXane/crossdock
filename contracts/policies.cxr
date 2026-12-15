@@ -1,0 +1,42 @@
+# The repo's resilience policies (resilience-policy/1): wiki ARCH-Resilience-Policy-Format. Every sync consume in a
+# service.cxd names one of them (arch-fitness). arch-policygen generates src/Crossdock.Resilience/Policies.g.cs and
+# arch/crates/arch-resilience/src/policies.rs from this file (decision 13).
+format: 1
+
+policies:
+  - name: standard
+    attempt-timeout: 1s
+    bulkhead:
+      max-concurrent: 25
+      max-wait: 0ms
+    breaker:
+      window: count 100
+      minimum-calls: 100
+      failure-rate: 50%
+      slow-call-rate: 100%
+      slow-call-duration: 60s
+      open-wait: 60s
+      half-open-calls: 10
+    retry:
+      max-attempts: 3
+      initial-backoff: 100ms
+      max-backoff: 1s
+      multiplier: 2
+      jitter: full
+    budget:
+      percent: 10%
+      min-per-second: 10
+      window: 10s
+  - name: outbox-publish
+    attempt-timeout: 1s
+    bulkhead:
+      max-concurrent: 25
+      max-wait: 0ms
+    breaker:
+      window: count 100
+      minimum-calls: 100
+      failure-rate: 50%
+      slow-call-rate: 100%
+      slow-call-duration: 60s
+      open-wait: 60s
+      half-open-calls: 10

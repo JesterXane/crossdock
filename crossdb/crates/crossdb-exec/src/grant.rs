@@ -21,11 +21,11 @@ pub trait MemoryBudget: Send + Sync {
 
 impl MemoryBudget for crossdb_buffer::BufferPool {
     fn reserve(&self, bytes: u64) -> bool {
-        crossdb_buffer::BufferPool::reserve(self, bytes).is_ok()
+        crossdb_buffer::pool::PoolCore::reserve(self, bytes).is_ok()
     }
 
     fn release(&self, bytes: u64) {
-        crossdb_buffer::BufferPool::release(self, bytes);
+        crossdb_buffer::pool::PoolCore::release(self, bytes);
     }
 }
 

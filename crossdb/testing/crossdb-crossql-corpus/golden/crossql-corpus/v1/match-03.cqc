@@ -1,217 +1,72 @@
 crossql-corpus 1
-# The MATCH, FOLLOW and REACH steps, USE and OPTIONAL (DB 46b, JAM-1057, decisions 24 and 25). GQL's path patterns
-# are gone; REACH's bounds, path selection and label expressions do their work. Each case with an id from match-01
-# or match-02 replaces that case, which is on the withdrawn list.
+# Unbounded quantifiers need a selective or restrictive path pattern (DB 18 decision 246, JAM-745).
 
-case match-step-equals-gql
-spec CrossDB-CrossQL-Reference#graphs
+case match-unbounded-needs-prefix
+spec CrossDB-CrossQL-Reference#path-patterns
 given supply-tables
 given supply-graph
-equiv gql-match-return
-expect valid
-VALUES (1 AS k)
-|> MATCH ON supply NODE c IS Customer
-|> FOLLOW OUT SHIPS_TO TO w IS Warehouse
-|> SELECT c.name AS name, w.city AS city
-|> ORDER BY name, city
+expect error 42601 CQ-GRAPH-0009 2:19-2:34
+USE supply
+MATCH (c:Customer)-[:SHIPS_TO]->+(w)
+RETURN c.name AS name
 ====
 
-case match-correlated
-spec CrossDB-CrossQL-Reference#graphs
+case match-unbounded-all-is-not-selective
+spec CrossDB-CrossQL-Reference#path-patterns
 given supply-tables
 given supply-graph
-given customer-orders
-expect valid
-FROM customer_orders AS o
-|> WHERE o.status = 'late'
-|> MATCH ON supply NODE c IS Customer WHERE c.id = o.customer_id
-|> FOLLOW OUT SHIPS_TO TO w IS Warehouse
-|> SELECT o.id, w.city
-|> ORDER BY o.id, w.city
-----
-order exact
-column id BIGINT
-column city TEXT
-row 500, 'Leeds'
-row 502, 'Leeds'
-row 502, 'York'
+expect error 42601 CQ-GRAPH-0009 2:23-2:38
+USE supply
+MATCH ALL (c:Customer)-[:SHIPS_TO]->*(w)
+RETURN c.name AS name
 ====
 
-case match-output-columns
-spec CrossDB-CrossQL-Reference#result-model
-given supply-tables
-given supply-graph
-given customer-orders
-expect valid
-FROM customer_orders AS o
-|> WHERE o.id = 500
-|> MATCH ON supply NODE c IS Customer WHERE c.id = o.customer_id
-|> FOLLOW OUT SHIPS_TO AS e TO w
-|> SELECT o.id, c, e, w
-----
-order exact
-column id BIGINT
-column c NODE graph=supply labels=Customer
-column e EDGE graph=supply labels=SHIPS_TO
-column w NODE graph=supply
-row 500, NODE(supply, Customer, 'C-88'), EDGE(supply, SHIPS_TO, 1), NODE(supply, Warehouse, 'W-02')
-====
-
-case match-no-match-drops-row
-spec CrossDB-CrossQL-Reference#graphs
+case match-unbounded-any-shortest
+spec CrossDB-CrossQL-Reference#path-patterns
 given supply-tables
 given supply-graph
 expect valid
-VALUES ('C-88' AS cid), ('C-00')
-|> MATCH ON supply NODE c IS Customer WHERE c.id = cid
-|> SELECT cid
-----
-order exact
-column cid TEXT
-row 'C-88'
+USE supply
+MATCH ANY SHORTEST (c:Customer)-[:SHIPS_TO]->+(w)
+RETURN c.name AS name
 ====
 
-case match-optional-keeps-row
-spec CrossDB-CrossQL-Reference#graphs
+case match-unbounded-trail
+spec CrossDB-CrossQL-Reference#path-patterns
 given supply-tables
 given supply-graph
 expect valid
-VALUES ('C-88' AS cid), ('C-00')
-|> OPTIONAL MATCH ON supply NODE c IS Customer WHERE c.id = cid
-|> SELECT cid, c
-|> ORDER BY cid
-----
-order exact
-column cid TEXT
-column c NODE graph=supply labels=Customer
-row 'C-00', NULL
-row 'C-88', NODE(supply, Customer, 'C-88')
+USE supply
+MATCH TRAIL (c:Customer)-[:SHIPS_TO]->{1,}(w)
+RETURN c.name AS name
 ====
 
-case match-use-sets-graph
-spec CrossDB-CrossQL-Reference#graphs
-given supply-tables
-given supply-graph
-equiv match-step-equals-gql
-expect valid
-VALUES (1 AS k)
-|> USE supply
-|> MATCH NODE c IS Customer
-|> FOLLOW OUT SHIPS_TO TO w IS Warehouse
-|> SELECT c.name AS name, w.city AS city
-|> ORDER BY name, city
-====
-
-case match-name-clash
-spec CrossDB-CrossQL-Reference#name-resolution
-given supply-tables
-given supply-graph
-given customer-orders
-expect error 42712 CQ-GRAPH-0005 2:25-2:26
-FROM customer_orders AS o
-|> MATCH ON supply NODE o IS Customer WHERE o.id = o.customer_id
-====
-
-case match-no-graph
-spec CrossDB-CrossQL-Reference#graphs
-given supply-tables
-given supply-graph
-expect error 42704 CQ-GRAPH-0002 2:4-2:28
-VALUES (1 AS k)
-|> MATCH NODE c IS Customer
-====
-
-case match-unknown-graph
-spec CrossDB-CrossQL-Reference#graphs
-expect error 42704 CQ-GRAPH-0001 2:13-2:20
-VALUES (1 AS k)
-|> MATCH ON nograph NODE c
-====
-
-case match-simplified-equals-full
-spec CrossDB-CrossQL-Reference#graphs
-given supply-tables
-given supply-graph
-equiv gql-match-return
-expect valid
-MATCH ON supply NODE c IS Customer
-|> REACH OUT SHIPS_TO 1 TIMES TO w IS Warehouse
-|> SELECT c.name AS name, w.city AS city
-|> ORDER BY name, city
-====
-
-case match-simplified-override-and-quantifier
-spec CrossDB-CrossQL-Reference#graphs
+case match-unbounded-restrictive-group
+spec CrossDB-CrossQL-Reference#path-patterns
 given supply-tables
 given supply-graph
 expect valid
-MATCH ON supply NODE c IS Customer
-|> REACH EITHER SHIPS_TO 1 TO 2 TIMES TO w
-|> SELECT c.name AS name
+USE supply
+MATCH (c:Customer)(ACYCLIC (a)-[:SHIPS_TO]->+(b))(w)
+RETURN c.name AS name
 ====
 
-case match-simplified-negated-group
-spec CrossDB-CrossQL-Reference#graphs
+case match-unbounded-repeated-group
+spec CrossDB-CrossQL-Reference#path-patterns
+given supply-tables
+given supply-graph
+expect error 42601 CQ-GRAPH-0009 2:19-2:50
+USE supply
+MATCH (c:Customer)(ACYCLIC (a)-[:SHIPS_TO]->(b))*(w)
+RETURN c.name AS name
+====
+
+case match-unbounded-keep
+spec CrossDB-CrossQL-Reference#path-patterns
 given supply-tables
 given supply-graph
 expect valid
-MATCH ON supply NODE c IS Customer
-|> FOLLOW OUT NOT (SHIPS_TO OR OWNS) TO w
-|> SELECT c.name AS name
-====
-
-case match-simplified-bad-override
-spec CrossDB-CrossQL-Reference#graphs
-given supply-tables
-given supply-graph
-expect error 42601 CQ-SYN-0001 2:11-2:12
-MATCH ON supply NODE c IS Customer
-|> FOLLOW -/ SHIPS_TO /-> TO w
-====
-
-case match-simplified-bad-conjunction
-spec CrossDB-CrossQL-Reference#graphs
-given supply-tables
-given supply-graph
-expect error 42601 CQ-LEX-0003 2:24-2:25
-MATCH ON supply NODE c IS Customer
-|> FOLLOW OUT SHIPS_TO & OWNS TO w
-====
-
-case match-union-mix
-spec CrossDB-CrossQL-Reference#graphs
-given supply-tables
-given supply-graph
-expect error 42601 CQ-SYN-0001 2:24-2:25
-MATCH ON supply NODE c IS Customer
-|> FOLLOW OUT SHIPS_TO | OWNS TO w
-====
-
-case match-quantifier-bounds
-spec CrossDB-CrossQL-Reference#graphs
-given supply-tables
-given supply-graph
-expect error 42601 CQ-GRAPH-0008 2:23-2:35
-MATCH ON supply NODE c IS Customer
-|> REACH OUT SHIPS_TO 3 TO 1 TIMES TO w
-====
-
-case match-shortest-without-count
-spec CrossDB-CrossQL-Reference#graphs
-given supply-tables
-given supply-graph
-expect valid
-MATCH ON supply NODE c IS Customer
-|> REACH SHORTEST PATH OUT SHIPS_TO 1 TO 3 TIMES TO w IS Warehouse
-|> SELECT c.name AS name
-====
-
-case match-path-count-parameter
-spec CrossDB-CrossQL-Reference#graphs
-given supply-tables
-given supply-graph
-expect valid
-MATCH ON supply NODE c IS Customer
-|> REACH ANY $k PATHS OUT SHIPS_TO 1 TIMES TO w IS Warehouse
-|> SELECT c.name AS name
+USE supply
+MATCH (c:Customer)-[:SHIPS_TO]->+(w) KEEP ANY
+RETURN c.name AS name
 ====

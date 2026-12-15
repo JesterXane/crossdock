@@ -12,6 +12,7 @@ libraries:
   - wire
   - infrastructure
   - eventing
+  - resilience
 
 stores:
   - relational: messaging

@@ -1,0 +1,18 @@
+# Topology manifest (format 1): wiki ARCH-Topology-Format
+format: 1
+name: full-split
+
+router:
+  listen: 127.0.0.1:8080
+
+units:
+  - service: pim
+    listen: 127.0.0.1:8101
+    data: data/pim
+    routes:
+      - /api/pim
+  - service: messaging
+    listen: 127.0.0.1:8102
+    data: data/messaging
+  - service: orders
+    listen: 127.0.0.1:8103

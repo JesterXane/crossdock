@@ -9,7 +9,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 
 namespace Crossdock.Pim.Tests;
 
-/// <summary>Starts the real app (Crossdock.App) on a temporary database file; startup migrates it and loads the seed.</summary>
+/// <summary>Starts the real PIM host (src/Hosts/Crossdock.Pim.Host) on a temporary database file; startup migrates it and loads the seed.</summary>
 public sealed class PimApiFactory : WebApplicationFactory<Program>
 {
     public string DatabasePath { get; } = TempDatabase.NewPath();
@@ -133,7 +133,7 @@ public class PimApiTests(PimApiFactory factory) : IClassFixture<PimApiFactory>
     [Fact]
     public async Task The_OpenAPI_document_lists_the_PIM_endpoints()
     {
-        var document = await _client.GetStringAsync("/openapi/v1.json");
+        var document = await _client.GetStringAsync("/api/pim/openapi/v1.json");
 
         Assert.Contains("/api/pim/v1/items/{id}/conversions", document);
         Assert.Contains("/api/pim/v1/items/by-sku/{sku}", document);

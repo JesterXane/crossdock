@@ -1,0 +1,1 @@
+sample.Holder { page: Page { items: [Money { amount: 2.0000, currency_code: "EUR" }], next_cursor: "n" }, pair: Pair { first: 7, second: ["x"] } }

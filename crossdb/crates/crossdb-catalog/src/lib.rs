@@ -16,11 +16,11 @@ pub mod object;
 
 use std::sync::Arc;
 
-pub use memory::{CatalogError, MemoryCatalog};
+pub use memory::{CatalogError, JsonSchemaCompiler, MemoryCatalog};
 pub use name::{Ident, Name};
 pub use object::{
-    Check, Column, ElementTable, Endpoint, ForeignKey, Generated, Index, Key, Label, Property,
-    PropertyGraph, QueryPath, Rule5, Table,
+    Check, Column, ElementTable, Endpoint, ForeignKey, Generated, Index, IndexKind, JsonSchema,
+    Key, Label, PathPart, Property, PropertyGraph, QueryPath, Rule5, Table, TableModel,
 };
 
 /// What the binder reads from a catalog. Every method is a lookup by name; nothing changes the catalog.
@@ -34,9 +34,14 @@ pub trait Catalog {
     fn index(&self, name: &Name) -> Option<Arc<Index>>;
     /// The property graph with this name.
     fn graph(&self, name: &Name) -> Option<Arc<PropertyGraph>>;
+    /// The graph ID of the property graph with this name: what its `NODE` and `EDGE` values carry (DB 18 decision
+    /// 243). It is never 0 and never reused while the catalog lives.
+    fn graph_id(&self, name: &Name) -> Option<u64>;
     /// The indexes on the table with this name, in the order they were created.
     fn indexes_on(&self, table: &Name) -> Vec<Arc<Index>>;
     /// The other tables with a foreign key that references the table with this name, in the order they were
     /// created (a table whose foreign key references itself is not listed).
     fn referencing(&self, table: &Name) -> Vec<Arc<Table>>;
+    /// The JSON Schema registered with this `$id` (compared exactly, as a URI).
+    fn json_schema(&self, id: &str) -> Option<Arc<JsonSchema>>;
 }

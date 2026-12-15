@@ -1,0 +1,8 @@
+package stream_word 1.0.0
+owner crossdock-core
+  doc "`stream` is still an identifier everywhere but before a streamed type."
+record Flow
+  field 1 stream text
+service Streams
+  method stream -> Flow
+    param 1 stream text

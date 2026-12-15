@@ -9,7 +9,7 @@ use crossdb_types::ty::Type;
 use crate::auth::{Authorizer, authorize};
 use crate::binder::{Session, bind_statement};
 use crate::bound::{Kind, Statement};
-use crate::error::{BindError, Code};
+use crate::error::BindError;
 
 /// The first error of a script: from the parser, or from the binder.
 #[derive(Debug, Clone, PartialEq)]
@@ -67,7 +67,7 @@ pub fn bind_script(
                 Err(crossdb_catalog::CatalogError::Depended { .. }) => {}
                 Err(e) => {
                     return Err(ScriptError::Bind(BindError::new(
-                        Code::Ddl0001,
+                        crate::apply::code_of(&e),
                         bound.span,
                         format!("the catalog refused the change: {e}"),
                     )));

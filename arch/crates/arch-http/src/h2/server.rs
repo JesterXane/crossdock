@@ -13,7 +13,7 @@ use super::{
 use crate::body::{Body, BodyError, BodySource};
 use crate::hpack::{Decoder, Encoder};
 use crate::io::{Reader, Writer};
-use crate::local::{LocalBoxFuture, Notify, Shutdown, race};
+use crate::local::{Either, LocalBoxFuture, Notify, Shutdown, race};
 use crate::{Headers, ProtocolError, Request, Response, ServerConfig, Version, is_tchar};
 use crossdb_rt::{JoinHandle, Runtime};
 use std::cell::RefCell;
@@ -33,6 +33,8 @@ struct Stream {
     recv_window: i64,
     received: u64,
     content_length: Option<u64>,
+    /// The request's content limit (`ServerConfig::body_limit_for`).
+    limit: u64,
     send_window: i64,
     reset: bool,
 }
@@ -245,7 +247,47 @@ async fn until(notify: &Rc<Notify>, mut cond: impl FnMut() -> bool) {
     }
 }
 
-/// Sends a response on stream `id`, within the flow-control windows.
+/// Whether stream `id` can no longer be answered: the connection is gone, or the stream was reset or removed.
+fn gone(shared: &Shared, id: u32) -> bool {
+    let st = shared.borrow();
+    st.dead || st.streams.get(&id).is_none_or(|s| s.reset)
+}
+
+/// The fields of a response's header or trailer section that HTTP/2 may carry: connection-specific fields (§8.2.2)
+/// and the ones the server sets itself are left out, and so are pseudo-header fields in trailers (§8.1).
+fn sendable(name: &str, trailer: bool) -> bool {
+    !(matches!(
+        name,
+        "connection"
+            | "keep-alive"
+            | "transfer-encoding"
+            | "upgrade"
+            | "proxy-connection"
+            | "date"
+            | "content-length"
+    ) || (trailer && name.starts_with(':')))
+}
+
+/// Queues a header block (a response's headers or its trailers) on stream `id`, unless the stream is gone.
+fn queue_block(shared: &Shared, id: u32, fields: &[(Vec<u8>, Vec<u8>)], end_stream: bool) -> bool {
+    let mut st = shared.borrow_mut();
+    if st.dead || st.streams.get(&id).is_none_or(|s| s.reset) {
+        return false;
+    }
+    let mut block = Vec::new();
+    st.encoder.encode(
+        fields.iter().map(|(n, v)| (n.as_slice(), v.as_slice())),
+        &mut block,
+    );
+    let mut out = Vec::new();
+    headers(&mut out, id, &block, end_stream, st.peer_max_frame);
+    st.push(out);
+    true
+}
+
+/// Sends a response on stream `id`, within the flow-control windows. A body that ends with trailers ends the stream
+/// with a HEADERS frame holding them (§8.1; JAM-674 decision 39). If the stream is reset or the connection dies
+/// while the body is awaited, the body is dropped (decision 40).
 async fn respond(
     shared: &Shared,
     notify: &Rc<Notify>,
@@ -256,48 +298,33 @@ async fn respond(
 ) {
     let no_body_status = resp.status < 200 || resp.status == 204 || resp.status == 304;
     let len = resp.body.len();
-    let body = !(head_only || no_body_status || len == Some(0));
+    let trailers_known = resp.body.has_trailers();
+    let body = !(head_only || no_body_status || (len == Some(0) && !trailers_known));
     let status = resp.status.to_string();
     let mut fields: Vec<(Vec<u8>, Vec<u8>)> = vec![(b":status".to_vec(), status.into_bytes())];
     for (n, v) in resp.headers.iter() {
-        if matches!(
-            n,
-            "connection"
-                | "keep-alive"
-                | "transfer-encoding"
-                | "upgrade"
-                | "proxy-connection"
-                | "date"
-                | "content-length"
-        ) {
-            continue;
+        if sendable(n, false) {
+            fields.push((n.as_bytes().to_vec(), v.to_vec()));
         }
-        fields.push((n.as_bytes().to_vec(), v.to_vec()));
     }
     fields.push((b"date".to_vec(), date.into_bytes()));
     if let (Some(n), false) = (len, no_body_status) {
         fields.push((b"content-length".to_vec(), n.to_string().into_bytes()));
     }
-    {
-        let mut st = shared.borrow_mut();
-        if st.dead || st.streams.get(&id).is_none_or(|s| s.reset) {
-            return;
-        }
-        let mut block = Vec::new();
-        st.encoder.encode(
-            fields.iter().map(|(n, v)| (n.as_slice(), v.as_slice())),
-            &mut block,
-        );
-        let mut out = Vec::new();
-        headers(&mut out, id, &block, !body, st.peer_max_frame);
-        st.push(out);
+    if !queue_block(shared, id, &fields, !body) {
+        return;
     }
     notify.notify();
     if !body {
         return;
     }
     let mut ended = false;
-    while let Some(piece) = resp.body.chunk().await {
+    loop {
+        let next = match race(resp.body.chunk(), until(notify, || gone(shared, id))).await {
+            Either::Left(next) => next,
+            Either::Right(()) => return,
+        };
+        let Some(piece) = next else { break };
         let piece = match piece {
             Ok(p) => p,
             Err(_) => {
@@ -306,7 +333,7 @@ async fn respond(
                 return;
             }
         };
-        let last = !resp.body.is_stream();
+        let last = !resp.body.is_stream() && !trailers_known;
         let mut at = 0;
         while at < piece.len() || (last && piece.is_empty() && !ended) {
             let mut n = 0;
@@ -354,19 +381,35 @@ async fn respond(
                 break;
             }
         }
+        if ended {
+            break;
+        }
     }
     if !ended {
-        let mut st = shared.borrow_mut();
-        if !st.dead && st.streams.get(&id).is_some_and(|s| !s.reset) {
-            let mut out = Vec::new();
-            frame(&mut out, kind::DATA, flag::END_STREAM, id, &[]);
-            st.push(out);
+        match resp.body.trailers() {
+            Some(t) => {
+                let fields: Vec<(Vec<u8>, Vec<u8>)> = t
+                    .iter()
+                    .filter(|(n, _)| sendable(n, true))
+                    .map(|(n, v)| (n.as_bytes().to_vec(), v.to_vec()))
+                    .collect();
+                queue_block(shared, id, &fields, true);
+            }
+            None => {
+                let mut st = shared.borrow_mut();
+                if !st.dead && st.streams.get(&id).is_some_and(|s| !s.reset) {
+                    let mut out = Vec::new();
+                    frame(&mut out, kind::DATA, flag::END_STREAM, id, &[]);
+                    st.push(out);
+                }
+            }
         }
-        drop(st);
         notify.notify();
     }
 }
 
+/// Runs the handler for stream `id` and sends its response. If the client resets the stream first, the handler's
+/// future is dropped (JAM-674 decision 40); a connection that dies drops it too, when its tasks are aborted.
 async fn run_stream(
     shared: Shared,
     notify: Rc<Notify>,
@@ -376,11 +419,16 @@ async fn run_stream(
     head_only: bool,
 ) {
     let resp = match req {
-        Ok(req) => (cfg.handler)(req).await,
-        Err(e) => (cfg.errors)(&e),
+        Ok(req) => match race((cfg.handler)(req), until(&notify, || gone(&shared, id))).await {
+            Either::Left(resp) => Some(resp),
+            Either::Right(()) => None,
+        },
+        Err(e) => Some((cfg.errors)(&e)),
     };
-    let date = crate::date::imf_fixdate((cfg.wall_secs)());
-    respond(&shared, &notify, id, resp, head_only, date).await;
+    if let Some(resp) = resp {
+        let date = crate::date::imf_fixdate((cfg.wall_secs)());
+        respond(&shared, &notify, id, resp, head_only, date).await;
+    }
     let mut st = shared.borrow_mut();
     if let Some(s) = st.streams.get(&id) {
         if !s.recv_done && !s.reset {
@@ -489,10 +537,11 @@ impl<R: Runtime> Ctx<R> {
                 if h.stream > self.last_stream {
                     return Err(code::PROTOCOL_ERROR);
                 }
+                let error = u32::from_be_bytes([p[0], p[1], p[2], p[3]]);
                 if let Some(s) = self.shared.borrow_mut().streams.get_mut(&h.stream) {
                     s.reset = true;
                     s.recv_done = true;
-                    s.recv_err.get_or_insert(BodyError::Incomplete);
+                    s.recv_err.get_or_insert(BodyError::Reset(error));
                 }
                 Ok(())
             }
@@ -624,7 +673,6 @@ impl<R: Runtime> Ctx<R> {
         }
         let data = unpad(h.flags, p).ok_or(code::PROTOCOL_ERROR)?;
         let pad = p.len() - data.len();
-        let limit = self.cfg.limits.body_bytes;
         let s = match st.streams.get_mut(&h.stream) {
             Some(s) if !s.recv_done => s,
             Some(_) => {
@@ -644,6 +692,7 @@ impl<R: Runtime> Ctx<R> {
             return Err(code::FLOW_CONTROL_ERROR);
         }
         s.received += data.len() as u64;
+        let limit = s.limit;
         let mut malformed = s.content_length.is_some_and(|cl| s.received > cl);
         let mut keep = 0;
         if !malformed {
@@ -726,26 +775,28 @@ impl<R: Runtime> Ctx<R> {
         } else {
             match validate(decoded.fields) {
                 Err(()) => Err(Ok(())),
-                Ok(p) => match content_length(&p.headers) {
-                    Err(()) => Err(Ok(())),
-                    Ok(Some(n)) if n > limits.body_bytes => {
-                        Err(Err(ProtocolError::PayloadTooLarge {
-                            limit: limits.body_bytes,
-                        }))
+                Ok(p) => {
+                    let path = p.path.split_once('?').map_or(p.path.as_str(), |(a, _)| a);
+                    let limit = self.cfg.body_limit_for(&p.method, path, &p.headers);
+                    match content_length(&p.headers) {
+                        Err(()) => Err(Ok(())),
+                        Ok(Some(n)) if n > limit => {
+                            Err(Err(ProtocolError::PayloadTooLarge { limit }))
+                        }
+                        Ok(Some(n)) if end_stream && n != 0 => Err(Ok(())),
+                        Ok(cl) => Ok((p, cl, limit)),
                     }
-                    Ok(Some(n)) if end_stream && n != 0 => Err(Ok(())),
-                    Ok(cl) => Ok((p, cl)),
-                },
+                }
             }
         };
-        let (req, cl) = match req {
+        let (req, cl, limit) = match req {
             // Malformed: a stream error (§8.1.1).
             Err(Ok(())) => {
                 st.control(|b| rst_stream(b, id, code::PROTOCOL_ERROR));
                 return Ok(());
             }
-            Err(Err(e)) => (Err(e), None),
-            Ok((p, cl)) => (Ok(p), cl),
+            Err(Err(e)) => (Err(e), None, limits.body_bytes),
+            Ok((p, cl, limit)) => (Ok(p), cl, limit),
         };
         st.streams.insert(
             id,
@@ -756,6 +807,7 @@ impl<R: Runtime> Ctx<R> {
                 recv_window: local_initial,
                 received: 0,
                 content_length: cl,
+                limit,
                 send_window: peer_initial,
                 reset: false,
             },

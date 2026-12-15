@@ -1,0 +1,64 @@
+crossql-corpus 1
+# Path indexes (CREATE INDEX ... (doc PATH '...' AS type)) and inverted indexes (CREATE INVERTED INDEX), DB 18
+# decisions 278 to 285 (JAM-745).
+
+case path-index
+spec CrossDB-CrossQL-Reference#path-and-inverted-indexes
+expect valid
+CREATE TABLE orders (id BIGINT PRIMARY KEY, doc DOCUMENT);
+CREATE INDEX orders_sku ON orders (doc PATH '$.lines[*].sku' AS TEXT, id DESC);
+INSERT INTO orders VALUES (1, JSON('{"lines":[{"sku":"A-1"},{"sku":"B-2"}]}'));
+SELECT id FROM orders
+----
+order any
+column id BIGINT
+row 1
+====
+
+case inverted-index
+spec CrossDB-CrossQL-Reference#path-and-inverted-indexes
+expect valid
+CREATE TABLE orders (id BIGINT PRIMARY KEY, doc JSON);
+CREATE INVERTED INDEX IF NOT EXISTS orders_doc ON orders (doc);
+INSERT INTO orders VALUES (1, CAST('{"status":"open"}' AS JSON));
+SELECT id FROM orders
+----
+order any
+column id BIGINT
+row 1
+====
+
+case path-index-needs-a-document-column
+spec CrossDB-CrossQL-Reference#path-and-inverted-indexes
+expect error 42P16 CQ-DDL-0012 2:37-2:41
+CREATE TABLE orders (id BIGINT PRIMARY KEY, note TEXT);
+CREATE INDEX orders_note ON orders (note PATH '$.a' AS TEXT)
+====
+
+case inverted-index-needs-a-document-column
+spec CrossDB-CrossQL-Reference#path-and-inverted-indexes
+expect error 42P16 CQ-DDL-0012 2:46-2:50
+CREATE TABLE orders (id BIGINT PRIMARY KEY, note TEXT);
+CREATE INVERTED INDEX orders_note ON orders (note)
+====
+
+case path-index-has-one-path-part
+spec CrossDB-CrossQL-Reference#path-and-inverted-indexes
+expect error 42P16 CQ-DDL-0012 2:69-2:74
+CREATE TABLE orders (id BIGINT PRIMARY KEY, doc DOCUMENT);
+CREATE INDEX orders_two ON orders (doc PATH '$.a' AS TEXT, doc PATH '$.b' AS TEXT)
+====
+
+case path-index-needs-a-keyable-type
+spec CrossDB-CrossQL-Reference#path-and-inverted-indexes
+expect error 42P16 CQ-DDL-0012 2:43-2:48
+CREATE TABLE orders (id BIGINT PRIMARY KEY, doc DOCUMENT);
+CREATE INDEX orders_a ON orders (doc PATH '$.a' AS JSON)
+====
+
+case path-index-path-is-checked-at-bind
+spec CrossDB-CrossQL-Reference#path-and-inverted-indexes
+expect error 42601 CQ-JSON-0003 2:43-2:49
+CREATE TABLE orders (id BIGINT PRIMARY KEY, doc DOCUMENT);
+CREATE INDEX orders_a ON orders (doc PATH '$.a[' AS TEXT)
+====

@@ -1,8 +1,4 @@
-follow-either.cxplan len=1553 xxh64=5c71577db926a8d4
-follow-in.cxplan len=1409 xxh64=37f4092c97363463
-follow-out.cxplan len=1408 xxh64=4c27b9e692af06a5
-node-scan-refused.cxplan len=1120 xxh64=c0fd286e4c2f7c44
-node-scan-seek.cxplan len=1166 xxh64=510843315cff6218
-reach.cxplan len=1406 xxh64=fe43e7f4cf27ab4c
-analyze-index-nested-loop-join.cxplan len=954 xxh64=4c700a2669957f3a
-analyze-never-executed.cxplan len=859 xxh64=9b6e796533af0490
+inverted-lax.cxplan len=1171 xxh64=fb8f4cd3fb6a77f7
+inverted-strict-range.cxplan len=863 xxh64=009700fc4df9822e
+path-index-exists.cxplan len=842 xxh64=42746f64bc9fc694
+path-index-value-range.cxplan len=1039 xxh64=98557df3e06aee70

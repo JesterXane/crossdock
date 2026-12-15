@@ -18,8 +18,8 @@ use crossdb_ir::graph::{EdgeDir, Element, LabelExpr, PathTerm};
 use crossdb_ir::op::{Direction, Hop, JoinKind, QName, RepeatUnit};
 use crossdb_ir::{ColId, ColSet, Expr, ExprId, Func, Ir, NodeId, Op};
 
-use crate::access::{Chosen, Usable, candidates, choose, conjuncts};
-use crate::plan::{Access, Method, Plan, PlanId, PlanNode, PlanOp, ScanCheck};
+use crate::access::{Chosen, Usable, choose, conjuncts, plain_candidates};
+use crate::plan::{Access, Method, Plan, PlanGraph, PlanId, PlanNode, PlanOp, ScanCheck};
 
 /// One column of an [`Order`]: the column, compared under its collation, in a direction with a NULL placement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +124,7 @@ fn plan_limited(ir: &Ir, catalog: &dyn Catalog, limit: usize) -> Result<Plan, Pl
         plan: Plan::default(),
         orders: Vec::new(),
         limit,
+        scan_path: (0, false),
     };
     let roots = ir
         .returns()
@@ -206,6 +207,8 @@ struct Builder<'a> {
     orders: Vec<Order>,
     /// [`MAX_PLAN_NODES`], or less in a test.
     limit: usize,
+    /// The path pattern a `Match`'s element scans are pushed for, and whether it is read reversed.
+    scan_path: (usize, bool),
 }
 
 fn catalog_name(q: &QName) -> Name {
@@ -480,19 +483,18 @@ impl Builder<'_> {
     ) -> Result<Option<Access>, PlanError> {
         let (t, pos) = self.scan_positions(n)?;
         let indexes = self.cat.indexes_on(&t.name);
-        for cand in candidates(&t, &indexes) {
-            let order = self.index_order(n, &pos, &cand.columns);
+        for (cand, columns) in plain_candidates(&t, &indexes) {
+            let order = self.index_order(n, &pos, &columns);
             if order.len() >= want.len() && order[..want.len()] == *want {
                 let mut a = access.clone();
                 a.method = Method::IndexScan;
                 a.index = Some(cand.label.clone());
-                a.seek_names = cand
-                    .columns
+                a.seek_names = columns
                     .iter()
                     .map(|c| t.columns[*c].name.text.clone())
                     .collect();
-                a.seek_columns = cand.columns.clone();
-                a.index_columns = cand.columns;
+                a.seek_columns = columns.clone();
+                a.index_columns = columns;
                 return Ok(Some(a));
             }
         }
@@ -535,9 +537,9 @@ impl Builder<'_> {
                         break vec![self.index_order(n, &pos, &access.index_columns)];
                     }
                     let indexes = self.cat.indexes_on(&t.name);
-                    break candidates(&t, &indexes)
+                    break plain_candidates(&t, &indexes)
                         .iter()
-                        .map(|cand| self.index_order(n, &pos, &cand.columns))
+                        .map(|(_, columns)| self.index_order(n, &pos, columns))
                         .collect();
                 }
                 _ => break Vec::new(),
@@ -911,18 +913,17 @@ impl Builder<'_> {
             ins.push(self.walk(input, c.into(ir, input))?);
             known = known.union(&outputs(ir, input));
         }
-        let g = self
-            .cat
-            .graph(&catalog_name(graph))
-            .ok_or_else(|| internal(format!("the catalog has no graph {graph}")))?;
+        let g = self.keep_graph(graph)?;
         let mut match_conjs = Vec::new();
         if let Some(f) = filter {
             conjuncts(ir, *f, &mut match_conjs);
         }
-        for p in pattern {
+        for (path_index, p) in pattern.iter().enumerate() {
             let mut items = Vec::new();
             flatten(&p.term, &mut items, &mut match_conjs);
-            if self.reverse(&g, &items, &match_conjs, &known)? {
+            let reversed = self.reverse(&g, &items, &match_conjs, &known)?;
+            self.scan_path.1 = reversed;
+            if reversed {
                 items.reverse();
                 for it in &mut items {
                     if let Item::Edge(_, d) = it {
@@ -936,6 +937,7 @@ impl Builder<'_> {
                     }
                 }
             }
+            self.scan_path.0 = path_index;
             self.items(n, &g, &items, Prev::Start, &match_conjs, &known, &mut ins)?;
         }
         self.push(PlanOp::Logical(n), ins)
@@ -1180,6 +1182,7 @@ impl Builder<'_> {
         n: NodeId,
         e: &Element,
         access: Access,
+        start: bool,
         ins: &mut Vec<PlanId>,
     ) -> Result<(), PlanError> {
         let id = self.push(
@@ -1187,6 +1190,9 @@ impl Builder<'_> {
                 ir: n,
                 element: e.col,
                 access,
+                path: self.scan_path.0,
+                start,
+                reversed: self.scan_path.1,
             },
             Vec::new(),
         )?;
@@ -1214,7 +1220,7 @@ impl Builder<'_> {
                             Prev::Node | Prev::Edge => &et.key,
                         };
                         let a = self.element_access(et, e, conjs, known, implicit)?;
-                        self.element_scan(n, e, a.access, ins)?;
+                        self.element_scan(n, e, a.access, matches!(prev, Prev::Start), ins)?;
                     }
                     Prev::Node
                 }
@@ -1231,7 +1237,7 @@ impl Builder<'_> {
                         };
                         for cols in ends {
                             let a = self.element_access(et, e, conjs, known, cols)?;
-                            self.element_scan(n, e, a.access, ins)?;
+                            self.element_scan(n, e, a.access, matches!(prev, Prev::Start), ins)?;
                         }
                     }
                     Prev::Edge

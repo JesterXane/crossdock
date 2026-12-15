@@ -1,0 +1,18 @@
+[package]
+name = "arch-wire-compile-sample"
+description = "The contract code generated from the rpc/v1 golden sample.cxi, as the crate contract-sample, for arch-wire-compile (ARCH 7, JAM-674; decision 32)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "test"
+
+[lib]
+doctest = false
+
+[dependencies]
+crossdb-types = { path = "../../../crossdb/crates/crossdb-types" }
+contract-kernel = { package = "arch-wire-compile-kernel", path = "../arch-wire-compile-kernel" }

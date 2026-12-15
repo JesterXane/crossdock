@@ -65,7 +65,8 @@ pub enum Value {
     Any(AnyValue),
 }
 
-/// A graph element's identity: graph ID, label ID and the element's key (`row-key/1` bytes of its key columns).
+/// A graph element's identity: graph ID, element table ID (the field `label`: the element table's position in the
+/// graph, vertex tables first; DB 18 decision 243) and the element's key (`row-key/1` bytes of its key columns).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct GraphElement {
     pub graph: u64,

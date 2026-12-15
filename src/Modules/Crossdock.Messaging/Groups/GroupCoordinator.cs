@@ -20,7 +20,7 @@ namespace Crossdock.Messaging.Groups;
 /// consumer lag of every group, and consumed retention for queues. Internal to the module; no Contracts type and no HTTP.
 /// </summary>
 internal sealed partial class GroupCoordinator(
-    MessageBroker topics, ExchangeBroker exchanges, OffsetsStore offsets, IServiceScopeFactory scopes, IRetryJitter jitter, DeadLetterQueues deadLetters,
+    MessageBroker topics, ExchangeBroker exchanges, OffsetsStore offsets, IServiceScopeFactory scopes, Crossdock.Resilience.IJitterSource jitter, DeadLetterQueues deadLetters,
     DeadLetterAuditSink audit, TimeProvider time, RequestReply.RequestReplyBroker requests, ILoggerFactory loggers, ILogger<GroupCoordinator> logger)
 {
     private readonly GroupServices _services = new(offsets, exchanges, jitter, deadLetters, audit, time, topics, requests);

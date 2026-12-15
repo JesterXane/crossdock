@@ -1,0 +1,12 @@
+# Cancel during a retry wait.
+resilience-vectors: 1
+policy: retries
+seed: 23
+
+0 start a
+  attempt a 1
+1 end a 1 UNAVAILABLE
+  wait a 4
+2 cancel a
+  done a CANCELLED
+50 tick

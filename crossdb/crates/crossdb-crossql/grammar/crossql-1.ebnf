@@ -134,6 +134,7 @@ PipeOperator ::= 'SELECT' SetQuantifier? SelectList
                | PipeSetOperation
                | 'ORDER' 'BY' SortSpecification (',' SortSpecification)*
                | 'LIMIT' Expr ('OFFSET' Expr)?
+               | 'VERSIONS' Expr
                | 'TABLESAMPLE' Identifier '(' Expr ('PERCENT' | 'ROWS')? ')' ('REPEATABLE' '(' Expr ')')?
                | 'WITH' CommonTable (',' CommonTable)*
                | 'PIVOT' '(' PivotAggregate (',' PivotAggregate)* 'FOR' Additive 'IN' '(' PivotValue (',' PivotValue)* ')' ')' Alias?
@@ -148,7 +149,7 @@ PipeOperator ::= 'SELECT' SetQuantifier? SelectList
                | 'TEE' (Subpipeline (',' Subpipeline)*)?
                | 'FORK' Subpipeline (',' Subpipeline)*
                | 'FINISH'
-               | 'CREATE' CreateTableHead ('(' TableElement (',' TableElement)* ')')? OnCommit?
+               | 'CREATE' CreateTableHead ('(' TableElement (',' TableElement)* ')')? TableOptions? OnCommit?
                | 'EXPORT' 'DATA' 'TO' (StringLiteral | PARAMETER | '?') 'FORMAT' Identifier 'OVERWRITE'? ('COMPRESSION' Identifier)?
                | ChangeStep
                | GraphStep
@@ -255,14 +256,18 @@ GraphTable ::= 'GRAPH_TABLE' '(' Name 'MATCH' 'NODE' Identifier NodeFilter PipeS
                'COLUMNS' '(' Expr ('AS' Identifier)? (',' Expr ('AS' Identifier)?)* ')' ')'
 
 /* == Schema definition ==
-   Tables, indexes and graphs, and rule 5's declarations (ORM 3, JAM-960). Rule 6's policies come with their own tickets. */
+   Tables, indexes and graphs, and rule 5's declarations (ORM 3, JAM-960). Rule 6's policies come with their own tickets.
+   A JSON Schema (DB 18, JAM-745) is registered by its text and named by its own $id; a DOCUMENT or JSON column's
+   JSON SCHEMA constraint names a registered $id, and DROP JSON SCHEMA names one too. */
 
-CreateStatement ::= 'CREATE' ( TemporaryWord? 'TABLE' IfNotExists? Name '(' TableElement (',' TableElement)* ')' OnCommit?
+CreateStatement ::= 'CREATE' ( TemporaryWord? 'TABLE' IfNotExists? Name '(' TableElement (',' TableElement)* ')' TableOptions? OnCommit?
                              | 'UNIQUE' 'INDEX' IndexRest
                              | 'INDEX' IndexRest
+                             | 'INVERTED' 'INDEX' InvertedIndexRest
                              | 'PROPERTY' 'GRAPH' IfNotExists? Name PropertyGraphTables
-                             | 'OR' 'REPLACE' TemporaryWord? 'TABLE' Name '(' TableElement (',' TableElement)* ')' OnCommit?
-                             | 'SCHEMA' IfNotExists? Name )
+                             | 'OR' 'REPLACE' TemporaryWord? 'TABLE' Name '(' TableElement (',' TableElement)* ')' TableOptions? OnCommit?
+                             | 'SCHEMA' IfNotExists? Name
+                             | 'JSON' 'SCHEMA' IfNotExists? CHARACTER_STRING )
 IfNotExists ::= 'IF' 'NOT' 'EXISTS'
 /* CREATE [OR REPLACE] [TEMPORARY] TABLE. OR REPLACE and IF NOT EXISTS contradict each other, so they never meet; ON
    COMMIT is only for a temporary table (the binder checks it, since the pipe form shares this head). */
@@ -270,9 +275,19 @@ CreateTableHead ::= TemporaryWord? 'TABLE' IfNotExists? Name
                   | 'OR' 'REPLACE' TemporaryWord? 'TABLE' Name
 TemporaryWord ::= 'TEMPORARY' | 'TEMP'
 OnCommit ::= 'ON' 'COMMIT' ('PRESERVE' | 'DELETE') 'ROWS'
+/* Table options (DB 18, JAM-745): WITH (MODEL = RELATIONAL | KEY_VALUE). The binder checks the option names and
+   values, so neither MODEL nor KEY_VALUE is a keyword. */
+TableOptions ::= 'WITH' '(' TableOption (',' TableOption)* ')'
+TableOption ::= Identifier '=' (Identifier | EXACT_NUMBER)
 IfExists ::= 'IF' 'EXISTS'
-IndexRest ::= IfNotExists? Identifier 'ON' Name '(' IndexColumn (',' IndexColumn)* ')'
+IndexRest ::= IfNotExists? Identifier 'ON' Name '(' IndexKeyPart (',' IndexKeyPart)* ')'
+IndexKeyPart ::= Identifier IndexPath? ('ASC' | 'DESC')?
 IndexColumn ::= Identifier ('ASC' | 'DESC')?
+/* A path key part (DB 18, JAM-745): one key column holding each value the SQL/JSON path finds in a DOCUMENT or JSON
+   column, converted to the type. An index has at most one; the binder checks that, the path and the type. */
+IndexPath ::= 'PATH' CHARACTER_STRING 'AS' Type
+/* An inverted index (DB 18, JAM-745) keys every leaf of one DOCUMENT or JSON column by its path and value. */
+InvertedIndexRest ::= IfNotExists? Identifier 'ON' Name '(' Identifier ')'
 
 TableElement ::= ColumnDefinition | TableConstraint
 ColumnDefinition ::= Identifier Type ColumnOption*
@@ -289,7 +304,8 @@ DefaultValue ::= Literal | ('+' | '-') (EXACT_NUMBER | APPROXIMATE_NUMBER)
 ColumnConstraint ::= 'NOT' 'NULL' | 'NULL' | 'PRIMARY' 'KEY' | 'UNIQUE'
                    | 'REFERENCES' Name ('(' IdentifierList ')')? ReferentialAction*
                    | 'CHECK' '(' Expr ')'
-TableConstraint ::= ('CONSTRAINT' Identifier)? ( 'PRIMARY' 'KEY' '(' IdentifierList ')'
+                   | 'JSON' 'SCHEMA' CHARACTER_STRING
+TableConstraint ::= ('CONSTRAINT' Identifier)? ( 'PRIMARY' 'KEY' '(' IndexColumn (',' IndexColumn)* ')'
                                               | 'UNIQUE' '(' IdentifierList ')'
                                               | 'FOREIGN' 'KEY' '(' IdentifierList ')' 'REFERENCES' Name ('(' IdentifierList ')')? ReferentialAction*
                                               | 'CHECK' '(' Expr ')'
@@ -317,7 +333,8 @@ AlterGraphAction ::= 'ADD' ( 'NODE' 'TABLES' '(' NodeTable (',' NodeTable)* ')'
 DropStatement ::= 'DROP' ( 'TABLE' IfExists? Name DropBehavior?
                          | 'INDEX' IfExists? Name
                          | 'PROPERTY' 'GRAPH' IfExists? Name DropBehavior?
-                         | 'SCHEMA' IfExists? Name )
+                         | 'SCHEMA' IfExists? Name
+                         | 'JSON' 'SCHEMA' IfExists? CHARACTER_STRING )
 
 /* Property graphs keep SQL/PGQ's shape: a graph is a mapping over tables (ISO/IEC 9075-16; not verified against the
    ISO text). Edges are always directed, from SOURCE to DESTINATION. */
@@ -500,18 +517,19 @@ NonReservedWord ::= 'ACTION' | 'ADD' | 'AFTER' | 'AGGREGATE' | 'ALLOW' | 'ALLOWE
                   | 'EDGES' | 'EITHER' | 'ELSE' | 'ELSEIF' | 'EMPTY' | 'END' | 'EXCEPT' | 'EXCLUDE' | 'EXPLAIN'
                   | 'EXPORT' | 'EXTEND' | 'FINISH' | 'FIRST' | 'FOLLOW' | 'FOLLOWING' | 'FOR' | 'FORBID' | 'FOREIGN'
                   | 'FORK' | 'FORMAT' | 'FULL' | 'FUNCTIONAL' | 'GENERATED' | 'GRAPH' | 'GROUPS' | 'IDENTITY'
-                  | 'INCLUDE' | 'INCLUSIVE' | 'INDEX' | 'INNER' | 'INSERT' | 'INTERSECT' | 'INTO' | 'ISOLATION'
-                  | 'JOIN' | 'LABEL' | 'LARGE' | 'LAST' | 'LEFT' | 'LEVEL' | 'LIMIT' | 'LOCAL' | 'MATCHED' | 'MATCHES'
-                  | 'MATCH_RECOGNIZE' | 'MAX' | 'MEASURES' | 'MERGE' | 'MORE' | 'MULTIVALUED' | 'NAME' | 'NATURAL'
-                  | 'NAVIGATE' | 'NEXT' | 'NO' | 'NODES' | 'NULLABLE' | 'OBJECT' | 'OFFSET' | 'OMIT' | 'ONE' | 'ONLY'
-                  | 'OPTIONAL' | 'ORDER' | 'ORDINALITY' | 'OTHERS' | 'OUT' | 'OUTER' | 'OVERWRITE' | 'PARTITION'
-                  | 'PAST' | 'PATHS' | 'PER' | 'PERCENT' | 'PIVOT' | 'POLICY' | 'PRECEDING' | 'PRESERVE' | 'PRIMARY'
-                  | 'PROPERTIES' | 'PROPERTY' | 'RANGE' | 'REACH' | 'READ' | 'REASON' | 'RECURSIVE' | 'REFERENCES'
-                  | 'RELEASE' | 'REMOVE' | 'RENAME' | 'REPEATABLE' | 'REPEATED' | 'REPEATS' | 'REPLACE' | 'RIGHT'
-                  | 'ROLLBACK' | 'ROWS' | 'SCAN' | 'SCHEMA' | 'SELECT' | 'SERIALIZABLE' | 'SESSION' | 'SETS'
-                  | 'SHORTEST' | 'SHOW' | 'SKIP' | 'SOURCE' | 'START' | 'SUBSET' | 'TABLES' | 'TABLESAMPLE' | 'TEE'
-                  | 'TEMP' | 'TEMPORARY' | 'THEN' | 'TIES' | 'TIMES' | 'TRANSACTION' | 'TRUNCATE' | 'TYPE' | 'TYPED'
-                  | 'UNCOMMITTED' | 'UNION' | 'UNIQUE' | 'UNMATCHED' | 'UNNEST' | 'UNPIVOT' | 'UPDATE' | 'UPSERT'
-                  | 'USE' | 'VARYING' | 'WHERE' | 'WITHOUT' | 'WORK' | 'WRITE' | 'ZONE'
+                  | 'INCLUDE' | 'INCLUSIVE' | 'INDEX' | 'INNER' | 'INSERT' | 'INTERSECT' | 'INTO' | 'INVERTED'
+                  | 'ISOLATION' | 'JOIN' | 'LABEL' | 'LARGE' | 'LAST' | 'LEFT' | 'LEVEL' | 'LIMIT' | 'LOCAL'
+                  | 'MATCHED' | 'MATCHES' | 'MATCH_RECOGNIZE' | 'MAX' | 'MEASURES' | 'MERGE' | 'MORE' | 'MULTIVALUED'
+                  | 'NAME' | 'NATURAL' | 'NAVIGATE' | 'NEXT' | 'NO' | 'NODES' | 'NULLABLE' | 'OBJECT' | 'OFFSET'
+                  | 'OMIT' | 'ONE' | 'ONLY' | 'OPTIONAL' | 'ORDER' | 'ORDINALITY' | 'OTHERS' | 'OUT' | 'OUTER'
+                  | 'OVERWRITE' | 'PARTITION' | 'PAST' | 'PATHS' | 'PER' | 'PERCENT' | 'PIVOT' | 'POLICY'
+                  | 'PRECEDING' | 'PRESERVE' | 'PRIMARY' | 'PROPERTIES' | 'PROPERTY' | 'RANGE' | 'REACH' | 'READ'
+                  | 'REASON' | 'RECURSIVE' | 'REFERENCES' | 'RELEASE' | 'REMOVE' | 'RENAME' | 'REPEATABLE'
+                  | 'REPEATED' | 'REPEATS' | 'REPLACE' | 'RIGHT' | 'ROLLBACK' | 'ROWS' | 'SCAN' | 'SCHEMA' | 'SELECT'
+                  | 'SERIALIZABLE' | 'SESSION' | 'SETS' | 'SHORTEST' | 'SHOW' | 'SKIP' | 'SOURCE' | 'START' | 'SUBSET'
+                  | 'TABLES' | 'TABLESAMPLE' | 'TEE' | 'TEMP' | 'TEMPORARY' | 'THEN' | 'TIES' | 'TIMES'
+                  | 'TRANSACTION' | 'TRUNCATE' | 'TYPE' | 'TYPED' | 'UNCOMMITTED' | 'UNION' | 'UNIQUE' | 'UNMATCHED'
+                  | 'UNNEST' | 'UNPIVOT' | 'UPDATE' | 'UPSERT' | 'USE' | 'VARYING' | 'VERSIONS' | 'WHERE' | 'WITHOUT'
+                  | 'WORK' | 'WRITE' | 'ZONE'
 IdentifierList ::= Identifier (',' Identifier)*
 Name ::= Identifier ('.' Identifier)*

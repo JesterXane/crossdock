@@ -14,6 +14,16 @@ pub enum Look {
     LineStart,
     /// Multi-line `$`: just before a newline, or the end of the text if the text does not end with a newline.
     LineEnd,
+    /// ECMA-262's multiline `^` (flag or modifier `m`; ECMA-262 2026, section 22.2.2.6): the start of the text, or
+    /// just after a line terminator (U+000A, U+000D, U+2028 or U+2029).
+    EcmaLineStart,
+    /// ECMA-262's multiline `$`: the end of the text, or just before a line terminator.
+    EcmaLineEnd,
+    /// ECMA-262's `\b` (`icase` under the `i` modifier, where IsWordChar also counts the characters whose simple
+    /// case folding is an ASCII word character, ECMA-262 2026, section 22.2.2.6.1 WordCharacters).
+    WordBoundary { icase: bool },
+    /// ECMA-262's `\B`.
+    NotWordBoundary { icase: bool },
 }
 
 /// A parsed regular expression.

@@ -284,3 +284,115 @@ pub fn check_key(k: &KeyVector) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Checks a `doc-binary/1` vector file (`docs.txt`, DB 18): in every block, the `bytes` image decodes to the
+/// document the `json` line holds, and that document encodes back to the same bytes. Returns the block count.
+pub fn check_doc_binary_file(text: &str) -> Result<usize, VectorError> {
+    let all = blocks(text);
+    for block in &all {
+        let mut json = None;
+        let mut image = None;
+        for &(line, l) in block {
+            if let Some(j) = l.strip_prefix("json ") {
+                json = Some((
+                    line,
+                    crate::document::Document::parse(j).map_err(|e| verr(line, e.to_string()))?,
+                ));
+            } else if let Some(b) = l.strip_prefix("bytes ") {
+                image = Some((line, unhex(line, b)?));
+            } else if !l.starts_with("doc ") {
+                return Err(verr(line, "expected `doc`, `json` or `bytes`"));
+            }
+        }
+        let ((_, want), (line, image)) = json
+            .zip(image)
+            .ok_or_else(|| verr(block[0].0, "a block needs `json` and `bytes`"))?;
+        let got = crate::docbin::decode(&image, 0).map_err(|e| verr(line, e.to_string()))?;
+        if got != want {
+            return Err(verr(line, "the bytes decode to another document"));
+        }
+        if crate::docbin::encode(&want) != image {
+            return Err(verr(line, "the document encodes to other bytes"));
+        }
+    }
+    Ok(all.len())
+}
+
+/// Checks a `row-record/2` vector file (`rows.txt`, DB 18): in every block, the `bytes` record decodes, reading
+/// each overflow value from the block's `chain <first page> <stored bytes>` lines, to the schema version and the
+/// `column` values, and the row encodes back to the same bytes and chains with the block's `max-length`. Returns the
+/// block count.
+pub fn check_row_record_v2_file(text: &str) -> Result<usize, VectorError> {
+    let all = blocks(text);
+    for block in &all {
+        let (mut types, mut values) = (Vec::new(), Vec::new());
+        let mut schema = None;
+        let mut max_len = None;
+        let mut chains = Vec::new();
+        let mut bytes = None;
+        for &(line, l) in block {
+            if let Some(c) = l.strip_prefix("column ") {
+                // `<type> | <literal>`, where the literal is a value's text as `Value::parse` reads it, or `NULL`.
+                let (t, v) = c
+                    .split_once(" | ")
+                    .ok_or_else(|| verr(line, "expected `<type> | <value>`"))?;
+                let t = Type::parse(t).map_err(|e| verr(line, e.to_string()))?;
+                let v = match v {
+                    "NULL" => None,
+                    v => Some(Value::parse(&t, v).map_err(|e| verr(line, e.to_string()))?),
+                };
+                types.push(t);
+                values.push(v);
+            } else if let Some(v) = l.strip_prefix("schema-version ") {
+                schema = Some(v.parse::<u32>().map_err(|e| verr(line, e.to_string()))?);
+            } else if let Some(v) = l.strip_prefix("max-length ") {
+                max_len = Some(v.parse::<usize>().map_err(|e| verr(line, e.to_string()))?);
+            } else if let Some(c) = l.strip_prefix("chain ") {
+                let (id, b) = c
+                    .split_once(' ')
+                    .ok_or_else(|| verr(line, "expected `chain <page> <bytes>`"))?;
+                let id = id.parse::<u64>().map_err(|e| verr(line, e.to_string()))?;
+                chains.push((id, unhex(line, b)?));
+            } else if let Some(b) = l.strip_prefix("bytes ") {
+                bytes = Some((line, unhex(line, b)?));
+            } else if !l.starts_with("row ") {
+                return Err(verr(line, "unexpected line"));
+            }
+        }
+        let first = block[0].0;
+        let (schema, max_len, (line, bytes)) = match (schema, max_len, bytes) {
+            (Some(s), Some(m), Some(b)) => (s, m, b),
+            _ => {
+                return Err(verr(
+                    first,
+                    "a block needs `schema-version`, `max-length` and `bytes`",
+                ));
+            }
+        };
+        let mut fetch = |o: record::Overflowed| {
+            chains
+                .iter()
+                .find(|(id, _)| *id == o.first)
+                .map(|(_, b)| b.clone())
+                .ok_or_else(|| crate::DecodeError::new(0, "overflow", "no such chain"))
+        };
+        let got = record::decode_stored(&types, &bytes, &mut fetch)
+            .map_err(|e| verr(line, e.to_string()))?;
+        if got != (schema, values.clone()) {
+            return Err(verr(line, "the bytes decode to another row"));
+        }
+        // Re-encode, handing out the block's chain IDs in order.
+        let mut written = Vec::new();
+        let mut store = |b: &[u8]| {
+            let id = chains.get(written.len()).map_or(0, |c| c.0);
+            written.push((id, b.to_vec()));
+            Ok(id)
+        };
+        let again = record::encode_stored(&types, &values, schema, max_len, &mut store)
+            .map_err(|e| verr(line, e.to_string()))?;
+        if again != bytes || written != chains {
+            return Err(verr(line, "the row encodes to other bytes or chains"));
+        }
+    }
+    Ok(all.len())
+}

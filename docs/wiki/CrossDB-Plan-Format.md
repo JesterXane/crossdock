@@ -1,16 +1,16 @@
 # CrossDB Plan Format
 
-_Last updated: 2026-12-14, during JAM-1057 (DB 46b and the CrossQL redesign)._
+_Last updated: 2026-12-15, during JAM-1057 (DB 46b and the CrossQL redesign, merged with DB 18)._
 
-`crossdb-plan/3` is the shape of a **query plan as a result set**: what `EXPLAIN` returns, what the Rust plan API returns, and what the C ABI call `crossdb_explain` (planned, DB 27) will return. There is one row per plan node, and the rows are typed columns, so tools and tests read a plan as data rather than parsing text. This page defines the columns, what goes in each one, the order of the rows, and the text form used by the golden files.
+`crossdb-plan/4` is the shape of a **query plan as a result set**: what `EXPLAIN` returns, what the Rust plan API returns, and what the C ABI call `crossdb_explain` (planned, DB 27) will return. There is one row per plan node, and the rows are typed columns, so tools and tests read a plan as data rather than parsing text. This page defines the columns, what goes in each one, the order of the rows, and the text form used by the golden files.
 
-Rule 14 applies (DB 46 decision 4). This page was written before any code produced the format. Version 1 is registered in `crossdb/formats.txt` as `crossdb-plan 1`, with its golden directory at `crossdb/crates/crossdb-opt/golden/crossdb-plan/v1/`; version 2 (DB 42, JAM-769, decision 16) as `crossdb-plan 2`, at `crossdb/crates/crossdb-opt/golden/crossdb-plan/v2/`; version 3 (JAM-1057, decision 25bs) as `crossdb-plan 3`, at `crossdb/crates/crossdb-opt/golden/crossdb-plan/v3/`. Before CrossDB's first release, epoch 1 writes version 3 (see [Version 3](#version-3)). Committed golden files are frozen, and every later version must read them.
+Rule 14 applies (DB 46 decision 4). This page was written before any code produced the format. Version 1 is registered in `crossdb/formats.txt` as `crossdb-plan 1`, with its golden directory at `crossdb/crates/crossdb-opt/golden/crossdb-plan/v1/`; version 2 (DB 42, JAM-769, decision 16) as `crossdb-plan 2`, at `crossdb/crates/crossdb-opt/golden/crossdb-plan/v2/`; version 3 (DB 18, JAM-745, decision 282) as `crossdb-plan 3`, at `crossdb/crates/crossdb-opt/golden/crossdb-plan/v3/`; version 4 (JAM-1057, decision 25bs) as `crossdb-plan 4`, at `crossdb/crates/crossdb-opt/golden/crossdb-plan/v4/`. Before CrossDB's first release, epoch 1 writes version 4 (see [Version 4](#version-4)). Committed golden files are frozen, and every later version must read them.
 
 - A column is never removed, renamed, retyped or reordered.
 - The meaning of an existing value never changes.
-- New columns, and new values in the `operator`, `access` and `scan_check` domains, need a new version. Version 2 added two `operator` values and one `access` value; version 3 added three `operator` values.
+- New columns, and new values in the `operator`, `access` and `scan_check` domains, need a new version. Version 2 added two `operator` values and one `access` value; version 3 added the `seeks` column; version 4 added three `operator` values.
 
-`estimate_rows` and `actual_rows` already exist and are always null in versions 1 to 3 unless DB 46a or DB 46b fills them. DB 46a (JAM-1007) and DB 46b (JAM-1057) fill them without a new version (DB 46 decision 5).
+`estimate_rows` and `actual_rows` already exist and are always null in versions 1 to 4 unless DB 46a or DB 46b fills them. DB 46a (JAM-1007) and DB 46b (JAM-1057) fill them without a new version (DB 46 decision 5).
 
 How the planner picks each access is on [CrossDB CrossQL Reference, "Plans and EXPLAIN"](CrossDB-CrossQL-Reference#plans-and-explain).
 
@@ -24,7 +24,7 @@ CREATE TABLE item (id BIGINT PRIMARY KEY, sku TEXT NOT NULL, name TEXT);
 CREATE INDEX item_sku ON item (sku);
 ```
 
-`EXPLAIN SELECT i.name, s.qty FROM item i JOIN stock s ON s.item_id = i.id WHERE i.sku = $1` returns these rows (`exemption`, `estimate_rows` and `actual_rows` are null in every row and left out):
+`EXPLAIN SELECT i.name, s.qty FROM item i JOIN stock s ON s.item_id = i.id WHERE i.sku = $1` returns these rows (`exemption`, `estimate_rows`, `actual_rows` and `seeks` are null in every row and left out):
 
 | node | parent | operator | object | access | index | seek_columns | predicate | scan_check |
 | -- | -- | -- | -- | -- | -- | -- | -- | -- |
@@ -46,12 +46,13 @@ CREATE INDEX item_sku ON item (sku);
 | 4 | `object` | `TEXT` | when the operator names no object | The table, graph, index or schema the operator names (see [Names](#names)). |
 | 5 | `access` | `TEXT` | except on `Scan` and `ElementScan` | `full-scan`, `index-seek`, `index-range` or (since version 2) `index-scan` (see [Access](#access)). |
 | 6 | `index` | `TEXT` | unless `access` is `index-seek`, `index-range` or `index-scan` | The index or key read: its name, or for an unnamed key `PRIMARY KEY` or `UNIQUE (a, b)` with the key's columns in key order (DB 46, decision 25). |
-| 7 | `seek_columns` | `TEXT` | when `index` is null | The index columns the access uses, in index order, as column names joined by `, `. For `index-range`, the last column is the one with the range. For `index-scan`, every column of the index: the key order the rows are read in. |
+| 7 | `seek_columns` | `TEXT` | when `index` is null | The index key parts the access uses, in index order, joined by `, ` (see [Names](#names)). For `index-range`, the last column is the one with the range. For `index-scan`, every column of the index: the key order the rows are read in. |
 | 8 | `predicate` | `TEXT` | when the node has none | On `Scan` and `ElementScan`: the conjuncts the index seek or range applies, joined by `and(…)` when there are several; null for `full-scan` and `index-scan`. On `Filter`: its `pred`. On `Join`, `IndexNestedLoopJoin` and `MergeJoin`: its `on` (DB 46 decision 29). Written as an IR expression (see [Predicates](#predicates)). |
 | 9 | `scan_check` | `TEXT` | except on `Scan` and `ElementScan` | What `SCAN POLICY FORBID` does with this access, whatever the session's policy is: `indexed`, `not-checked`, `exempt` or `refused` (see [Scan check](#scan-check)). |
 | 10 | `exemption` | `TEXT` | unless `scan_check` is `exempt` | The exempt query path that allows the full scan, and its reason: `by_name: the reason text`. |
-| 11 | `estimate_rows` | `INT64` | always, in versions 1 and 2 | Reserved for DB 46a: the planner's estimate of the rows the node returns. |
-| 12 | `actual_rows` | `INT64` | always, in versions 1 and 2 | Reserved for DB 46b: the rows the node returned when `EXPLAIN ANALYZE` ran the statement. |
+| 11 | `estimate_rows` | `INT64` | always, in versions 1 to 3 | Reserved for DB 46a: the planner's estimate of the rows the node returns. |
+| 12 | `actual_rows` | `INT64` | always, in versions 1 to 3 | Reserved for DB 46b: the rows the node returned when `EXPLAIN ANALYZE` ran the statement. |
+| 13 | `seeks` | `TEXT` | unless `index` is an inverted index | Since version 3. The stored leaf paths the access seeks (DB 18 decisions 281 and 282), each as a CrossQL string literal (in single quotes, a quote doubled), joined by `, `, in the order they are read. A lax path gives one seek per leaf path it can match (see [Inverted index seeks](#inverted-index-seeks)); a strict path gives one. |
 
 ## Rows and their order
 
@@ -98,7 +99,10 @@ A statement that reads no table, such as `CREATE TABLE`, `START TRANSACTION` or 
   - the graph, for `Match`, `GraphChange` and (since version 3) `NodeScan`, `Expand` and `PathSearch`;
   - the created, altered or dropped object, for schema statements;
   - null otherwise, including `Values`, `WorkTable` and table functions, which name no stored table.
-- An **index column name** in `seek_columns` is the column's name as stored.
+- An **index key part** in `seek_columns` is:
+  - for a column part, the column's name as stored;
+  - since version 3, for a path part (DB 18 decision 278), the column's name, ` PATH ` and the path as a CrossQL string literal: `doc PATH '$.lines[*].sku'`;
+  - since version 3, for an inverted index (decision 279), its two key parts: `doc PATH`, the leaf path, and `doc VALUE`, the leaf's value.
 
 ## Access
 
@@ -107,6 +111,8 @@ A statement that reads no table, such as `CREATE TABLE`, `START TRANSACTION` or 
 | `full-scan` | Every row of the table is read. |
 | `index-seek` | The rows are found through an index or key: each column in `seek_columns` is equal to a value known before the read. |
 | `index-range` | As `index-seek` for every column but the last; the last column is bounded by `lt`, `le`, `gt`, `ge` or `between`. |
+
+Since version 3, a path or inverted index's key parts take part in a seek or range like columns (DB 18 decision 282): `doc PATH '…'` is equal to, or bounded by, a value the path finds, `doc PATH` is equal to one of the leaf paths in `seeks`, and `doc VALUE` is equal to, or bounded by, the leaf's value. The `predicate` holds the `json_exists` or `json_value` conjunct the seek comes from; it is still applied to every row the seek finds, by the `Filter` above.
 | `index-scan` | Since version 2. Every row of the table is read, through an index or key, in its key order (DB 42 decision 17). The planner reads a table this way, instead of a `full-scan`, only so a `MergeJoin` or `SortedAggregate` above gets its rows in order. It is still a read of the whole table. |
 
 ## Scan check
@@ -130,12 +136,24 @@ A predicate is written in the expression syntax of [CrossDB IR Text Format, "Exp
 - Any other column prints as `#n`, with the number the statement's canonical IR text gives it.
 - Parameters print as `$1` or `$name`, and constants as `lit(TYPE, value)`, as in the IR text.
 
+## Inverted index seeks
+
+Since version 3. A predicate on a lax path can match leaves under array elements the path doesn't name: in lax mode `$.lines.sku` also finds the `sku` of each element when `lines` is an array, because lax mode unwraps an array before a member step (wiki [CrossDB CrossQL Reference, "SQL/JSON functions"](CrossDB-CrossQL-Reference#sqljson-functions)). The inverted index stores each leaf under its path with `[*]` for every array step (wiki [CrossDB Architecture, "Inverted indexes"](CrossDB-Architecture#inverted-indexes-db-18)), so the planner expands the path to every stored path the filter `P ? (…)` can match (DB 18 decisions 281 and 287, which amends 281). A lax path is split into slots, each with the number of `[*]` it may add, fewest first:
+
+- before each member step: none or one, because lax mode unwraps one array level before a member step;
+- for each explicit `[*]` step: none or one, because in lax mode `[*]` on a value that isn't an array gives the value itself;
+- at the end: none, one or two, because the filter unwraps one array level and the comparison inside it one more.
+
+A strict path is one leaf path: itself. A lax path gives every combination of the slots' choices, with the first slot varying slowest; a path an earlier combination already gave is left out. When that leaves more than 64 distinct paths, the index is not used for the predicate. For `$.a`, `seeks` is `'$.a', '$.a[*]', '$.a[*][*]', '$[*].a', '$[*].a[*]', '$[*].a[*][*]'`; `$.lines[*].sku` gives 18 paths, `$.a.b.c.d` 48, and `$.a.b.c.d.e` more than 64.
+
+A leaf nested deeper than these slots reach (for example `{"a":[[["x"]]]}` for `$.a ? (@ == "x")`) isn't found by the filter either, so a seek misses no row the predicate matches: `crossdb/crates/crossdb-exec/tests/doc_index.rs` runs each predicate with and without the indexes over such documents and compares the rows.
+
 ## Text form
 
 The golden files, the demo and the tests write the rows in PostgreSQL's **COPY text format** ([PostgreSQL, COPY, "Text Format"](https://www.postgresql.org/docs/current/sql-copy.html#id-1.9.3.55.9.2)), restricted as follows (DB 46 decision 27):
 
-- The first line is a header: the twelve column names in column order, separated by one tab character.
-- Then one line per row, in row order: the twelve fields in column order, separated by one tab character.
+- The first line is a header: the column names in column order, separated by one tab character: twelve in versions 1 and 2, thirteen in version 3.
+- Then one line per row, in row order: the fields in column order, separated by one tab character, as many as the header has.
 - A null field is `\N`.
 - Inside a field, a backslash is written `\\`, a tab `\t`, a line feed `\n` and a carriage return `\r`. No other escape is written or read.
 - An `INT32` or `INT64` is written in decimal, with `-` for a negative number and no leading zeros.
@@ -158,13 +176,14 @@ crossdb-plan 3
 - The first line is exactly `crossdb-plan N` for a file in `vN/`.
 - The marker lines are exactly `-- setup`, `-- statement` and `-- rows`, in that order, each once.
 - The setup is bound into an empty catalog, statement by statement. The statement is bound, lowered and planned, and the rows it gives must equal the `-- rows` section byte for byte.
-- The version 1 and 2 files are frozen with SQL statements, which CrossQL no longer parses (JAM-1057 decision 24). Their rows are still read and checked, and crossdb-opt's golden test plans a pipe CrossQL twin of each statement, kept in the test, which must give the file's rows; a twin that plans differently is listed in the test with the reason (decision 25br).
-- A version 1 file's rows hold only version 1's values: no `MergeJoin`, `SortedAggregate` or `index-scan`. A version 1 or 2 file's rows hold no `NodeScan`, `Expand` or `PathSearch`.
+- The version 1, 2 and 3 files are frozen with statements CrossQL no longer parses: SQL (JAM-1057 decision 24), and in version 3 the SQL/JSON functions and `PATH` key parts (decisions 25b, 25by and DB 18 decision 250). Their rows are still read and checked, and crossdb-opt's golden test plans a pipe CrossQL twin of each statement, kept in the test, which must give the file's rows; a twin that plans differently is listed in the test with the reason (decision 25br).
+- A version 1 file's rows hold only version 1's values: no `MergeJoin`, `SortedAggregate` or `index-scan`. A version 1 or 2 file has twelve columns and no path or inverted key part in `seek_columns`. A version 1, 2 or 3 file's rows hold no `NodeScan`, `Expand` or `PathSearch`.
+- The rows of a version 1 or 2 file are compared with the planner's rows without their `seeks` column, which is null in every row of a plan that reads no inverted index.
 - The bytes follow the text form's rules.
 
 ## Robustness (rule 19)
 
-The text form is written by CrossDB and read only by tests and tools. The reader rejects, with a line and column, any file that breaks the rules above: a wrong header, a wrong field count, an unknown escape, a number that doesn't fit its type, or a value outside its column's domain. `crossdb-golden` reads every golden file's rows and checks that they write back to the same bytes. Its fuzz target lands in DB 46c (JAM-1058), deferred until the MVP ships; until then `crossdb/formats.txt` names it `pending:JAM-1058` for both versions.
+The text form is written by CrossDB and read only by tests and tools. The reader rejects, with a line and column, any file that breaks the rules above: a wrong header, a wrong field count, an unknown escape, a number that doesn't fit its type, or a value outside its column's domain. `crossdb-golden` reads every golden file's rows and checks that they write back to the same bytes. Its fuzz target lands in DB 46c (JAM-1058), deferred until the MVP ships; until then `crossdb/formats.txt` names it `pending:JAM-1058` for every version.
 
 ## Version history
 
@@ -172,7 +191,8 @@ The text form is written by CrossDB and read only by tests and tools. The reader
 | -- | -- | -- |
 | 1 | DB 46 (JAM-773) | First version. |
 | 2 | DB 42 (JAM-769) | The `operator` values `MergeJoin` and `SortedAggregate`, and the `access` value `index-scan` (decisions 16 and 17). The columns, their types and every version 1 value are unchanged. Version 1 files are still read. |
-| 3 | JAM-1057 | The `operator` values `NodeScan`, `Expand` and `PathSearch`, each a parent of `ElementScan` rows (decision 25bs). The columns, their types and every version 2 value are unchanged. Version 1 and 2 files are still read. |
+| 3 | DB 18 (JAM-745) | The `seeks` column, and path and inverted key parts in `seek_columns` (decision 282). Every version 2 column and value is unchanged. Version 1 and 2 files are still read. |
+| 4 | JAM-1057 | The `operator` values `NodeScan`, `Expand` and `PathSearch`, each a parent of `ElementScan` rows (decision 25bs). The columns, their types and every version 3 value are unchanged. Version 1, 2 and 3 files are still read. |
 
 ## Version 2
 
@@ -180,4 +200,8 @@ Version 2 adds three values and changes nothing else, so a version 1 reader fail
 
 ## Version 3
 
-Version 3 adds three `operator` values and changes nothing else, so a version 2 reader fails on a version 3 plan only where one of them appears. Epoch 1 writes version 3 (decision 25bs), for the reason version 2 gives: no binary of epoch 1 has shipped. Plans of the old GQL-shaped `Match` node are still read in version 1 and 2 files, but lowering no longer emits `Match`, so no new plan has a `Match` row.
+Version 3 adds the thirteenth column, `seeks`, and the path and inverted key parts in `seek_columns` (DB 18 decision 282); every other column and value is as in version 2. A new column needs a new version under the rules at the top of this page. Epoch 1 writes version 3, for the same reason it wrote version 2: no binary of epoch 1 has shipped. The version 1 and 2 golden files stay in `v1/` and `v2/` and are still read: their headers and markers are checked, their twelve-column rows read and write back to the same bytes, and crossdb-opt's golden test still plans each statement and compares its rows with the planner's rows less `seeks`.
+
+### Version 4
+
+Version 4 adds three `operator` values and changes nothing else, so a version 3 reader fails on a version 4 plan only where one of them appears. Epoch 1 writes version 4 (decision 25bs), for the reason version 2 gives: no binary of epoch 1 has shipped. Plans of the old GQL-shaped `Match` node are still read in version 1, 2 and 3 files, but lowering no longer emits `Match`, so no new plan has a `Match` row.

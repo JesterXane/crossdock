@@ -1,0 +1,22 @@
+[package]
+name = "crossdb-doc-demo"
+description = "CrossDB demo: documents in doc-binary/1, inline in their row and in DOC page chains on a real data directory, with a member lookup and a crash; SQL/JSON queries through CrossQL; path and inverted indexes with their plans and seeks; JSON Schema checks; plus a CrossQL shell (DB 18 visual demo)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "demo"
+
+[dependencies]
+crossdb-access = { path = "../../crates/crossdb-access" }
+crossdb-demo-shell = { path = "../crossdb-demo-shell" }
+crossdb-io = { path = "../../crates/crossdb-io" }
+crossdb-page = { path = "../../crates/crossdb-page" }
+crossdb-sys = { path = "../../crates/crossdb-sys" }
+crossdb-table = { path = "../../crates/crossdb-table" }
+crossdb-txn = { path = "../../crates/crossdb-txn" }
+crossdb-types = { path = "../../crates/crossdb-types" }
+crossdb-wal = { path = "../../crates/crossdb-wal" }

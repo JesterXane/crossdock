@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" Version="6.0.4" />
+    <PackageReference Include="GitHubActionsTestLogger" Version="3.0.6" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+
+  <!-- Crossdock.Rpc, and not the real Kernel: the rpc/v1 golden Kernel (kernel.cxi) differs from the real one, so its
+       hand-written Result and contract attributes are compiled here with the golden contract C#. ARCH 8 (JAM-675,
+       decision 4): Crossdock.Infrastructure's change log and EF Core's SQLite provider, for rule 7 across a hop
+       (ChangeLogHop.cs); Infrastructure does not reference the Kernel. -->
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Crossdock.Rpc\Crossdock.Rpc.csproj" />
+    <ProjectReference Include="..\..\src\Crossdock.Infrastructure\Crossdock.Infrastructure.csproj" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.15" />
+  </ItemGroup>
+
+  <!-- The C# arch-idlgen generates from the rpc/v1 golden contracts (decision 53; snapshots under
+       arch/tools/arch-idlgen/snapshots/wire/, decision 32), compiled and run against every rpc/v1 golden file. -->
+  <ItemGroup>
+    <Compile Include="..\..\src\Crossdock.Kernel\Result.cs" Link="Golden\Result.cs" />
+    <Compile Include="..\..\src\Crossdock.Kernel\ContractAttributes.cs" Link="Golden\ContractAttributes.cs" />
+    <Compile Include="..\..\arch\tools\arch-idlgen\snapshots\wire\kernel.contract.cs" Link="Golden\kernel.contract.g.cs" />
+    <Compile Include="..\..\arch\tools\arch-idlgen\snapshots\wire\kernel.wire.cs" Link="Golden\kernel.wire.g.cs" />
+    <Compile Include="..\..\arch\tools\arch-idlgen\snapshots\wire\sample.contract.cs" Link="Golden\sample.contract.g.cs" />
+    <Compile Include="..\..\arch\tools\arch-idlgen\snapshots\wire\sample.wire.cs" Link="Golden\sample.wire.g.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+</Project>

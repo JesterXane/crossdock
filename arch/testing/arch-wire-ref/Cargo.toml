@@ -1,0 +1,19 @@
+[package]
+name = "arch-wire-ref"
+description = "The model-driven reference codec of cxw and its JSON mapping, which checks the rpc/v1 golden files (ARCH 7, JAM-674; decision 25)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "test"
+
+[lib]
+doctest = false
+
+[dependencies]
+arch-idl = { path = "../../crates/arch-idl" }
+arch-json = { path = "../../crates/arch-json" }
+arch-wire = { path = "../../crates/arch-wire" }

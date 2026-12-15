@@ -1,0 +1,25 @@
+/// `@batch` (format 3): a unary method with a list or map parameter, exempt from the chatty-interface check.
+@owner(team: "crossdock-core")
+package batch 1.0.0;
+
+use kernel.{IdempotencyKey};
+
+record Item {
+  1: sku: text;
+  2: name: text;
+}
+
+service Catalog {
+  @batch
+  get_many(1: skus: list<text>) -> list<Item>;
+
+  @batch
+  @cache(max_age: 60s)
+  names(1: by_sku: map<text, text>) -> map<text, Item>;
+
+  @batch
+  @command
+  put_many(1: key: IdempotencyKey, 2: items: list<Item>) -> int64;
+
+  get(1: sku: text) -> Item;
+}

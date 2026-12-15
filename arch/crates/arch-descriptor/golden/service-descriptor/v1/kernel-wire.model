@@ -1,0 +1,6 @@
+format 1
+kind kernel-wire
+name kernel-wire @3:7
+owner crossdock-core
+library kernel @7:5
+library rpc @8:5

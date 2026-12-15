@@ -1,6 +1,6 @@
 # Architecture
 
-_Last updated: 2026-12-11, during JAM-669 (ARCH 2)._
+_Last updated: 2026-12-14, during JAM-680 (ARCH 13)._
 
 ## Languages
 
@@ -11,7 +11,7 @@ The stack review (JAM-940, 2026-12-08) set the language of each area. See [Tech 
 | The app and its modules (`src/`) | C# on .NET 10 | Built |
 | CrossDB (`crossdb/`) | Rust, standard library only | In progress |
 | MSG, the broker | C# today (`src/Modules/Crossdock.Messaging`). Rust, standard library only, after the rewrite | Rewrite planned (JAM-910) |
-| ARCH services | Rust, standard library only | In progress: the service catalog and fitness functions (ARCH 1); the contract IDL and its C# and Rust generator (ARCH 7a); the Kernel and per-context contract packages, with snapshots and version checks (ARCH 2); the service chassis (ARCH 4); the golden-path service template, the rule test kit and problem catalogs (ARCH 5) |
+| ARCH services | Rust, standard library only | In progress: the service catalog and fitness functions (ARCH 1); the contract IDL and its C# and Rust generator (ARCH 7a); the Kernel and per-context contract packages, with snapshots and version checks (ARCH 2); the service chassis (ARCH 4); the golden-path service template, the rule test kit and problem catalogs (ARCH 5); the internal RPC protocol, with its Rust and C# codecs and transports (ARCH 7) |
 | The ORM (epic JAM-956) | Rust core, standard library only (`orm/`); C# wrapper (`src/Crossdock.Orm`, planned) | In progress: the `orm/` workspace and its CI job (ORM 1); the schema language's parser and printer, `orm-schema` (ORM 2). EF Core and SQLite run the app until ORM 12 |
 | Every other epic | C# on .NET until the epic decides at its start | Decided at epic start |
 | Frontends | Each gets its own stack review when built | Not chosen |
@@ -20,12 +20,12 @@ The stack review (JAM-940, 2026-12-08) set the language of each area. See [Tech 
 - **MSG's rewrite.** JAM-910 ("MSG on CrossDB", with JAM-911 to JAM-919) rewrites the C# broker in Rust, on CrossDB. C# modules keep a thin C# side: the outbox and inbox in `Crossdock.Eventing`, plus a client over the C ABI or the wire. Until the rewrite lands, the C# broker described below stays.
 - **Outside the module graph.** MSG and ARCH, once in Rust, are not C# modules. C# modules reach them only through their client in `Crossdock.Wire` and `Crossdock.Eventing` (rule 1).
 
-## Shape: a modular monolith
+## Shape: one process per module
 
-Crossdock's C# app is one deployable app made of separate modules. Each business area is its own class library. The modules are combined in one ASP.NET Core host.
+Since ARCH 9 (JAM-676) every module runs as its own process (CLAUDE.md rule 9). Each business area is its own class library, hosted by its own ASP.NET Core executable in `src/Hosts/Crossdock.<Module>.Host`. The topology manifest (`topology/*.cxt`, [ARCH Topology Format](ARCH-Topology-Format)) places them, `arch-topology up` starts them, and `arch-router` is the one public entry. See [Deployment Modes](Deployment-Modes). The libraries the modules use:
 
 ```
-Crossdock.App  (ASP.NET Core host)
+src/Hosts/Crossdock.<Module>.Host  (one ASP.NET Core executable per module)
  ├── Crossdock.Orders      ─┐
  ├── Crossdock.Warehouse    │
  ├── Crossdock.Billing      ├──► Crossdock.Kernel
@@ -37,11 +37,12 @@ Crossdock.App  (ASP.NET Core host)
 
 | Project | Path | Role |
 | -- | -- | -- |
-| `Crossdock.App` | `src/Crossdock.App` | Host. Wires the modules together, turns every error into Problem Details and serves the OpenAPI document. |
+| `Crossdock.<Module>.Host` | `src/Hosts/Crossdock.<Module>.Host` | ARCH 9: one executable per module. Reads its unit's plan, listens with HTTP/2 prior knowledge on its address, turns every error into Problem Details, serves `/health/live`, `/health/ready` and (PIM) the OpenAPI document under its route. The PIM host also serves `ItemCatalog` over rpc/1. |
+| `Crossdock.Topology` | `src/Crossdock.Topology` | ARCH 9: a host's plan, read through the Rust library `arch-topology-ffi` ([ARCH Topology FFI Format](ARCH-Topology-FFI-Format)). |
 | `Crossdock.Kernel` | `src/Crossdock.Kernel` | ARCH 2: the Kernel, the few types every context shares. Hand-written: `Result<T, TError>`, `ContractFieldAttribute`, `CacheHintAttribute` and `CommandAttribute`. Generated from `contracts/kernel.cxi`: `Error<C>`, `Page<T>`, `Money`, `Quantity` and `IdempotencyKey`. References no project. A test holds its exact type list, so it cannot grow business types. |
 | `Crossdock.Pim.Contracts` | `src/Crossdock.Pim.Contracts` | ARCH 2: PIM's contract package, generated from `contracts/pim.cxi`: `IItemCatalog` (with `GetManyBySkuAsync`), `ItemId`, `Item` and its records, and the error codes. References the Kernel only. |
 | `Crossdock.Wire` | `src/Crossdock.Wire` | ARCH 2: the bus contracts, hand-written (moved from `Crossdock.Contracts`). `Crossdock.Wire`: `IWireMessage` and `[WireField]`. `Crossdock.Wire.Events` (MSG 9): `IEvent`, `IEventHandler<TEvent>`, `EventContext`, `IEventPublisher` and `IEventSubscriber`. `Crossdock.Wire.Requests` (MSG 8): `IRequester`, `IRequest<TReply>`, `RequestTarget`, `RequestError`. A Chassis library until ARCH 4; references the Kernel only. |
-| `Crossdock.Infrastructure` | `src/Crossdock.Infrastructure` | Cross-cutting technical code: change log, UUIDv7 keys, normalization annotations and (MSG 8) the binary wire codec (`Crossdock.Infrastructure.Wire`). No business logic. References no project. |
+| `Crossdock.Infrastructure` | `src/Crossdock.Infrastructure` | Cross-cutting technical code: change log, UUIDv7 keys, normalization annotations, (MSG 8) the binary wire codec (`Crossdock.Infrastructure.Wire`) and (ARCH 9) the hosts' shared startup (`Crossdock.Infrastructure.Hosting`: `ModuleHost`, `ErrorResponses`). No business logic. References `Crossdock.Rpc` and `Crossdock.Topology`, plus the ASP.NET Core shared framework. |
 | `Crossdock.Eventing` | `src/Crossdock.Eventing` | MSG 9: the transactional outbox and inbox, shared by the modules: the opt-in tables (`ApplyOutbox`, `ApplyInbox`, `OutboxEvent<TEvent>`, and `OutboxEventDraining<TEvent>` for an older event version still in the outbox), the outbox writer, the commit signal, the hosted outbox dispatcher, the hosted handler runner with its inbox and pruning, their settings and DI (`AddOutbox`, `AddEventHandler`), and `WireMessages`, the registry of wire layouts and upgrades (moved here from Messaging). It references `Crossdock.Kernel`, `Crossdock.Wire` and `Crossdock.Infrastructure` only, plus the ASP.NET Core shared framework for hosting, configuration and logging; it is not a module and references none. Messaging references it; no other module uses it yet. See [Messaging Code Guide](Messaging-Code-Guide#msg-9-transactional-outbox-and-inbox). |
 | `Crossdock.Pim` | `src/Modules/Crossdock.Pim` | Product information management: items, units of measure, pack levels, GTINs, conversions |
 | `Crossdock.Messaging` | `src/Modules/Crossdock.Messaging` | Message broker, in C# until its planned rewrite in Rust (JAM-910). So far: the segmented log storage engine (files on disk), topics split into hash-range partitions with live split and merge, a lineage-aware reader, a partition auto-scaler, a hosted log cleaner, and the topic and partition metadata tables. See [Messaging Storage Format](Messaging-Storage-Format). Since MSG 9 it is also the broker side of the outbox and inbox: `EventBus` (`Events/`) implements `IEventPublisher` and `IEventSubscriber`, with one direct exchange per producing module and one queue and consumer group per handler. |
@@ -90,14 +91,14 @@ Other modules use PIM through `IItemCatalog` in `Crossdock.Pim.Contracts`, never
 
 Since ARCH 1 (JAM-668) every project under `src/` declares what it is in a `service.cxd` file next to its `.csproj`, in our own format ([ARCH Service Descriptor Format](ARCH-Service-Descriptor-Format), format 1). The descriptors are the catalog; the generated [Context Map](Context-Map) and [Services](Services) pages show it.
 
-- **Kinds.** The seven modules are `kind: service`: a name, a context, an owner, a tier, the data stores they own, and the contracts they publish and consume. Infrastructure, Eventing and Wire are `kind: library` (Chassis libraries until ARCH 4); `Crossdock.Kernel` is `kind: kernel`; each contract package is `kind: contracts`, with the service whose context it publishes (ARCH 2); `Crossdock.App` is `kind: host` and lists the services it runs. Libraries and the host are not drawn on the context map.
+- **Kinds.** The seven modules are `kind: service`: a name, a context, an owner, a tier, the data stores they own, and the contracts they publish and consume. Infrastructure, Eventing and Wire are `kind: library` (Chassis libraries until ARCH 4); `Crossdock.Kernel` is `kind: kernel`; each contract package is `kind: contracts`, with the service whose context it publishes (ARCH 2); each host in `src/Hosts` is `kind: host` and lists the one service it runs (ARCH 9). Libraries and the host are not drawn on the context map.
 - **Tiers** ([Services](Services#tiers)): tier 1 is on the order-to-cash path, tier 2 supports it, tier 3 is off it. Orders, Warehouse, Billing, Partners and Messaging are tier 1, Pim tier 2, Simulation tier 3.
 - **Consumes.** Each consumed contract says `sync` or `async` and its context-map pattern. A `sync` consume also carries its reason, deadline, resilience policy and fallback, or a written reason for none (rule 10). No module consumes another yet.
 - **Rust packages.** A Cargo package under `arch/`, `msg/` or `orm/` needs a descriptor only if its layer is listed in its workspace's `[workspace.metadata.arch] deployable-layers`. No workspace lists one yet: `arch/` holds tooling only.
 
 `arch-fitness` (`arch/tools/arch-fitness`, Rust, standard library only) reads the descriptors and the real references and checks that they agree:
 
-- the real references: `ProjectReference` items from each `.csproj` and from the nearest `Directory.Build.props` and `Directory.Build.targets` above it, read by `arch-msbuild`'s XML subset reader, which fails closed on anything it cannot evaluate exactly (`Condition`, `Import`, `Update`, `Remove`, wildcards, properties); and path dependencies from Cargo manifests, read with `crossdb-policy`'s TOML and workspace modules;
+- the real references: `ProjectReference` items from each `.csproj` and from the nearest `Directory.Build.props` and `Directory.Build.targets` above it, read by `arch-msbuild`'s XML subset reader, which fails closed on anything it cannot evaluate exactly (`Condition`, `Import`, `Update`, `Remove`, wildcards, properties other than a leading `$(MSBuildThisFileDirectory)`, which it resolves against the declaring file); a reference with `OutputItemType="Analyzer"` and `ReferenceOutputAssembly="false"` is a compiler analyzer, a build tool, and not counted as a dependency (ARCH 8, decision 37); and path dependencies from Cargo manifests, read with `crossdb-policy`'s TOML and workspace modules;
 - the checks: every project has one descriptor and every descriptor one project; names are unique and of the right kind; consumed contracts are published; declared equals actual; rule 1; no cycle between services through `consumes`; no `sync` consume from tier 1 to tier 3.
 
 Each finding is `file:line:column: code: message`, with a stable code, and a dependency finding names both contexts, for example `orders (Orders) references billing (Billing)`. `arch-fitness check` exits 1 on any finding. `arch-fitness pages` writes the Context Map and Services pages, and `pages --check` fails when they are out of date. CI runs both in the **ARCH** job (`.github/workflows/arch.yml`, on Linux and Windows), which **Build and test** needs. It replaces the .NET `ModuleBoundaryTests`, removed in ARCH 1.
@@ -111,6 +112,38 @@ Since ARCH 7a (JAM-1031) a contract package can be declared once, in our own int
 - **Committed, and checked.** The generated files are committed. The ARCH CI job runs `arch-idlgen check`, which fails if any differs from a fresh run. So `dotnet build` needs no Rust.
 - **Packages (ARCH 2).** `contracts/kernel.cxi` (the Kernel, 1.0.0) and `contracts/pim.cxi` (PIM, 1.0.0). A context gets its package with its first published type.
 - **Versions are checked (ARCH 2).** Each package has a snapshot, `contracts/<package>.api`, its checked model printed as canonical `.cxi`. `arch-idlgen check` grades the changes since the snapshot (major, minor or patch; wiki [ARCH Contract IDL Format](ARCH-Contract-IDL-Format)) and fails unless the version is exactly the next one of that size. `arch-idlgen snapshot` writes the snapshot, and refuses a wrong version. A Kernel version also needs its reason in `contracts/kernel.changes`. On the .NET side, `SurfaceSnapshotTests` compares each package's hand-written C# surface with `contracts/<package>.cs.api`, and holds the Kernel's exact type list.
+
+## Internal RPC (ARCH 7)
+
+Since ARCH 7 (JAM-674) one service can call another over our own RPC protocol, specified on [ARCH RPC Format](ARCH-RPC-Format) (format `rpc/1`): gRPC's HTTP/2 wire protocol, implemented from scratch, carrying **cxw** messages (Protocol Buffers' wire format keyed by the IDL's field numbers), plus a JSON debug mode on the same paths for curl.
+
+- **Rust:** `arch-wire` (`arch/crates/arch-wire`, layer `foundation`) is the message layer: cxw, the JSON mapping, the framing, status codes, metadata and the call context. `arch-rpc` (`arch/crates/arch-rpc`, layer `runtime`) is the transport on `arch-http`'s HTTP/2: `RpcServer`, which the chassis mounts with `Setup::rpc`, and the client `RpcChannel`.
+- **C#:** `src/Crossdock.Rpc` (a `library`) is the same protocol on ASP.NET Core and `HttpClient`.
+- **Generated wire packages.** `arch-idlgen` writes, beside each contract package, its wire package: the Rust crate `arch/contracts/<package>-wire` and the C# project `Crossdock.<Ctx>.Contracts.Wire` (descriptor kind `wire`), with a codec per record and enum, a client and a dispatch per service. The Kernel's is `kernel-wire` (`Crossdock.Kernel.Wire`, kind `kernel-wire`). Today they exist for the Kernel and PIM.
+- **Methods** can be unary, server-streaming or client-streaming (`stream` in the IDL, format 2); bidirectional streaming is left for a later format. Every call carries an optional deadline (`grpc-timeout`), cancellation, a trace context, a caller identity and, for an `@command` method, its idempotency key.
+- **Tested both ways.** Both implementations read and write every golden file in `arch/crates/arch-wire/golden/rpc/v1/`, and the cross-language tests run the C# client against the Rust server and the Rust client against the C# server.
+- **Not yet used by the app.** No module calls another over RPC yet. ARCH 8 builds the generated clients and bindings that such calls will use (below).
+
+## Location-transparent clients (ARCH 8)
+
+Since ARCH 8 (JAM-675) a caller asks only for a contract (`IItemCatalog` in C#, `ItemCatalogCaller` in Rust), and a per-host binding table decides what serves it:
+
+- **Local:** the generated in-process adapter (`ItemCatalogLocal`) calls the implementation directly, with the same deadline, minimum budget, call context and cancellation as a remote call. Strict mode, on in test hosts, also round-trips each message through cxw.
+- **Remote:** the generated client over `rpc/1`, for example to a service on loopback.
+- **Native (C# only):** a Rust service loaded into the .NET process as a library, called through the `rpc-ffi/1` C ABI ([ARCH RPC FFI Format](ARCH-RPC-FFI-Format)) by `src/Crossdock.Rpc.Native`.
+
+The call context now carries the caller's actor and correlation ID, W3C baggage, tenant and cell. In C#, `Crossdock.Infrastructure` links the actor and correlation ID to the change log's `ActorContext` both ways, so a change a callee makes records the original caller (rule 7 across hops). A call with less time left than the channel's minimum budget is refused before it is sent. A loop over a generated client method that is not `@batch` fails the build: the Roslyn analyzer `src/Crossdock.Rpc.Analyzers` (CXRPC001, added to every C# project by the root `Directory.Build.props`) and `arch/tools/arch-chatty` for Rust.
+
+## Resilience pipeline (ARCH 13)
+
+Since ARCH 13 (JAM-680) every remote call can run through one **resilience pipeline** per dependency: a deadline, a bulkhead, a circuit breaker, retries under a retry budget, and a per-attempt timeout ([ARCH Resilience Policy Format](ARCH-Resilience-Policy-Format)). Its policies are named in one repo-wide catalog, `contracts/policies.cxr` (`standard` and `outbox-publish`), from which `arch-policygen` generates Rust and C#; `arch-fitness` fails a `sync` consume whose policy is not in it.
+
+- **Rust:** `arch/crates/arch-resilience`. `ResilientChannel` wraps any `arch_wire::Channel`, so a generated client runs through it unchanged; the server can push back on a retry (`grpc-retry-pushback-ms`, rpc/1 revision 1.2).
+- **C#:** `src/Crossdock.Resilience`, a line-for-line twin of the Rust pipeline, driven by `ResilienceDependency`; `Crossdock.Rpc.ResilientRpcChannel` wraps any `IRpcChannel`. Both implementations replay the same vector files and must make the same decision at every step.
+- **The outbox publish:** every outbox of a process shares one pipeline for the broker (dependency `messaging`, policy `outbox-publish`). Only an outage counts against the breaker; a rejected publish leaves its event in the outbox, held.
+- **MSG 5's redelivery** uses the shared backoff and jitter, but not the pipeline, since a redelivery is not a remote call.
+
+Metrics: `resilience.calls`, `resilience.rejected`, `resilience.retried` and `resilience.breaker.transitions`, tagged by dependency (the chassis's telemetry in Rust; meter `Crossdock.Resilience` in C#).
 
 ## Data
 
@@ -252,7 +285,7 @@ Request/reply (MSG 8, `Crossdock.Messaging.RequestReply`; the caller's types are
 
 ### Error responses
 
-Every error the app returns, from any module, is RFC 9457 Problem Details with a `code` extension and a `traceId`. Modules set their own codes (for example `ItemNotFound`). The host (`ErrorResponses` in `Crossdock.App`) adds a code to anything else: `RouteNotFound` for an unmatched route (404), `InternalError` for an unhandled exception (500), and `BadRequest`, `MethodNotAllowed` and similar for other statuses. A 500 never carries the exception message or a stack trace.
+Every error the app returns, from any module, is RFC 9457 Problem Details with a `code` extension and a `traceId`. Modules set their own codes (for example `ItemNotFound`). Each host (`ErrorResponses` in `Crossdock.Infrastructure/Hosting`, since ARCH 9) adds a code to anything else: `RouteNotFound` for an unmatched route (404), `InternalError` for an unhandled exception (500), and `BadRequest`, `MethodNotAllowed` and similar for other statuses. A 500 never carries the exception message or a stack trace.
 
 ## Delivery workflow
 
@@ -291,8 +324,8 @@ Each ticket's proof of done also carries a visual demo where one can be made. Te
 5. **Every relational table is normalized** (BCNF at least; optional facts in subtype tables; every foreign key, business key and query path indexed). Checked by `NormalizationTests` and `DeclaredQueryPathPlanTests` for every module's `DbContext`, by each module's API query-plan test, and documented on the [Data Model](Data-Model) page. The broker's file-based segment logs are not relational tables, so these rules don't apply to them; the broker's metadata tables follow them.
 6. **No database code**: no stored procedures, triggers, views or user-defined functions. `NoDatabaseCodeTests` scans every module's migration and create scripts, its EF model and the source code.
 7. **Change tracking is always on**, through the EF Core interceptor described above, from startup on; migration seed data is recorded by the committed migration itself. `ChangeLogRuleTests` checks that every module `DbContext` maps the change log. The broker's file-based logs are immutable records of their own history and are not change-logged; its metadata tables are.
-9. **Location transparency** (`CLAUDE.md` rule 9, added in ARCH 5). Cross-context calls use generated clients only, and every feature works in monolith and distributed mode; CI runs the acceptance suite in both. Until ARCH 8 (generated clients) and ARCH 10 (two-mode CI) ship, only monolith mode exists and no CI check enforces it. See [Deployment Modes](Deployment-Modes).
-10. **Every remote call has a deadline, a resilience policy and a declared fallback**, or a written reason for none (`CLAUDE.md` rule 10, added in ARCH 1). Commands prefer async messages; a synchronous call needs a reason in the descriptor. `arch-fitness` checks the declared calls: the format requires the fields on every `sync` consume. ARCH 13 and ARCH 15 will enforce it at run time. Rule 8 is reserved for OBS 3 (JAM-583), which builds it.
+9. **Every service runs as its own process** (`CLAUDE.md` rule 9, added in ARCH 5, changed in ARCH 9). There is no monolith mode. Each module and each Rust service is its own process, placed by the topology manifest; cross-context calls use generated clients only, over rpc/1 between processes; public HTTP traffic enters through arch-router. ARCH 10 adds the acceptance suite on the topology. See [Deployment Modes](Deployment-Modes).
+10. **Every remote call has a deadline, a resilience policy and a declared fallback**, or a written reason for none (`CLAUDE.md` rule 10, added in ARCH 1). Commands prefer async messages; a synchronous call needs a reason in the descriptor. `arch-fitness` checks the declared calls: the format requires the fields on every `sync` consume. Since ARCH 13 the resilience pipeline runs the named policy at run time and `arch-fitness` checks that it exists; ARCH 15 adds the fallbacks. Rule 8 is reserved for OBS 3 (JAM-583), which builds it.
 11. **Contracts are tested from the consumer side** (`CLAUDE.md` rule 11, added in ARCH 5). Every consumer has contract tests, providers verify them in CI, and a release that fails can-i-deploy is blocked. A scaffolded service's `tests/contract.rs` is the first such test; ARCH 35 builds the contract broker and the can-i-deploy gate.
 12. **Build from scratch** (`CLAUDE.md` rule 12). Nothing that ships uses a third-party open-source library or tool. CrossDB, MSG and ARCH use the Rust standard library only, with no crates; everything else in the app is C# on .NET (JAM-940). The allowlist is [`docs/allowed-dependencies.md`](https://github.com/JesterXane/crossdock/blob/main/docs/allowed-dependencies.md).
 13. to 16. **Rust rules** (`CLAUDE.md` rules 13 to 16): correctness gates, formats that are forever, a justification for every `unsafe` block, and logged, reversible self-tuning. Since JAM-940 they apply to all Rust code: CrossDB, MSG and ARCH. See [CrossDB Architecture](CrossDB-Architecture).

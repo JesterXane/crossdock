@@ -214,6 +214,12 @@ pub enum Statement {
         if_not_exists: bool,
         name: Name,
     },
+    /// `CREATE JSON SCHEMA [IF NOT EXISTS] 'text'` (DB 18, JAM-745): the schema is named by its own `$id`.
+    CreateJsonSchema {
+        if_not_exists: bool,
+        /// One `CHARACTER_STRING`: the schema's JSON text.
+        text: Literal,
+    },
     AlterTable {
         name: Name,
         actions: Vec<AlterTableAction>,
@@ -477,6 +483,8 @@ pub enum PipeStep {
         limit: Id<Expr>,
         offset: Option<Id<Expr>>,
     },
+    /// `VERSIONS n`: the newest `n` cells of each (row key, qualifier) of a wide-column table (DB 18 decision 262).
+    Versions(Id<Expr>),
     TableSample(TableSample),
     With(Vec<CommonTable>),
     Pivot {
@@ -868,8 +876,24 @@ pub struct CreateTable {
     pub if_not_exists: bool,
     pub name: Name,
     pub elements: Vec<TableElement>,
+    /// `WITH (name = value, ...)`, in written order (DB 18, JAM-745); empty without `WITH`.
+    pub options: Vec<TableOption>,
     /// `ON COMMIT PRESERVE ROWS` (`Some(true)`) or `DELETE ROWS`.
     pub on_commit_preserve: Option<bool>,
+}
+
+/// One table option, `name = value`, such as `MODEL = KEY_VALUE`. The binder checks both words.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableOption {
+    pub name: Ident,
+    pub value: TableOptionValue,
+}
+
+/// A table option's value: a name, or an unsigned `EXACT_NUMBER` (DB 18 decision 263).
+#[derive(Debug, Clone, PartialEq)]
+pub enum TableOptionValue {
+    Name(Ident),
+    Number(Span),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -923,6 +947,8 @@ pub enum ColumnConstraint {
     Unique,
     References(References),
     Check(Id<Expr>),
+    /// `JSON SCHEMA '<$id>'` (DB 18, JAM-745): one `CHARACTER_STRING`, the registered schema's `$id`.
+    JsonSchema(Literal),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -948,7 +974,8 @@ pub struct TableConstraint {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum TableConstraintKind {
-    PrimaryKey(Vec<Ident>),
+    /// Each column with its direction: `Some(true)` for `ASC`, `Some(false)` for `DESC` (DB 18 decision 258).
+    PrimaryKey(Vec<(Ident, Option<bool>)>),
     Unique(Vec<Ident>),
     ForeignKey {
         columns: Vec<Ident>,
@@ -982,10 +1009,27 @@ pub enum Rule5Declaration {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateIndex {
     pub unique: bool,
+    /// `CREATE INVERTED INDEX` (DB 18): one key part, a column with no path and no direction.
+    pub inverted: bool,
     pub if_not_exists: bool,
     pub name: Ident,
     pub table: Name,
-    pub columns: Vec<(Ident, Option<bool>)>,
+    pub columns: Vec<IndexKeyPart>,
+}
+
+/// One key part of `CREATE INDEX`: a column, or the values a path finds in one (DB 18), and its direction.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IndexKeyPart {
+    pub column: Ident,
+    pub path: Option<IndexPath>,
+    pub asc: Option<bool>,
+}
+
+/// `PATH '<SQL/JSON path>' AS <type>`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IndexPath {
+    pub path: Literal,
+    pub ty: Id<Type>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1099,6 +1143,12 @@ pub enum Drop {
     Schema {
         if_exists: bool,
         name: Name,
+    },
+    /// `DROP JSON SCHEMA [IF EXISTS] '<$id>'` (DB 18, JAM-745).
+    JsonSchema {
+        if_exists: bool,
+        /// One `CHARACTER_STRING`: the schema's `$id`.
+        id: Literal,
     },
 }
 

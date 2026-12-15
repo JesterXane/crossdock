@@ -1,0 +1,17 @@
+[package]
+name = "arch-chatty"
+description = "The Rust chatty-interface check (ARCH 8, JAM-675): generated-client calls inside loops (wiki ARCH-Contract-IDL-Format, \"Location transparency\")."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "checks"
+
+[lib]
+doctest = false
+
+[dependencies]
+crossdb-policy = { path = "../../../crossdb/tools/crossdb-policy" }

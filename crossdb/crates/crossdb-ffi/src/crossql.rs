@@ -1,9 +1,9 @@
 //! CrossQL statements through the ABI (wiki CrossDB-C-ABI, "Statements" and "Explain"): parsed and bound against the
 //! database's in-memory catalog (decision 30). DDL changes the catalog, and the rows follow it, when it executes;
-//! `EXPLAIN` returns its plan as `crossdb-plan/3` rows; queries and data changes are planned under the session's
-//! scan policy and run by DB 41's executor on the database's [`RowStore`] (JAM-1057), and `EXPLAIN ANALYZE` runs its
-//! statement and returns the plan rows with `actual_rows` filled. Every parse, bind, lowering and planning is recorded
-//! in the database's telemetry (JAM-1057 decision 25cs).
+//! `EXPLAIN` returns its plan as `crossdb-plan` rows (version 4); queries and data changes are planned under the
+//! session's scan policy and run by DB 41's executor on the database's [`RowStore`] (JAM-1057), and `EXPLAIN ANALYZE`
+//! runs its statement and returns the plan rows with `actual_rows` filled. Every parse, bind, lowering and planning is
+//! recorded in the database's telemetry (JAM-1057 decision 25cs).
 
 use crossdb_bind::Session;
 use crossdb_bind::bound::Kind;
@@ -298,8 +298,8 @@ pub fn execute(
                     bound.span,
                 ),
                 _ => Failure::crossql(
-                    crossdb_bind::error::Code::Ddl0001.as_str(),
-                    crossdb_bind::error::Code::Ddl0001.sqlstate(),
+                    crossdb_bind::apply::code_of(&e).as_str(),
+                    crossdb_bind::apply::code_of(&e).sqlstate(),
                     format!("the catalog refused the change: {e}"),
                     text,
                     bound.span,
@@ -402,7 +402,8 @@ pub fn explain(
     }
 }
 
-/// The plan columns, in `crossdb-plan/1`'s order and types (wiki CrossDB-Plan-Format).
+/// The plan columns, in the order and types of `crossdb-plan`'s current version, 3 (wiki CrossDB-Plan-Format;
+/// DB 18 decision 289).
 pub fn plan_columns() -> Vec<ColumnSpec> {
     let text = |n: &str| ColumnSpec::new(n, Type::Text);
     vec![
@@ -418,6 +419,7 @@ pub fn plan_columns() -> Vec<ColumnSpec> {
         text("exemption"),
         ColumnSpec::new("estimate_rows", Type::Int64),
         ColumnSpec::new("actual_rows", Type::Int64),
+        text("seeks"),
     ]
 }
 
@@ -439,6 +441,7 @@ pub fn plan_rows(rows: &[PlanRow]) -> Vec<Vec<Option<Value>>> {
                 t(&r.exemption),
                 r.estimate_rows.map(Value::Int64),
                 r.actual_rows.map(Value::Int64),
+                t(&r.seeks),
             ]
         })
         .collect()
@@ -590,6 +593,41 @@ mod tests {
             execute(&point, &mut cat, &mut session).unwrap_err().code,
             Code::InvalidArgument,
             "$1 is not bound"
+        );
+    }
+
+    /// Decision 289: the batch has `crossdb-plan` version 3's thirteen columns, `seeks` last.
+    #[test]
+    fn the_plan_batch_ends_with_the_seeks_column() {
+        let mut cat = MemoryCatalog::new();
+        let mut session = Session::default();
+        for ddl in [
+            "CREATE TABLE d (id BIGINT PRIMARY KEY, doc DOCUMENT)",
+            "CREATE INVERTED INDEX d_doc ON d (doc)",
+        ] {
+            execute(
+                &prepare(ddl, &cat, &session).expect("prepares"),
+                &mut cat,
+                &mut session,
+            )
+            .expect("runs");
+        }
+        let cols = plan_columns();
+        assert_eq!(cols.len(), 13);
+        assert_eq!(cols[12], ColumnSpec::new("seeks", Type::Text));
+        let rows = explain(
+            "SELECT id FROM d WHERE JSON_EXISTS(doc, 'strict $.a ? (@ == \"x\")')",
+            &cat,
+            &session,
+        )
+        .expect("plans");
+        let batch = plan_rows(&rows);
+        assert!(batch.iter().all(|r| r.len() == 13));
+        assert!(
+            batch
+                .iter()
+                .any(|r| r[12] == Some(Value::Text("'$.a'".to_string()))),
+            "{rows:?}"
         );
     }
 

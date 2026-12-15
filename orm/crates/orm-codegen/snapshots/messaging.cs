@@ -5045,7 +5045,7 @@ public sealed partial class SubscriptionRetryPolicies
     private readonly global::System.Guid _topic_id;
     private int _max_attempts;
     private long _initial_backoff_ms;
-    private double _backoff_multiplier;
+    private int _backoff_multiplier;
     private long _max_backoff_ms;
     private _rt.EntityState _state;
     private ulong _dirty0;
@@ -5057,7 +5057,7 @@ public sealed partial class SubscriptionRetryPolicies
         global::System.Guid topicId,
         int maxAttempts,
         long initialBackoffMs,
-        double backoffMultiplier,
+        int backoffMultiplier,
         long maxBackoffMs)
     {
         _group_id = groupId;
@@ -5156,7 +5156,7 @@ public sealed partial class SubscriptionRetryPolicies
     public _rt.Original<long> OriginalInitialBackoffMs => _originals is null ? default : _originals.InitialBackoffMs;
 
     /// <summary>The column <c>backoff_multiplier</c>. On a loaded row, setting it records the change.</summary>
-    public double BackoffMultiplier
+    public int BackoffMultiplier
     {
         get => _backoff_multiplier;
         set
@@ -5175,7 +5175,7 @@ public sealed partial class SubscriptionRetryPolicies
     }
 
     /// <summary><c>backoff_multiplier</c> as loaded, when it has changed since; no value when it hasn't.</summary>
-    public _rt.Original<double> OriginalBackoffMultiplier => _originals is null ? default : _originals.BackoffMultiplier;
+    public _rt.Original<int> OriginalBackoffMultiplier => _originals is null ? default : _originals.BackoffMultiplier;
 
     /// <summary>The column <c>max_backoff_ms</c>. On a loaded row, setting it records the change.</summary>
     public long MaxBackoffMs
@@ -5203,7 +5203,7 @@ public sealed partial class SubscriptionRetryPolicies
     {
         public _rt.Original<int> MaxAttempts;
         public _rt.Original<long> InitialBackoffMs;
-        public _rt.Original<double> BackoffMultiplier;
+        public _rt.Original<int> BackoffMultiplier;
         public _rt.Original<long> MaxBackoffMs;
     }
 }
@@ -5234,7 +5234,7 @@ public readonly ref struct SubscriptionRetryPoliciesView : _rt.IEntityRow<Subscr
         new _rt.ColumnKind(_rt.OrmKind.Uuid),
         new _rt.ColumnKind(_rt.OrmKind.Int32),
         new _rt.ColumnKind(_rt.OrmKind.Int64),
-        new _rt.ColumnKind(_rt.OrmKind.Float64),
+        new _rt.ColumnKind(_rt.OrmKind.Int32),
         new _rt.ColumnKind(_rt.OrmKind.Int64),
     ];
 
@@ -5269,7 +5269,7 @@ public readonly ref struct SubscriptionRetryPoliciesView : _rt.IEntityRow<Subscr
     public long InitialBackoffMs => _batch.Int64(3, _row);
 
     /// <summary>The column <c>backoff_multiplier</c>.</summary>
-    public double BackoffMultiplier => _batch.Float64(4, _row);
+    public int BackoffMultiplier => _batch.Int32(4, _row);
 
     /// <summary>The column <c>max_backoff_ms</c>.</summary>
     public long MaxBackoffMs => _batch.Int64(5, _row);
@@ -5298,8 +5298,8 @@ public static class SubscriptionRetryPoliciesTable
         new("subscription_retry_policies", "initial_backoff_ms", 3, new _rt.ColumnKind(_rt.OrmKind.Int64), false);
 
     /// <summary>The column <c>backoff_multiplier</c>.</summary>
-    public static readonly _rt.Column<SubscriptionRetryPolicies, double> BackoffMultiplier =
-        new("subscription_retry_policies", "backoff_multiplier", 4, new _rt.ColumnKind(_rt.OrmKind.Float64), false);
+    public static readonly _rt.Column<SubscriptionRetryPolicies, int> BackoffMultiplier =
+        new("subscription_retry_policies", "backoff_multiplier", 4, new _rt.ColumnKind(_rt.OrmKind.Int32), false);
 
     /// <summary>The column <c>max_backoff_ms</c>.</summary>
     public static readonly _rt.Column<SubscriptionRetryPolicies, long> MaxBackoffMs =

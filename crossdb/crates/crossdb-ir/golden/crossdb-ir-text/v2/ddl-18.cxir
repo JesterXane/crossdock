@@ -1,0 +1,4 @@
+crossdb-ir-text 2
+%1 = CreateTable table(metrics) columns('host TEXT NOT NULL', 'metric TEXT NOT NULL', 'taken TIMESTAMP NOT NULL', 'reading BIGINT') constraints('PRIMARY KEY (host, metric, taken DESC)') model(wide-column) max-versions(3)
+  {card: 0..0}
+return %1

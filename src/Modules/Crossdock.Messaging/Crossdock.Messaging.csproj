@@ -11,6 +11,7 @@
     <ProjectReference Include="..\..\Crossdock.Wire\Crossdock.Wire.csproj" />
     <ProjectReference Include="..\..\Crossdock.Infrastructure\Crossdock.Infrastructure.csproj" />
     <ProjectReference Include="..\..\Crossdock.Eventing\Crossdock.Eventing.csproj" />
+    <ProjectReference Include="..\..\Crossdock.Resilience\Crossdock.Resilience.csproj" />
   </ItemGroup>
 
   <ItemGroup>

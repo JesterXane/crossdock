@@ -491,6 +491,24 @@ impl Binder<'_> {
                     None,
                 )
             }
+            S::CreateJsonSchema {
+                if_not_exists,
+                text,
+            } => {
+                self.need(
+                    ObjectRef::JsonSchema(String::new()),
+                    Action::Create,
+                    vec![],
+                    span,
+                );
+                (
+                    Kind::ddl(crate::bound::Ddl::CreateJsonSchema {
+                        text: stmt::string_value(self.src, text),
+                        if_not_exists: *if_not_exists,
+                    }),
+                    None,
+                )
+            }
             S::AlterTable { name, actions } => (Kind::ddl(self.alter_table(name, actions)?), None),
             S::AlterPropertyGraph { name, action } => {
                 (Kind::ddl(self.alter_graph(name, action)?), None)

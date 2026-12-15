@@ -1,10 +1,10 @@
-//! The `crossdb-plan/1` rows and their text form (wiki CrossDB-Plan-Format).
+//! The `crossdb-plan/3` rows and their text form (wiki CrossDB-Plan-Format), and versions 1 and 2's.
 
 #![forbid(unsafe_code)]
 
 mod common;
 
-use crossdb_opt::{PlanRow, read_rows, write_rows};
+use crossdb_opt::{PlanRow, read_rows, read_rows_version, write_rows, write_rows_version};
 
 #[test]
 fn rows_are_numbered_in_pre_order_with_their_parents() {
@@ -53,17 +53,43 @@ fn every_field_round_trips_with_escapes_and_nulls() {
         exemption: Some("p: a reason".into()),
         estimate_rows: Some(-3),
         actual_rows: Some(i64::MAX),
+        seeks: Some("'$.a', '$.a[*]'".into()),
     }];
     let text = write_rows(&rows);
     assert!(text.contains("a\\tb\\nc\\\\d\\re"), "{text}");
     assert_eq!(read_rows(&text).unwrap(), rows);
 }
 
+/// Versions 1 and 2 have twelve columns: they are written without `seeks` and read with it `None`.
+#[test]
+fn versions_1_and_2_have_twelve_columns() {
+    let row = PlanRow {
+        node: 1,
+        operator: "Scan".into(),
+        access: Some("full-scan".into()),
+        scan_check: Some("refused".into()),
+        ..PlanRow::default()
+    };
+    for v in [1, 2] {
+        let text = write_rows_version(std::slice::from_ref(&row), v);
+        assert_eq!(text.lines().next().unwrap().split('\t').count(), 12);
+        assert!(!text.contains("seeks"));
+        assert_eq!(read_rows_version(&text, v).unwrap(), vec![row.clone()]);
+        let e = read_rows_version(&write_rows(std::slice::from_ref(&row)), v).unwrap_err();
+        assert!(e.message.contains("12 column names"), "{e}");
+    }
+    let mut with_seeks = row.clone();
+    with_seeks.seeks = Some("'$.a'".into());
+    assert!(crossdb_opt::check_version(std::slice::from_ref(&with_seeks), 3).is_ok());
+    let e = crossdb_opt::check_version(&[with_seeks], 2).unwrap_err();
+    assert!(e.contains("seeks"), "{e}");
+}
+
 #[test]
 fn the_reader_rejects_what_the_format_forbids() {
     let header = crossdb_opt::rows::COLUMNS.join("\t");
     let row = |fields: &str| format!("{header}\n{fields}\n");
-    let good = "1\t\\N\tScan\tt\tfull-scan\t\\N\t\\N\t\\N\trefused\t\\N\t\\N\t\\N";
+    let good = "1\t\\N\tScan\tt\tfull-scan\t\\N\t\\N\t\\N\trefused\t\\N\t\\N\t\\N\t\\N";
     assert!(read_rows(&row(good)).is_ok());
     for (text, want) in [
         ("node\tparent\n".to_owned(), "header"),

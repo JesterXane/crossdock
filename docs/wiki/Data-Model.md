@@ -1,6 +1,6 @@
 # Data Model
 
-_Last updated: 2026-12-10, after JAM-960 (ORM 3)._
+_Last updated: 2026-12-14, during JAM-680 (ARCH 13): the retry policy's BackoffMultiplier is integer hundredths._
 
 This page describes every relational table, as built. Each module owns its tables, prefixed with the module name. Two modules have tables so far: PIM (`Crossdock.Pim`, prefix `pim_`, migration `PimFoundation`) and Messaging (`Crossdock.Messaging`, prefix `messaging_`, migrations `MessagingFoundation` to `MessagingRequestReply`). Both are SQLite, accessed through EF Core. Since MSG 9 a module can also opt in to the transactional outbox and inbox tables of the shared `Crossdock.Eventing` project, under its own prefix; no production module has done so yet (see [Transactional outbox and inbox](#transactional-outbox-and-inbox-opt-in-per-module)).
 
@@ -475,7 +475,7 @@ erDiagram
         TEXT TopicId PK
         INTEGER MaxAttempts
         INTEGER InitialBackoffMs
-        REAL BackoffMultiplier
+        INTEGER BackoffMultiplier
         INTEGER MaxBackoffMs
     }
     messaging_dead_letter_queues {
@@ -506,7 +506,7 @@ erDiagram
 
 | Table | Key | FDs | Normal form and why |
 | -- | -- | -- | -- |
-| `messaging_subscription_retry_policies` | (`GroupId`, `TopicId`), FK to the subscription (cascade) | (GroupId, TopicId) → MaxAttempts, InitialBackoffMs, BackoffMultiplier, MaxBackoffMs | BCNF: one row per subscription (a 1:1 subtype of `messaging_group_subscriptions`). Checks: MaxAttempts 1 to 1,000, InitialBackoffMs at least 0, BackoffMultiplier 1 to 10, MaxBackoffMs from InitialBackoffMs to 86,400,000. Indexed on TopicId. Unsubscribe, group delete and topic delete remove the row through EF (never by the cascade), so the change log records it. |
+| `messaging_subscription_retry_policies` | (`GroupId`, `TopicId`), FK to the subscription (cascade) | (GroupId, TopicId) → MaxAttempts, InitialBackoffMs, BackoffMultiplier, MaxBackoffMs | BCNF: one row per subscription (a 1:1 subtype of `messaging_group_subscriptions`). Checks: MaxAttempts 1 to 1,000, InitialBackoffMs at least 0, BackoffMultiplier 100 to 1,000 (hundredths: 200 is ×2; ARCH 13), MaxBackoffMs from InitialBackoffMs to 86,400,000. Indexed on TopicId. Unsubscribe, group delete and topic delete remove the row through EF (never by the cascade), so the change log records it. |
 | `messaging_dead_letter_queues` | (`GroupId`, `SourceTopicId`); unique `DlqTopicId` (FK to `messaging_topics`, restrict); FK GroupId (restrict) | (GroupId, SourceTopicId) → DlqTopicId; DlqTopicId → GroupId, SourceTopicId | BCNF: both determinants are candidate keys. SourceTopicId has no FK: the mapping outlives a deleted source topic, so its letters can still be listed and discarded. Deleted with the group, through EF, before the DLQ topic. |
 | `messaging_dead_letter_action_codes` | `Code` | Code → Name | BCNF. Seeded: DEAD_LETTERED, REDRIVEN, REDRIVE_COMPLETED, RELEASED, DISCARDED, and SUPERSEDED (JAM-161: a rewind delivered the letter's source message again). |
 | `messaging_dead_letter_reason_codes` | `Code` | Code → Name | BCNF. Seeded: NACK, VISIBILITY_TIMEOUT. |

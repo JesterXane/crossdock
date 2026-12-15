@@ -29,6 +29,9 @@ pub struct Column {
     pub nullable_reason: Option<String>,
     /// `ATOMIC REASON '...'`: rule 5's written reason for a value kept whole.
     pub atomic_reason: Option<String>,
+    /// `JSON SCHEMA '<$id>'`: the registered JSON Schema every non-NULL value of this `DOCUMENT` or `JSON` column
+    /// must match (DB 18 decisions 210 and 227).
+    pub json_schema: Option<String>,
 }
 
 impl Column {
@@ -43,8 +46,19 @@ impl Column {
             generated: Generated::No,
             nullable_reason: None,
             atomic_reason: None,
+            json_schema: None,
         }
     }
+}
+
+/// A JSON Schema registered with `CREATE JSON SCHEMA` (DB 18 decisions 217 and 226): named by its own absolute
+/// `$id`, and checked against its meta-schema when created.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JsonSchema {
+    /// The schema's `$id`, an absolute URI.
+    pub id: String,
+    /// The schema's JSON text, as written.
+    pub text: String,
 }
 
 /// A key: a primary key, a unique constraint or a business key.
@@ -52,6 +66,9 @@ impl Column {
 pub struct Key {
     pub name: Option<Ident>,
     pub columns: Vec<usize>,
+    /// Which columns sort descending, one flag per column, for a primary key written with `DESC` (DB 18 decision
+    /// 258); empty when every column is ascending, as for every unique constraint and business key.
+    pub descending: Vec<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,6 +125,31 @@ pub struct Table {
     pub foreign_keys: Vec<ForeignKey>,
     pub checks: Vec<Check>,
     pub rule5: Rule5,
+    /// How the table's rows are stored: `WITH (MODEL = ...)` (DB 18 decisions 53, 236 and 252).
+    pub model: TableModel,
+}
+
+/// A table's storage model (DB 18, JAM-745).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TableModel {
+    /// An ordinary table: rows named by UIDs in a primary tree, with any indexes (decision 55). The default.
+    #[default]
+    Relational,
+    /// A key-value table: rows in one tree clustered by primary key, with no UIDs, so no secondary index, no
+    /// `UNIQUE` constraint or business key beyond the primary key and no use in a property graph (decisions 53, 251
+    /// and 252).
+    KeyValue,
+    /// A wide-column table (a column family): the key-value storage, keyed by (row key columns, qualifier, version
+    /// `DESC`) with one value column; `MAX_VERSIONS` keeps at most that many cells per (row key, qualifier)
+    /// (decisions 54 and 257 to 264).
+    WideColumn { max_versions: Option<u32> },
+}
+
+impl TableModel {
+    /// Whether rows are stored in a key-value tree with no UIDs: `KEY_VALUE` and `WIDE_COLUMN` (decision 260).
+    pub fn is_keyed(self) -> bool {
+        !matches!(self, TableModel::Relational)
+    }
 }
 
 impl Table {
@@ -123,6 +165,7 @@ impl Table {
             foreign_keys: Vec::new(),
             checks: Vec::new(),
             rule5: Rule5::default(),
+            model: TableModel::Relational,
         }
     }
 
@@ -150,8 +193,45 @@ pub struct Index {
     pub name: Name,
     pub table: Name,
     pub unique: bool,
-    /// Each key column and whether it is ascending.
+    /// Each key column and whether it is ascending. A path part is not among them: [`IndexKind::Path`] says where
+    /// it goes. An inverted index has none.
     pub columns: Vec<(usize, bool)>,
+    pub kind: IndexKind,
+}
+
+/// What an index's key holds (DB 18 decisions 278 and 279).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum IndexKind {
+    /// Only the columns.
+    #[default]
+    Columns,
+    /// The columns, and one key part of the values a SQL/JSON path finds in a document.
+    Path(PathPart),
+    /// An inverted index on one DOCUMENT or JSON column: each leaf of a document as `(path TEXT, value ANY)`
+    /// (decisions 205 to 209).
+    Inverted { column: usize },
+}
+
+/// `<column> PATH '<path>' AS <type>`: a key part of each value the path finds in the column, converted to the type
+/// (decisions 45 and 199 to 204).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathPart {
+    /// Its position among the key parts: 0 is before the first column.
+    pub at: usize,
+    /// The DOCUMENT or JSON column the path reads.
+    pub column: usize,
+    /// The path text as written.
+    pub path: String,
+    pub ty: Type,
+    pub asc: bool,
+}
+
+impl Index {
+    /// Whether every key part is a column, so the key columns are all there is to match (the planner's ordinary
+    /// access paths).
+    pub fn is_plain(&self) -> bool {
+        self.kind == IndexKind::Columns
+    }
 }
 
 /// A property of a label: its name, type, and the column it reads when it is one.

@@ -7,16 +7,21 @@ To upgrade, add a sibling version directory (for example `unicode/19.0.0/`) with
 ## Licences
 
 - `unicode/18.0.0/`: Unicode License v3, `unicode/18.0.0/license.txt`, fetched from https://www.unicode.org/license.txt. The Unicode terms of use (https://www.unicode.org/copyright.html, section 3.3) apply it to all Unicode Data Files under https://www.unicode.org/Public/.
+- `unicode/17.0.0/`: Unicode License v3, `unicode/17.0.0/license.txt`, fetched from https://www.unicode.org/license.txt (byte for byte the same file as 18.0.0's).
 - `cldr/49/`: Unicode License v3, `cldr/49/LICENSE`, the `LICENSE` file of the CLDR repository at tag `release-49`.
 - `icu/79.1/`: Unicode License v3, `icu/79.1/LICENSE`, the `LICENSE` file of the ICU repository at tag `release-79.1`.
 - `tz/2026f/`: public domain, `tz/2026f/LICENSE` ("all files in the tz code and data (including this LICENSE file) are in the public domain"; the BSD-licensed files it names are not pinned).
 - `nist-cavp/`: works of the U.S. Government, published by NIST; under 17 U.S.C. 105 they are not subject to copyright in the United States (NIST's copyright statement: https://www.nist.gov/oism/copyrights). No licence file is needed.
 - `rfc/rfc8032.txt`: the text of RFC 8032, kept whole and unchanged, under the IETF Trust's Legal Provisions Relating to IETF Documents (https://trustee.ietf.org/license-info), which allow copying an RFC in its entirety.
 - `wycheproof/`: Apache License 2.0, `wycheproof/LICENSE`, the `LICENSE` file of the Wycheproof repository at the pinned commit.
+- `libc-test/63e36e9/`: the MIT licence in `libc-test/63e36e9/COPYRIGHT`, the `COPYRIGHT` file of the libc-test repository at the pinned commit. The `ucb/` files are also under Sun Microsystems' notice at the top of each file (free to copy and distribute, not for a fee beyond media costs, the notice kept), which the files carry unchanged. libc-test's `crlibm/` vectors are GPL v2 and are not pinned (JAM-745 decision 109).
+- `json-schema-test-suite/c03f61e/`: MIT licence, `json-schema-test-suite/c03f61e/LICENSE`, the `LICENSE` file of the JSON-Schema-Test-Suite repository at the pinned commit.
+- `json-schema/2020-12/`: BSD 3-clause (chosen from BSD 3-clause or AFL 3.0), `json-schema/2020-12/LICENSE`; reproduced in `crossdb/NOTICE` because these files ship.
+- `test262/e4a5a93/`: Ecma International's BSD licence for Test262, `test262/e4a5a93/LICENSE`, the `LICENSE` file of the test262 repository at the pinned commit.
 
 ## Unicode 18.0.0
 
-Released 2026-09-16 (https://www.unicode.org/versions/Unicode18.0.0/). Sources: `ucd/` from https://www.unicode.org/Public/18.0.0/ucd/ and `uca/` from https://www.unicode.org/Public/18.0.0/uca/ (UTS 10 revision 55; the `CollationTest_*.txt` files are extracted, unchanged, from `CollationTest.zip` in that directory). Fetched 2026-12-08, except `ucd/Blocks.txt`, fetched 2026-12-12 by DB 41 (JAM-768) for regular expression block names.
+Released 2026-09-16 (https://www.unicode.org/versions/Unicode18.0.0/). Sources: `ucd/` from https://www.unicode.org/Public/18.0.0/ucd/ and `uca/` from https://www.unicode.org/Public/18.0.0/uca/ (UTS 10 revision 55; the `CollationTest_*.txt` files are extracted, unchanged, from `CollationTest.zip` in that directory). Fetched 2026-12-08, except `ucd/Blocks.txt`, fetched 2026-12-12 by DB 41 (JAM-768) for regular expression block names, and `ucd/PropertyAliases.txt`, `ucd/PropertyValueAliases.txt`, `ucd/ScriptExtensions.txt` and `ucd/extracted/DerivedBinaryProperties.txt`, fetched 2026-12-13 by DB 18 (JAM-745) for the ECMA-262 regular expressions' property escapes, and `ucd/extracted/DerivedGeneralCategory.txt`, fetched 2026-12-13 by DB 18 for the test262 runner (below).
 
 | File | Bytes | SHA-256 |
 | -- | --: | -- |
@@ -32,7 +37,10 @@ Released 2026-09-16 (https://www.unicode.org/versions/Unicode18.0.0/). Sources: 
 | `unicode/18.0.0/ucd/DerivedNormalizationProps.txt` | 1396877 | `98ac7f67d985fe781e317f6182e885e94cabb0c314769e6dd73e48b226931ccd` |
 | `unicode/18.0.0/ucd/NormalizationTest.txt` | 2863708 | `25a50d816764b04abfb4a646d3eb2b2a803284c3873d9a06757b94fe4513dde3` |
 | `unicode/18.0.0/ucd/PropList.txt` | 149040 | `f438f532e8737bb8a2702126cdf9c4af5e357c58c7acf9d9eb2fc7c1a1d955d6` |
+| `unicode/18.0.0/ucd/PropertyAliases.txt` | 9900 | `83b8df695f9da543dba02b0be2b8bd72f0b52836ad264be113c6d285021ef025` |
+| `unicode/18.0.0/ucd/PropertyValueAliases.txt` | 83536 | `06c4c8eaf7b0bf34abe73b113da1215bd784ac254d4c223600b90267caa4bbbd` |
 | `unicode/18.0.0/ucd/ReadMe.txt` | 729 | `b0ea442f29dee90584aacd3665a6e1ce87ffc917a4d31f34e1916d2d6f7f9205` |
+| `unicode/18.0.0/ucd/ScriptExtensions.txt` | 21145 | `5c9d34a922f687726f2a8bcf57d49f905987e51f1b21b58c95a00fbe255cec23` |
 | `unicode/18.0.0/ucd/Scripts.txt` | 196089 | `0071fd81b6aeae25f6e8bce8efec3066a6476a91b49bdb2f52dc76e817862a6a` |
 | `unicode/18.0.0/ucd/SpecialCasing.txt` | 17422 | `8538dea57c184f1ef3783885ea79677b10f6efa06423717157e63712f14d1ad2` |
 | `unicode/18.0.0/ucd/UnicodeData.txt` | 2243593 | `0736451de439ae7baf1425136617da495e09ee5afbe6e394374db7009ea08950` |
@@ -43,6 +51,27 @@ Released 2026-09-16 (https://www.unicode.org/versions/Unicode18.0.0/). Sources: 
 | `unicode/18.0.0/ucd/auxiliary/WordBreakProperty.txt` | 116210 | `8dbfa17063e11084201f33c3e76d485d3b9166930c71db8e39ed1c9234171aec` |
 | `unicode/18.0.0/ucd/auxiliary/WordBreakTest.txt` | 322136 | `3dd70c071781276067c680d87303f60434adce7b067bd063194af374edad86a5` |
 | `unicode/18.0.0/ucd/emoji/emoji-data.txt` | 108719 | `80d00f8e616a0ef27fd6b8de3b758c06383b5d917e2977709578e68baf733bf1` |
+| `unicode/18.0.0/ucd/extracted/DerivedBinaryProperties.txt` | 18081 | `f4336d325727d94c31f06b660488f5213a5b6f6cf8bb55b090f87bac704805a5` |
+| `unicode/18.0.0/ucd/extracted/DerivedGeneralCategory.txt` | 282143 | `d6b151d2d40ee9b1876d26f417980f45ffae47b6055ccf7203cb31f07a030f94` |
+
+## Unicode 17.0.0 (test only)
+
+Released 2025-09-09 (https://www.unicode.org/versions/Unicode17.0.0/). Source: `ucd/` from https://www.unicode.org/Public/17.0.0/ucd/, fetched 2026-12-13 by DB 18 (JAM-745, decision 221). Nothing CrossDB ships is generated from these files. test262's property escape tests (`test262/e4a5a93/`) are generated for Unicode 17.0.0, while CrossDB's tables are Unicode 18.0.0; the runner (`crates/crossdb-exec/tests/test262.rs`) reads these files and the 18.0.0 ones to allow a difference only at a code point whose property value changed between the two versions. Licence: `unicode/17.0.0/license.txt`, the same Unicode License v3 file as 18.0.0's.
+
+| File | Bytes | SHA-256 |
+| -- | --: | -- |
+| `unicode/17.0.0/license.txt` | 1995 | `e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96` |
+| `unicode/17.0.0/ucd/DerivedCoreProperties.txt` | 1134783 | `24c7fed1195c482faaefd5c1e7eb821c5ee1fb6de07ecdbaa64b56a99da22c08` |
+| `unicode/17.0.0/ucd/DerivedNormalizationProps.txt` | 1377582 | `71fd6a206a2c0cdd41feb6b7f656aa31091db45e9cedc926985d718397f9e488` |
+| `unicode/17.0.0/ucd/PropList.txt` | 145465 | `130dcddcaadaf071008bdfce1e7743e04fdfbc910886f017d9f9ac931d8c64dd` |
+| `unicode/17.0.0/ucd/PropertyAliases.txt` | 9619 | `4441f573caf952ffece1d7c892e7715bd7136dfc26f96eb6f268bf1e474715fb` |
+| `unicode/17.0.0/ucd/PropertyValueAliases.txt` | 81858 | `64e9a5f76f7a1e8b5a47d6a1f9a26522a251208f5276bdfa1559dac7cf2e827a` |
+| `unicode/17.0.0/ucd/ReadMe.txt` | 740 | `9fe1a90bd32659d7953616283dc2bffaa165518aae9ace026040c42c559ba606` |
+| `unicode/17.0.0/ucd/ScriptExtensions.txt` | 20707 | `ec2107e58825a1586acee8e0911ce18260394ac8b87e535ca325f1ccbeb06bc6` |
+| `unicode/17.0.0/ucd/Scripts.txt` | 192460 | `9f5e50d3abaee7d6ce09480f325c706f485ae3240912527e651954d2d6b035bf` |
+| `unicode/17.0.0/ucd/emoji/emoji-data.txt` | 107324 | `2cb2bb9455cda83e8481541ecf5b6dfda66a3bb89efa3fa7c5297eccf607b72b` |
+| `unicode/17.0.0/ucd/extracted/DerivedBinaryProperties.txt` | 17476 | `13dd09d35a9377e33eb388a01e6581d4bfec6b2685316078c341982fa444071a` |
+| `unicode/17.0.0/ucd/extracted/DerivedGeneralCategory.txt` | 277514 | `d62e5bab70ca74f099343f71224fa051cb1fdd61a1ab45c0488c44cfc0b6102e` |
 
 ## CLDR 49
 
@@ -251,3 +280,72 @@ The text of RFC 8032, "Edwards-Curve Digital Signature Algorithm (EdDSA)", whose
 | -- | --: | -- |
 | `wycheproof/LICENSE` | 11357 | `58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd` |
 | `wycheproof/ed25519_test.json` | 172628 | `ea80ffebac085e21cb9d3e903e7fa2b448d96702da5b31f061d0b83b430b74b3` |
+
+## libc-test: math vectors
+
+The double-precision test vectors of the 11 functions of `crossdb-prims`' libm (`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `log`, `log10`, `pow`) from libc-test's `src/math/sanity/`, `src/math/special/` and `src/math/ucb/`, with its `COPYRIGHT` and `src/math/ucb/README`, from https://repo.or.cz/libc-test.git at commit `63e36e934e8f2bedf645303a90b64098e2af6c8f`. Each line is `T(<rounding mode>, <input(s)>, <expected result>, <error of the expected result in ulps>, <exceptions>)`; `crossdb-prims`' `tests/libm_vectors.rs` reads the round-to-nearest (`RN`) lines. The `ucb/` vectors come from Sun's ucbtest (http://www.netlib.org/fp/ucbtest.tgz), reformatted by libc-test, which rounded some expected results correctly to follow C99 Annex F (`ucb/README`). Added by DB 18 (JAM-745, decisions 108 and 109, user-approved 2026-12-12). Fetched 2026-12-12.
+
+| File | Bytes | SHA-256 |
+| -- | --: | -- |
+| `libc-test/63e36e9/COPYRIGHT` | 1314 | `41b8f2e2706012eb534f89e72ff547308cb81dcb9acf077c40a9058a7c06088d` |
+| `libc-test/63e36e9/sanity/acos.h` | 820 | `416f9a06530005a3c121c99dd78d702a7b59244e937e64c778c1db06ecd71ee7` |
+| `libc-test/63e36e9/sanity/asin.h` | 820 | `9aef55c3c94b30982100aed74d6503efffa920fc9086af6b64780fc0ed5b9340` |
+| `libc-test/63e36e9/sanity/atan.h` | 820 | `7f5625b004023f82331fe5703d7b9f32f795c673417b580dc2a41f9976a16a64` |
+| `libc-test/63e36e9/sanity/atan2.h` | 1070 | `2d01a296661927227c3861beedfeeaef5293b4059d0d33df5ee1b2dcc2104c29` |
+| `libc-test/63e36e9/sanity/cos.h` | 820 | `d794bd566b69f579d1a1f766eb784a657dbb43df84fdcd6016337628494507e8` |
+| `libc-test/63e36e9/sanity/exp.h` | 820 | `832e94db157f51fa3b98888c6433bf6c1a00e8d9b5fce443a514334ab21d69ac` |
+| `libc-test/63e36e9/sanity/log.h` | 820 | `ddf01c4b49c4e92a5fc309c07a1fd2998f9a68d03d5281220f9347b770ac63f0` |
+| `libc-test/63e36e9/sanity/log10.h` | 820 | `2d5b3bc72684bc2edd1c4d171961cea06243072fb782b262267245e4f2dff942` |
+| `libc-test/63e36e9/sanity/pow.h` | 1070 | `5e05d64d8d5f462c5c25f5cd68ad14240854133cd38e02e64cbb28efc9ab1920` |
+| `libc-test/63e36e9/sanity/sin.h` | 820 | `41a3b07a54b9980079d47e6f06232d6b7509d8f522cf949b580034b986a537aa` |
+| `libc-test/63e36e9/sanity/tan.h` | 820 | `5ea1b923721443ea8ebdf51eb014b492807affecc5e5349dee06159a595bfdce` |
+| `libc-test/63e36e9/special/acos.h` | 808 | `ec7d54ca757d3d2dc015d054b6c51c4e436025e0a372e5dfaf3f2c63dcd71417` |
+| `libc-test/63e36e9/special/asin.h` | 802 | `f38b0ceaf9588a98bf52d19647bac7985f7f49f32ff42b5239fa689e512faf31` |
+| `libc-test/63e36e9/special/atan.h` | 638 | `db60d027f78e5574908b84ef98e0551957a96658433130b70f59df4a1304bd14` |
+| `libc-test/63e36e9/special/atan2.h` | 3192 | `1e84823ffe826c0a842bb59617dd0bce97ca1af59b5503dbf68f26e00c98cb56` |
+| `libc-test/63e36e9/special/cos.h` | 6378 | `0c4c2444193b0d74abf44455ec2d58012dc6d9cb1315dcf55b95b63d834ea42f` |
+| `libc-test/63e36e9/special/exp.h` | 872 | `ade9678355d08a7c4be5be4817d23ad52d5d5ac2af31c39e110c61b121be805e` |
+| `libc-test/63e36e9/special/log.h` | 642 | `5b097fe840a67ecf3b91caef05078ecb26c0ef5589771c9cbba5c497c1fb0c83` |
+| `libc-test/63e36e9/special/log10.h` | 642 | `5b097fe840a67ecf3b91caef05078ecb26c0ef5589771c9cbba5c497c1fb0c83` |
+| `libc-test/63e36e9/special/pow.h` | 9739 | `87250c1a2edf0aff30edf8e798ec66bdbf80508ddadbc8d72ac521c4647c686b` |
+| `libc-test/63e36e9/special/sin.h` | 392 | `5a9bfa9095e56abe4deff4f6b20f1d15763e1cc212ee887d4b15324eef0bf70d` |
+| `libc-test/63e36e9/special/tan.h` | 392 | `5a9bfa9095e56abe4deff4f6b20f1d15763e1cc212ee887d4b15324eef0bf70d` |
+| `libc-test/63e36e9/ucb/README` | 207 | `1073e41e3c21fb67c3537474c1f14084182e6b442e2d9c1c7c42dc575cd1cef0` |
+| `libc-test/63e36e9/ucb/acos.h` | 14160 | `8ab81af8e8bc29aeb304ec93724341137e080439e53be3db18fde85878adfd23` |
+| `libc-test/63e36e9/ucb/asin.h` | 18909 | `30ee846bafc8416f3ba23864d693b1563d10426b0abfaa8da3a8a1bc4637b85a` |
+| `libc-test/63e36e9/ucb/atan.h` | 15527 | `c90427e984ca8219b251729ac9c421e091834017cda4ac186d64e0d685de9d41` |
+| `libc-test/63e36e9/ucb/atan2.h` | 20733 | `28b5162bd7cb93ed5c90afffca0f7f37a8dcdea3710e7973950c45911bb7496e` |
+| `libc-test/63e36e9/ucb/cos.h` | 14217 | `196b6b815a3e3eaaea837d1a18acbdbbf997b06ffdbbe0a955a1ee3ddba01a19` |
+| `libc-test/63e36e9/ucb/exp.h` | 27634 | `40cefb0c803f0966df914046421d4368be67ad1fc1d76dc8f2dc48e294674028` |
+| `libc-test/63e36e9/ucb/log.h` | 23781 | `726f9acd8a24793de37af264db6ae1faff2d0666f412ce4c8983c2dba892b181` |
+| `libc-test/63e36e9/ucb/log10.h` | 20927 | `d8ae26d145279bebe76255e3b17a30b740cf2e9ce09c145b50017554737589f8` |
+| `libc-test/63e36e9/ucb/pow.h` | 163594 | `9fc49fb91af37ce0409b4e00bf9148218c905bc68f75cff8ff0aa62dd0fb130f` |
+| `libc-test/63e36e9/ucb/sin.h` | 14101 | `1e2e547f4f167496b5184fb1ce0bcb6c9ecf8ff1a94c221ca020c7208d4393c2` |
+| `libc-test/63e36e9/ucb/tan.h` | 15266 | `6ad4745c0608e2c1aadde4e75d89c7f3d273c975f1bcfe896ffa22b6d778d643` |
+
+## JSON Schema 2020-12 meta-schemas (shipped)
+
+The 2020-12 dialect's meta-schema and its eight vocabulary meta-schemas, as published at `https://json-schema.org/draft/2020-12/schema` and `https://json-schema.org/draft/2020-12/meta/<name>`, each saved under the path its URL names. They are byte for byte the same as the files on the `2020-12` branch of https://github.com/json-schema-org/json-schema-spec (checked 2026-12-14). Fetched 2026-12-14 by DB 18 (JAM-745, decisions 211 and 224). `crossdb-exec` embeds them (`crates/crossdb-exec/src/jsonschema/`), so a schema can name or `$ref` them without any network access. Unlike the other files here, these ship in CrossDB's binaries.
+
+Licence: that branch's README says its material "is licensed under the AFL or BSD license", and the repository's `LICENSE` (`json-schema/2020-12/LICENSE`, from the `main` branch, fetched 2026-12-14; the `2020-12` branch has no licence file) gives the BSD 3-clause licence or the Academic Free License 3.0. CrossDB uses them under BSD 3-clause (user-approved 2026-12-14, decision 224), which asks binary distributions to reproduce the copyright notice and licence: `crossdb/NOTICE` carries them.
+
+| File | Bytes | SHA-256 |
+| -- | --: | -- |
+| `json-schema/2020-12/LICENSE` | 11739 | `909b25a80d4945b21d3adb2fb17f90bf592e0274bdf117c069c088a8e44dc7b6` |
+| `json-schema/2020-12/meta/applicator.json` | 1560 | `bf273b26f9f735b93ece78f2b61b36676e1d122ce78ab37ad5a2e45dfa1ca2b1` |
+| `json-schema/2020-12/meta/content.json` | 423 | `a10456605b2b5bb12a1b4dcfc0300f02f54d3e8bb3646bed7724583866627682` |
+| `json-schema/2020-12/meta/core.json` | 1471 | `21f79d143fab1f180245c331e5657057045b36794d41fe151e6e4fed65035299` |
+| `json-schema/2020-12/meta/format-annotation.json` | 342 | `5c79404f831dd905c0f40fefac7c6f3e51bf3729b4a876a5c2020178d97f3bcc` |
+| `json-schema/2020-12/meta/format-assertion.json` | 340 | `6a5a8e13c605e3eff51f9bf8da18078880d81ff1634e391760ccc2e16ee2146f` |
+| `json-schema/2020-12/meta/meta-data.json` | 794 | `c664d438a84d58889c8edecd248ce2f945a4bc0e3b087323b11303dc136abfbe` |
+| `json-schema/2020-12/meta/unevaluated.json` | 406 | `fc99f32188da41689a9382af174dd42e8b255e4374965c157b8286556b4ab2bc` |
+| `json-schema/2020-12/meta/validation.json` | 2735 | `e921c5b79264d3689af01c1af1ffdf692e09f1c45df90a0f08eb7288c9acdeab` |
+| `json-schema/2020-12/schema.json` | 2452 | `41da76f5afb7ce062d248f762463a92f7ca47e4e0f905b224ba6afeef91ded0f` |
+
+## JSON-Schema-Test-Suite: validation tests
+
+The `validation/tests` directory (with that directory's `README.md`) of https://github.com/json-schema-org/JSON-Schema-Test-Suite at commit `c03f61e290a7f2d36f31ec16d2570c391c594797` (2026-12-09), with the repository's `LICENSE`. Each file holds test cases: a schema, optional `externalSchemas` keyed by retrieval URI, an optional `compatibility` range of dialects, and tests (an instance and whether it is valid). `crossdb-exec`'s JSON Schema tests run the cases compatible with Draft 2020-12. Test-only data, added by DB 18 (JAM-745, decision 52, user-approved). Fetched 2026-12-13. Every file is in Git LFS; `json-schema-test-suite/c03f61e/SHA256SUMS` lists each file's SHA-256 (89 files), and the tests check them.
+
+## test262: RegExp tests
+
+The `test/built-ins/RegExp` directory of https://github.com/tc39/test262 at commit `e4a5a93b463b02653ce963c58c9fabbfaec528d3` (2026-12-12), with the repository's `LICENSE`. Each file is a JavaScript test with a YAML front matter (`features`, `flags`, `negative`, `includes`). `crossdb-exec`'s ECMA-262 regex tests read the cases they can run without a JavaScript engine and list the rest as not run. The generated property-escape tests are for Unicode 17.0.0 (their front matter says so). Test-only data, added by DB 18 (JAM-745, decision 215, user-approved 2026-12-13). Fetched 2026-12-13. Every file is in Git LFS; `test262/e4a5a93/SHA256SUMS` lists each file's SHA-256 (1,884 files), and the tests check them.

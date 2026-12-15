@@ -19,6 +19,14 @@ The source is `crossdb/errors.txt`; this page is generated from it by `crossdb-e
 | `FormatEpochTooNew` | `0A000` | no | JAM-738 | A file was written by a newer CrossDB whose formats this binary may not write. |
 | `AbiVersionMismatch` | `0A000` | no | JAM-754 | The caller was built for a C ABI version this library cannot serve. |
 
+## Class 21: Cardinality violation
+
+.NET exception: `CrossDbCardinalityException`.
+
+| Name | SQLSTATE | Transient | Since | Meaning |
+| -- | -- | -- | -- | -- |
+| `CardinalityViolation` | `21000` | no | JAM-745 | A scalar subquery returned more than one row. |
+
 ## Class 22: Data exception
 
 .NET exception: `CrossDbDataException`.
@@ -26,6 +34,24 @@ The source is `crossdb/errors.txt`; this page is generated from it by `crossdb-e
 | Name | SQLSTATE | Transient | Since | Meaning |
 | -- | -- | -- | -- | -- |
 | `InvalidArgument` | `22023` | no | JAM-738 | A call passed an argument outside the values it accepts. |
+| `DivisionByZero` | `22012` | no | JAM-745 | An expression divided by zero. |
+| `InvalidArgumentForLogarithm` | `2201E` | no | JAM-745 | A logarithm was taken of zero or a negative number. |
+| `InvalidArgumentForPowerFunction` | `2201F` | no | JAM-745 | Zero was raised to a negative power, or a negative number to a non-integer power. |
+| `NumericValueOutOfRange` | `22003` | no | JAM-745 | A number is out of range for its type, or a float operation overflowed or underflowed. |
+| `InvalidTextRepresentation` | `22P02` | no | JAM-745 | A text is not a valid value of the type it was converted to. |
+| `InvalidDatetimeFormat` | `22007` | no | JAM-745 | A text is not a valid date or time. |
+| `DatetimeFieldOverflow` | `22008` | no | JAM-745 | A date or time field is out of range. |
+| `InvalidRegularExpression` | `2201B` | no | JAM-745 | A regular expression is not valid. |
+| `InvalidEscapeSequence` | `22025` | no | JAM-745 | A LIKE pattern has an escape character with nothing valid after it. |
+| `StringDataRightTruncation` | `22001` | no | JAM-745 | A value is too long for its type, or a string function's result is too long. |
+| `DuplicateJsonObjectKeyValue` | `22030` | no | JAM-745 | A JSON object would have the same key twice where unique keys are required. |
+| `InvalidJsonText` | `22032` | no | JAM-745 | A text is not valid JSON. |
+| `InvalidSqlJsonSubscript` | `22033` | no | JAM-745 | A SQL/JSON path subscript is out of range or not an integer. |
+| `MoreThanOneSqlJsonItem` | `22034` | no | JAM-745 | A SQL/JSON path returned more than one item where one is required. |
+| `NoSqlJsonItem` | `22035` | no | JAM-745 | A SQL/JSON path returned no item where one is required. |
+| `SqlJsonMemberNotFound` | `2203A` | no | JAM-745 | A strict SQL/JSON path named an object member that does not exist. |
+| `SqlJsonScalarRequired` | `2203F` | no | JAM-745 | A SQL/JSON path returned an object or array where a scalar is required. |
+| `SqlJsonItemCannotBeCastToTargetType` | `2203G` | no | JAM-745 | A SQL/JSON item cannot be converted to the requested type. |
 
 ## Class 23: Integrity constraint violation
 
@@ -34,7 +60,9 @@ The source is `crossdb/errors.txt`; this page is generated from it by `crossdb-e
 | Name | SQLSTATE | Transient | Since | Meaning |
 | -- | -- | -- | -- | -- |
 | `NotNullViolation` | `23502` | no | JAM-738 | A NOT NULL column was given no value. |
+| `ForeignKeyViolation` | `23503` | no | JAM-745 | A row names a row that does not exist, or a row that others still name was removed. |
 | `UniqueViolation` | `23505` | no | JAM-738 | A row would duplicate a key that must be unique. |
+| `JsonSchemaViolation` | `23514` | no | JAM-745 | A document does not match the JSON Schema its column declares. |
 
 ## Class 40: Transaction rollback
 
@@ -52,6 +80,7 @@ The source is `crossdb/errors.txt`; this page is generated from it by `crossdb-e
 | Name | SQLSTATE | Transient | Since | Meaning |
 | -- | -- | -- | -- | -- |
 | `CrossQlError` | `42000` | no | JAM-754 | A CrossQL statement was refused when it was lexed, parsed, bound, lowered or planned; the CrossQL code and span say why. |
+| `InvalidJsonSchema` | `42P17` | no | JAM-745 | A JSON Schema is not valid: it fails its meta-schema, names an unknown $schema or reference, or loops while evaluating. |
 
 ## Class 53: Insufficient resources
 
@@ -70,6 +99,9 @@ The source is `crossdb/errors.txt`; this page is generated from it by `crossdb-e
 | Name | SQLSTATE | Transient | Since | Meaning |
 | -- | -- | -- | -- | -- |
 | `WalHoldLimitReached` | `54000` | no | JAM-743 | A retention hold could not be set because the log already has the most holds it allows. |
+| `IndexEntryTooLarge` | `54000` | no | JAM-745 | A B+tree entry is larger than the quarter of a node that one entry may take. |
+| `IdSpaceExhausted` | `54000` | no | JAM-745 | An ID space ran out: record UIDs at K³ (Locator) or object IDs at 2^32. |
+| `RegexStepBudgetExhausted` | `54001` | no | JAM-745 | A regular expression used up its step budget while matching. |
 
 ## Class 55: Object not in prerequisite state
 

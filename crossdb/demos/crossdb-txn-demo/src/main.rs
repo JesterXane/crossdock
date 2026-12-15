@@ -1,11 +1,13 @@
-//! `crossdb-txn-demo [--work <dir>]`: the DB 28a visual demo (JAM-1004), four scenes on one data directory.
+//! `crossdb-txn-demo [--work <dir>]`: the DB 28a visual demo (JAM-1004), four scenes on one data directory. Since
+//! DB 18 (JAM-745, decisions 86 and 96) its orders are rows of a table, `orders(id INT64 PRIMARY KEY, status TEXT NOT
+//! NULL)`, in a B+tree.
 //!
 //! 1. **A commit survives a restart.** Orders are committed, the engine closes cleanly and reopens; another order is
 //!    committed and the process "crashes" (the engine is dropped without closing, so its pages were never written);
 //!    recovery redoes the commit on the next open.
 //! 2. **A rollback leaves no trace.** A write transaction replaces, deletes and inserts, sees its own changes, then
-//!    rolls back: one CLR per change and an abort record; the committed page is byte for byte what it was, except
-//!    its page LSN, which moves to the abort record (DB 14 decision 19).
+//!    rolls back: one CLR per logged change and an abort record; the committed leaf is byte for byte what it was,
+//!    except its page LSN, which moves to the abort record (DB 14 decision 19).
 //! 3. **A reader keeps its snapshot.** A read transaction begins; the writer commits a change; the old reader still
 //!    sees the old rows while a new reader sees the new ones. When the old reader ends, the old version is dropped.
 //! 4. **A second writer times out.** While one write transaction holds the writer's turn, a second waits first in,
@@ -16,7 +18,7 @@
 //! happen.
 //!
 //! For trying it by hand: `shell <dir>` reads commands from standard input (`help` lists them): begin a write
-//! transaction, insert, replace, delete, commit or roll back, open and read snapshots, try a second writer, crash or
+//! transaction, insert, replace or delete an order by id, commit or roll back, open and read snapshots, try a second writer, crash or
 //! quit. `rows <dir>` opens the directory, recovers it and prints the rows.
 #![forbid(unsafe_code)]
 
@@ -26,11 +28,16 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use std::ops::Bound;
+
+use crossdb_access::Pages;
 use crossdb_diag::Diagnostic;
 use crossdb_io::{Mode, Storage, StorageOptions};
-use crossdb_page::PageId;
 use crossdb_sys::events::{Event, EventSink};
-use crossdb_txn::{Engine, EngineOptions, ReadTxn, Row, WriteTxn, tuple};
+use crossdb_table::{ColumnDef, Direction, KeyPart, Table, TableDef, TableStore};
+use crossdb_txn::{Engine, EngineOptions, ReadTxn, WriteTxn};
+use crossdb_types::ty::Type;
+use crossdb_types::value::Value;
 use crossdb_wal::format::MIN_SEGMENT_SIZE;
 use crossdb_wal::{Durability, WalOptions};
 
@@ -54,7 +61,8 @@ fn main() -> ExitCode {
         ["--work", dir] => demo(Path::new(dir)),
         ["shell", dir] => shell(Path::new(dir)),
         ["rows", dir] => open(Path::new(dir)).and_then(|e| {
-            print_rows("rows", &read(&e)?);
+            let t = table(&e)?;
+            print_rows("rows", &read(&e, &t)?);
             close(e)
         }),
         _ => {
@@ -83,9 +91,71 @@ impl EventSink for Events {
     }
 }
 
-/// The orders are on page 1.
-fn page() -> PageId {
-    PageId::new(16, 1).expect("a small page index")
+/// `orders(id INT64 PRIMARY KEY, status TEXT NOT NULL)`, 64 KiB nodes.
+fn orders() -> TableDef {
+    TableDef {
+        columns: vec![
+            ColumnDef::new("id", Type::Int64),
+            ColumnDef::new("status", Type::Text),
+        ],
+        primary_key: vec![KeyPart::asc(0)],
+        schema_version: 1,
+        node_class: 16,
+    }
+}
+
+/// The orders table: object 1, created in its own transaction the first time.
+fn table(engine: &Engine) -> Result<Table> {
+    {
+        let r = engine.begin_read();
+        if let Ok(t) = Table::open(&r.pages()?, 1, orders(), vec![]) {
+            return Ok(t);
+        }
+    }
+    let mut w = engine.begin_write()?;
+    let t = Table::create(&mut w, orders(), vec![])?;
+    w.commit()?;
+    Ok(t)
+}
+
+fn order(id: i64, status: &str) -> Vec<Option<Value>> {
+    vec![Some(Value::Int64(id)), Some(Value::Text(status.into()))]
+}
+
+/// The UID of order `id` in `p`'s view.
+fn uid_of<P: Pages>(t: &Table, p: &P, id: i64) -> Result<u64> {
+    Ok(t.get_by_key(p, &[Some(Value::Int64(id))])?
+        .ok_or_else(|| format!("no order {id}"))?
+        .uid)
+}
+
+fn set(t: &Table, w: &mut WriteTxn<'_>, id: i64, status: &str) -> Result<()> {
+    let uid = uid_of(t, &w.pages(), id)?;
+    t.update(w, uid, &order(id, status))?;
+    Ok(())
+}
+
+fn remove(t: &Table, w: &mut WriteTxn<'_>, id: i64) -> Result<()> {
+    let uid = uid_of(t, &w.pages(), id)?;
+    t.delete(w, uid)?;
+    Ok(())
+}
+
+/// The orders in `p`'s view, as `id: status`.
+fn rows_in<P: Pages>(t: &Table, p: &P) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for r in t.scan(p, Bound::Unbounded, Bound::Unbounded, Direction::Forward)? {
+        let r = r?;
+        match (&r.values[0], &r.values[1]) {
+            (Some(Value::Int64(id)), Some(Value::Text(s))) => out.push(format!("{id}: {s}")),
+            _ => return Err("an order row is not (INT64, TEXT)".into()),
+        }
+    }
+    Ok(out)
+}
+
+fn snapshot_rows(t: &Table, r: &ReadTxn<'_>) -> Result<Vec<String>> {
+    rows_in(t, &r.pages()?)
 }
 
 /// Opens `dir` (creating it) and recovers it. The demo's log uses 64 KiB segments, the smallest size; the writer
@@ -120,24 +190,18 @@ fn close(engine: Engine) -> Result<()> {
     Ok(())
 }
 
-fn text(rows: &[Row]) -> Vec<String> {
-    rows.iter()
-        .map(|r| format!("{}: {}", r.slot, String::from_utf8_lossy(r.body())))
-        .collect()
-}
-
-fn print_rows(who: &str, rows: &[Row]) {
+fn print_rows(who: &str, rows: &[String]) {
     let shown = if rows.is_empty() {
         "(no rows)".to_string()
     } else {
-        text(rows).join(" | ")
+        rows.join(" | ")
     };
     println!("  {CYAN}{who:<22}{RESET} {shown}");
 }
 
-/// The rows a new read transaction sees.
-fn read(engine: &Engine) -> Result<Vec<Row>> {
-    Ok(engine.begin_read().rows(page())?)
+/// The orders a new read transaction sees.
+fn read(engine: &Engine, t: &Table) -> Result<Vec<String>> {
+    snapshot_rows(t, &engine.begin_read())
 }
 
 fn scene(n: u32, title: &str) {
@@ -166,25 +230,26 @@ fn demo(dir: &Path) -> Result<()> {
 
     scene(1, "A commit survives a restart");
     let engine = open(dir)?;
+    let t = table(&engine)?;
     let mut w = engine.begin_write()?;
-    w.format(page())?;
     for n in 1001..=1003 {
-        w.insert(page(), &tuple(format!("order {n} placed").as_bytes()))?;
+        t.insert(&mut w, &order(n, "placed"))?;
     }
     let c = w.commit()?;
     println!(
-        "  committed transaction {} durably: commit record at LSN {:#x}, {} page published",
+        "  committed transaction {} durably: commit record at LSN {:#x}, {} pages published",
         c.txn,
         c.lsn.unwrap_or(0),
         c.pages
     );
     close(engine)?;
     let engine = open(dir)?;
-    let after = read(&engine)?;
+    let t = table(&engine)?;
+    let after = read(&engine, &t)?;
     print_rows("after a clean restart", &after);
     check(after.len() == 3, "all three orders are back")?;
     let mut w = engine.begin_write()?;
-    w.insert(page(), &tuple(b"order 1004 placed"))?;
+    t.insert(&mut w, &order(1004, "placed"))?;
     let c = w.commit()?;
     println!(
         "  committed transaction {}, then the process crashes: the engine is dropped, its pages never written",
@@ -192,7 +257,8 @@ fn demo(dir: &Path) -> Result<()> {
     );
     drop(engine);
     let engine = open(dir)?;
-    let after = read(&engine)?;
+    let t = table(&engine)?;
+    let after = read(&engine, &t)?;
     print_rows("after the crash", &after);
     check(
         after.len() == 4 && engine.recovery().committed.contains(&c.txn),
@@ -200,14 +266,15 @@ fn demo(dir: &Path) -> Result<()> {
     )?;
 
     scene(2, "A rollback leaves no trace");
-    let before = engine.cache().page(page())?;
-    let rows_before = read(&engine)?;
+    let leaf = t.tree().root();
+    let before = engine.cache().page(leaf)?;
+    let rows_before = read(&engine, &t)?;
     let mut w = engine.begin_write()?;
-    w.replace(page(), 0, &tuple(b"order 1001 CANCELLED"))?;
-    w.delete(page(), 1)?;
-    w.insert(page(), &tuple(b"order 1005 placed"))?;
-    print_rows("the writer sees", &w.rows(page())?);
-    print_rows("a reader sees", &read(&engine)?);
+    set(&t, &mut w, 1001, "CANCELLED")?;
+    remove(&t, &mut w, 1002)?;
+    t.insert(&mut w, &order(1005, "placed"))?;
+    print_rows("the writer sees", &rows_in(&t, &w.pages())?);
+    print_rows("a reader sees", &read(&engine, &t)?);
     let r = w.rollback()?;
     println!(
         "  rolled back transaction {}: {} CLRs, abort record at LSN {:#x}",
@@ -215,9 +282,9 @@ fn demo(dir: &Path) -> Result<()> {
         r.clrs,
         r.abort_lsn.unwrap_or(0)
     );
-    print_rows("after the rollback", &read(&engine)?);
-    // The page's content is unchanged; only its LSN moves to the abort record (DB 14 decision 19).
-    let after = engine.cache().page(page())?;
+    print_rows("after the rollback", &read(&engine, &t)?);
+    // The leaf's content is unchanged; only its LSN moves to the abort record (DB 14 decision 19).
+    let after = engine.cache().page(leaf)?;
     let unchanged = match (&before, &after, r.abort_lsn) {
         (Some(b), Some(a), Some(lsn)) => {
             let mut expected = b.to_vec();
@@ -227,20 +294,20 @@ fn demo(dir: &Path) -> Result<()> {
         _ => false,
     };
     check(
-        unchanged && read(&engine)? == rows_before,
-        "the committed page is byte for byte what it was, its LSN now the abort record's",
+        unchanged && read(&engine, &t)? == rows_before,
+        "the committed leaf is byte for byte what it was, its LSN now the abort record's",
     )?;
 
     scene(3, "A reader keeps its snapshot while the writer commits");
     let old: ReadTxn<'_> = engine.begin_read();
-    print_rows("old reader (begins)", &old.rows(page())?);
+    print_rows("old reader (begins)", &snapshot_rows(&t, &old)?);
     let mut w = engine.begin_write()?;
-    w.replace(page(), 0, &tuple(b"order 1001 shipped"))?;
-    w.replace(page(), 2, &tuple(b"order 1003 shipped"))?;
+    set(&t, &mut w, 1001, "shipped")?;
+    set(&t, &mut w, 1003, "shipped")?;
     w.commit()?;
     println!("  the writer committed: orders 1001 and 1003 shipped");
-    let old_rows = old.rows(page())?;
-    let new_rows = read(&engine)?;
+    let old_rows = snapshot_rows(&t, &old)?;
+    let new_rows = read(&engine, &t)?;
     print_rows("old reader (after)", &old_rows);
     print_rows("new reader", &new_rows);
     check(
@@ -263,7 +330,7 @@ fn demo(dir: &Path) -> Result<()> {
 
     scene(4, "A second writer waits, then times out with WriterBusy");
     let mut first: WriteTxn<'_> = engine.begin_write()?;
-    first.insert(page(), &tuple(b"order 1006 placed"))?;
+    t.insert(&mut first, &order(1006, "placed"))?;
     println!(
         "  transaction {} holds the writer's turn; a second writer begins on another thread",
         first.txn()
@@ -285,13 +352,15 @@ fn demo(dir: &Path) -> Result<()> {
     );
     drop(first);
     let started = std::time::Instant::now();
-    let next = engine.begin_write()?;
+    let mut next = engine.begin_write()?;
     check(
         started.elapsed() < Duration::from_millis(100),
         "the next writer begins at once",
     )?;
     check(
-        !text(&next.rows(page())?).iter().any(|r| r.contains("1006")),
+        !rows_in(&t, &next.pages())?
+            .iter()
+            .any(|r| r.contains("1006")),
         "order 1006 left no trace",
     )?;
     drop(next);
@@ -302,9 +371,9 @@ fn demo(dir: &Path) -> Result<()> {
 
 const HELP: &str = "commands:
   begin                     begin the write transaction
-  insert <text>             insert a row (formats the page on first use)
-  replace <slot> <text>     replace a row
-  delete <slot>             delete a row
+  insert <id> <status>      insert an order
+  replace <id> <status>     change an order's status
+  delete <id>               delete an order
   commit | relaxed          commit durably | commit relaxed
   rollback                  roll back
   snap                      open a read snapshot and keep it
@@ -316,6 +385,7 @@ const HELP: &str = "commands:
 /// `shell <dir>`: one command per line from standard input.
 fn shell(dir: &Path) -> Result<()> {
     let engine = open(dir)?;
+    let t = table(&engine)?;
     let mut writer: Option<WriteTxn<'_>> = None;
     let mut snaps: Vec<Option<ReadTxn<'_>>> = Vec::new();
     println!("{HELP}");
@@ -337,21 +407,17 @@ fn shell(dir: &Path) -> Result<()> {
                 }
                 "insert" | "replace" | "delete" => {
                     let w = writer.as_mut().ok_or("no write transaction: begin first")?;
+                    let (id, status) = rest.split_once(' ').unwrap_or((rest, ""));
+                    let id: i64 = id.parse()?;
                     match cmd {
                         "insert" => {
-                            if w.page(page())?.is_none() {
-                                w.format(page())?;
-                            }
-                            let slot = w.insert(page(), &tuple(rest.as_bytes()))?;
-                            println!("  inserted into slot {slot}");
+                            t.insert(w, &order(id, status))?;
+                            println!("  inserted order {id}");
                         }
-                        "replace" => {
-                            let (slot, t) = rest.split_once(' ').ok_or("replace <slot> <text>")?;
-                            w.replace(page(), slot.parse()?, &tuple(t.as_bytes()))?;
-                        }
-                        _ => w.delete(page(), rest.parse()?)?,
+                        "replace" => set(&t, w, id, status)?,
+                        _ => remove(&t, w, id)?,
                     }
-                    print_rows("the writer sees", &w.rows(page())?);
+                    print_rows("the writer sees", &rows_in(&t, &w.pages())?);
                 }
                 "commit" | "relaxed" => {
                     let w = writer.take().ok_or("no write transaction")?;
@@ -369,14 +435,14 @@ fn shell(dir: &Path) -> Result<()> {
                     snaps.push(Some(engine.begin_read()));
                     println!("  snapshot {} opened", snaps.len() - 1);
                 }
-                "read" if rest.is_empty() => print_rows("a new reader sees", &read(&engine)?),
+                "read" if rest.is_empty() => print_rows("a new reader sees", &read(&engine, &t)?),
                 "read" => {
                     let n: usize = rest.parse()?;
                     let s = snaps
                         .get(n)
                         .and_then(Option::as_ref)
                         .ok_or("no such snapshot")?;
-                    print_rows(&format!("snapshot {n} sees"), &s.rows(page())?);
+                    print_rows(&format!("snapshot {n} sees"), &snapshot_rows(&t, s)?);
                 }
                 "drop" => {
                     let n: usize = rest.parse()?;

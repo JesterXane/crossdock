@@ -3,13 +3,15 @@
 //! [`TableRules`] compiles a table's `DEFAULT`, `GENERATED ALWAYS AS (…)` and `CHECK` texts once per statement
 //! (decision 18): they are bound as the select list of `SELECT … FROM <table>` by DB 36's binder, lowered by DB 37
 //! and compiled by the expression compiler over the table's row, column by column in table order. It completes
-//! each new row (identity values, defaults, generated columns; decision 19) and checks it (`NOT NULL`, `CHECK`);
-//! the [`crate::source::TableSink`] checks the keys.
+//! each new row (identity values, defaults, generated columns; decision 19) and checks it (`NOT NULL`, `CHECK`,
+//! and a column's `JSON SCHEMA`, DB 18 decision 227); the [`crate::source::TableSink`] checks the keys.
+
+use std::sync::Arc;
 
 use crossdb_bind::Session;
 use crossdb_bind::auth::AllowAll;
 use crossdb_bind::script::bind_script;
-use crossdb_catalog::{Generated, MemoryCatalog, Table};
+use crossdb_catalog::{Generated, JsonSchema, MemoryCatalog, Table};
 use crossdb_ir::op::{Op, QName};
 use crossdb_ir::{ColId, Ir};
 use crossdb_types::ty::Type;
@@ -18,6 +20,7 @@ use crossdb_types::value::Value;
 use crate::error::{ExecError, Result};
 use crate::eval::cast::cast;
 use crate::eval::expr::{self, Env, Program};
+use crate::jsonschema::{Schema, registry_of};
 use crate::pipeline::{Part, Rows};
 use crate::source::{Row, TableSink};
 use crate::vector::BatchBuilder;
@@ -64,11 +67,14 @@ pub struct TableRules {
     types: Vec<Type>,
     fills: Vec<Fill>,
     checks: Vec<(String, Calc)>,
+    /// Each column with a `JSON SCHEMA`: its position and the compiled schema.
+    json: Vec<(usize, Schema)>,
 }
 
 impl TableRules {
-    /// Compiles the definition's `DEFAULT`, `GENERATED` and `CHECK` texts.
-    pub fn compile(table: &QName, def: &Table) -> Result<TableRules> {
+    /// Compiles the definition's `DEFAULT`, `GENERATED` and `CHECK` texts, and its columns' JSON Schemas, found
+    /// among `schemas` (the registered ones).
+    pub fn compile(table: &QName, def: &Table, schemas: &[Arc<JsonSchema>]) -> Result<TableRules> {
         enum What {
             Default(usize),
             Generated(usize),
@@ -115,12 +121,29 @@ impl TableRules {
                 }
             }
         }
+        let mut json = Vec::new();
+        if def.columns.iter().any(|c| c.json_schema.is_some()) {
+            let registry = registry_of(schemas)?;
+            for (p, c) in def.columns.iter().enumerate() {
+                let Some(id) = &c.json_schema else { continue };
+                let s = schemas.iter().find(|s| &s.id == id).ok_or_else(|| {
+                    ExecError::internal(format!(
+                        "column {} of {} declares the JSON Schema '{id}', which isn't registered",
+                        c.name,
+                        def.name.last()
+                    ))
+                })?;
+                let doc = crossdb_types::document::Document::parse(&s.text)?;
+                json.push((p, Schema::compile(&doc, &registry)?));
+            }
+        }
         Ok(TableRules {
             table: table.clone(),
             def: def.clone(),
             types,
             fills,
             checks,
+            json,
         })
     }
 
@@ -263,6 +286,32 @@ impl TableRules {
         for (name, c) in &self.checks {
             if c.eval(&row, env)? == Some(Value::Boolean(false)) {
                 return Err(ExecError::check_violation(format!("{name} would be false")));
+            }
+        }
+        for (p, schema) in &self.json {
+            let doc = match &row[*p] {
+                None => continue,
+                Some(Value::Document(d)) => schema.validate(d)?,
+                Some(Value::Json(t)) => {
+                    schema.validate(&crossdb_types::document::Document::parse(t)?)?
+                }
+                Some(v) => {
+                    return Err(ExecError::internal(format!(
+                        "a JSON Schema checks DOCUMENT and JSON values, not {}",
+                        v.kind()
+                    )));
+                }
+            };
+            if let Some(f) = doc {
+                return Err(ExecError::json_schema_violation(format!(
+                    "the value of column {} of {} doesn't match its JSON Schema '{}': {f}",
+                    self.def.columns[*p].name,
+                    self.def.name.last(),
+                    self.def.columns[*p]
+                        .json_schema
+                        .as_deref()
+                        .unwrap_or_default()
+                )));
             }
         }
         Ok(row)

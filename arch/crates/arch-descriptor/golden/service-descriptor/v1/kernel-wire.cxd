@@ -1,0 +1,8 @@
+format: 1
+kind: kernel-wire
+name: kernel-wire
+owner: crossdock-core
+
+libraries:
+  - kernel
+  - rpc

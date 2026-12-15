@@ -42,10 +42,7 @@ pub fn clause(src: &str, ast: &Ast, c: Clause<'_>) -> String {
         Clause::AlterGraph(a) => p.alter_graph_action(a),
         Clause::NodeTable(t) => p.node_table(t),
         Clause::EdgeTable(t) => p.edge_table(t),
-        Clause::IndexKey(c, asc) => {
-            p.ident(c);
-            p.direction(asc);
-        }
+        Clause::IndexKey(k) => p.index_key(k),
     }
     p.out
 }
@@ -59,8 +56,8 @@ pub enum Clause<'a> {
     AlterGraph(&'a AlterGraphAction),
     NodeTable(&'a NodeTable),
     EdgeTable(&'a EdgeTable),
-    /// An index key column and its direction.
-    IndexKey(&'a Ident, Option<bool>),
+    /// An index key part: a column or a path in one, and its direction.
+    IndexKey(&'a IndexKeyPart),
 }
 
 struct Printer<'a> {
@@ -240,16 +237,16 @@ impl<'a> Printer<'a> {
                 if i.unique {
                     self.kw(Kw::Unique);
                 }
+                if i.inverted {
+                    self.kw(Kw::Inverted);
+                }
                 self.kw(Kw::Index);
                 self.if_not_exists(i.if_not_exists);
                 self.ident(&i.name);
                 self.kw(Kw::On);
                 self.name(&i.table);
                 self.w("(");
-                self.comma(&i.columns, |p, (c, asc)| {
-                    p.ident(c);
-                    p.direction(*asc);
-                });
+                self.comma(&i.columns, |p, k| p.index_key(k));
                 self.w(")");
             }
             Statement::CreatePropertyGraph(g) => {
@@ -270,6 +267,14 @@ impl<'a> Printer<'a> {
                 self.kws(&[Kw::Create, Kw::Schema]);
                 self.if_not_exists(*if_not_exists);
                 self.name(name);
+            }
+            Statement::CreateJsonSchema {
+                if_not_exists,
+                text,
+            } => {
+                self.kws(&[Kw::Create, Kw::Json, Kw::Schema]);
+                self.if_not_exists(*if_not_exists);
+                self.literal(text);
             }
             Statement::AlterTable { name, actions } => {
                 self.kws(&[Kw::Alter, Kw::Table]);
@@ -832,6 +837,19 @@ impl<'a> Printer<'a> {
             });
             self.w(")");
         }
+        if !t.options.is_empty() {
+            self.kw(Kw::With);
+            self.w("(");
+            self.comma(&t.options, |p, o| {
+                p.ident(&o.name);
+                p.w("=");
+                match &o.value {
+                    TableOptionValue::Name(v) => p.ident(v),
+                    TableOptionValue::Number(s) => p.w(p.text(*s)),
+                }
+            });
+            self.w(")");
+        }
         if let Some(preserve) = t.on_commit_preserve {
             self.kws(&[Kw::On, Kw::Commit]);
             self.kw(if preserve { Kw::Preserve } else { Kw::Delete });
@@ -900,6 +918,10 @@ impl<'a> Printer<'a> {
                             self.expr(*e);
                             self.w(")");
                         }
+                        ColumnConstraint::JsonSchema(id) => {
+                            self.kws(&[Kw::Json, Kw::Schema]);
+                            self.literal(id);
+                        }
                     }
                 }
             }
@@ -932,7 +954,12 @@ impl<'a> Printer<'a> {
         match &c.kind {
             TableConstraintKind::PrimaryKey(v) => {
                 self.kws(&[Kw::Primary, Kw::Key]);
-                self.paren_idents(v);
+                self.w("(");
+                self.comma(v, |p, (c, asc)| {
+                    p.ident(c);
+                    p.direction(*asc);
+                });
+                self.w(")");
             }
             TableConstraintKind::Unique(v) => {
                 self.kw(Kw::Unique);
@@ -1097,6 +1124,11 @@ impl<'a> Printer<'a> {
                 self.kw(Kw::Schema);
                 self.if_exists(*if_exists);
                 self.name(name);
+            }
+            Drop::JsonSchema { if_exists, id } => {
+                self.kws(&[Kw::Json, Kw::Schema]);
+                self.if_exists(*if_exists);
+                self.literal(id);
             }
         }
     }
@@ -1333,6 +1365,18 @@ impl<'a> Printer<'a> {
         });
     }
 
+    /// `IndexKeyPart`: the column, its `PATH '…' AS type` and its direction.
+    fn index_key(&mut self, k: &IndexKeyPart) {
+        self.ident(&k.column);
+        if let Some(p) = &k.path {
+            self.kw(Kw::Path);
+            self.literal(&p.path);
+            self.kw(Kw::As);
+            self.ty(p.ty);
+        }
+        self.direction(k.asc);
+    }
+
     fn direction(&mut self, asc: Option<bool>) {
         match asc {
             Some(true) => self.kw(Kw::Asc),
@@ -1539,6 +1583,10 @@ impl<'a> Printer<'a> {
                     self.kw(Kw::Offset);
                     self.expr(*o);
                 }
+            }
+            PipeStep::Versions(n) => {
+                self.kw(Kw::Versions);
+                self.expr(*n);
             }
             PipeStep::TableSample(s) => self.table_sample(s),
             PipeStep::With(v) => {

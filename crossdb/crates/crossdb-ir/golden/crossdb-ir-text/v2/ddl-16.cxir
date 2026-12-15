@@ -1,0 +1,4 @@
+crossdb-ir-text 2
+%1 = DropJsonSchema id('urn:acme:line:1') if-exists
+  {card: 0..0}
+return %1

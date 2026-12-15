@@ -1053,7 +1053,7 @@ pub unsafe extern "C" fn crossdb_changes(
     })
 }
 
-/// A CrossQL statement's plan, as one batch of `crossdb-plan/1` rows.
+/// A CrossQL statement's plan, as one batch of `crossdb-plan` rows (version 4).
 ///
 /// # Safety
 ///

@@ -261,6 +261,9 @@ pub enum Physical {
     Binary,
     /// `row-key/1` value bytes.
     Encoded,
+    /// The Storage-Format variable-width bytes (`row-record/1` value bytes), as the C ABI carries them: `JSON` and
+    /// `DOCUMENT`, which have no key encoding (DB 18 decision 231).
+    Variable,
     Element,
     Path,
 }
@@ -272,6 +275,7 @@ pub fn physical(ty: &Type) -> Physical {
         Type::Binary => Physical::Binary,
         Type::Node | Type::Edge => Physical::Element,
         Type::Path => Physical::Path,
+        Type::Json | Type::Document => Physical::Variable,
         Type::Boolean
         | Type::Int8
         | Type::Int16
@@ -579,6 +583,11 @@ impl Vector {
                 let bytes = encode_value(&self.ty, v)?;
                 d.push(&bytes);
             }
+            (Data::Views(d), v) if physical(&self.ty) == Physical::Variable => {
+                let bytes = crossdb_types::record::encode_value(&self.ty, v)
+                    .map_err(|e| ExecError::internal(e.to_string()))?;
+                d.push(&bytes);
+            }
             _ => return Err(mismatch()),
         }
         self.validity.push(true);
@@ -630,6 +639,8 @@ impl Vector {
                             .map_err(|_| ExecError::internal("TEXT vector holds bad UTF-8"))?,
                     ),
                     Physical::Binary => Value::Binary(bytes.to_vec()),
+                    Physical::Variable => crossdb_types::record::decode_value(&self.ty, bytes)
+                        .map_err(|e| ExecError::internal(e.to_string()))?,
                     Physical::Path => Value::Path(
                         bytes
                             .as_chunks::<4>()

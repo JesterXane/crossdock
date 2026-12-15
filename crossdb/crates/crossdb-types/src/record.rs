@@ -1,8 +1,17 @@
-//! `row-record/1`: how a row is stored (CrossDB-Storage-Format, "row-record/1"). A version-1 FixedVar record, after
+//! `row-record/1` and `row-record/2`: how a row is stored (CrossDB-Storage-Format, "row-record/1" and
+//! "row-record/2"). Version 2 (DB 18 decisions 188 and 191) differs only in `DOCUMENT` and `JSON` values, whose
+//! bytes start with a form byte: 1 inline (a [`docbin`](crate::docbin) image, or the JSON text), 2 overflow (a
+//! pointer to a chain of `DOC` pages, top-level columns only). [`encode`] and [`decode`] keep writing and reading
+//! version 1; [`encode_stored`] and [`decode_stored`] write version 2 and read both.
+//!
+//! A version-1 FixedVar record, after
 //! SQL Server's row layout: fixed-width columns at fixed offsets, then an offset array for the variable-width
 //! columns ([Pages and extents architecture guide](https://learn.microsoft.com/en-us/sql/relational-databases/pages-and-extents-architecture-guide),
 //! "Rows"). Integers are little-endian. The schema gives the column types; the record does not repeat them.
 
+use crossdb_prims::crc32c::crc32c;
+
+use crate::docbin;
 use crate::document::{Document, validate_json};
 use crate::error::{DecodeError, ValueError};
 use crate::hierarchy::Hierarchy;
@@ -12,16 +21,100 @@ use crate::ty::{MAX_NESTING, Type};
 use crate::uuid::Uuid;
 use crate::value::{AnyValue, GraphElement, Value};
 
-/// The record version this module writes and reads.
+/// The record version [`encode`] writes.
 pub const VERSION: u8 = 1;
+/// The record version [`encode_stored`] writes (decision 188).
+pub const VERSION_2: u8 = 2;
 const HEADER: usize = 8;
+/// A version-2 `DOCUMENT` or `JSON` value stored inline.
+pub const FORM_INLINE: u8 = 1;
+/// A version-2 `DOCUMENT` or `JSON` value stored in a `DOC` page chain.
+pub const FORM_OVERFLOW: u8 = 2;
+/// An overflow value's bytes after its form byte: first page, length and CRC.
+const OVERFLOW_LEN: usize = 20;
 
-/// Encodes a row. Each value is checked against its column's type.
-pub fn encode(
+/// Where an overflowed value is: the raw ID of its first `DOC` page, its stored bytes' length and their `crc32c/1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Overflowed {
+    pub first: u64,
+    pub len: u64,
+    pub crc: u32,
+}
+
+fn is_doc(t: &Type) -> bool {
+    matches!(t, Type::Document | Type::Json)
+}
+
+/// A version-2 value's form-1 bytes after the form byte: the `doc-binary/1` image or the JSON text.
+fn inline_bytes(v: &Value) -> Vec<u8> {
+    match v {
+        Value::Document(d) => docbin::encode(d),
+        Value::Json(t) => t.as_bytes().to_vec(),
+        _ => unreachable!("only DOCUMENT and JSON have forms"),
+    }
+}
+
+/// Encodes a row as a `row-record/2` record (decisions 188 and 194). Every value is inline when the record then takes
+/// at most `max_len` bytes. Otherwise top-level `DOCUMENT` and `JSON` values move to overflow one at a time, each time
+/// the one with the most form-1 bytes still inline (the first on a tie), until the record fits or no inline value is
+/// longer than an overflow body. `store` writes an overflowed value's stored bytes to a `DOC` page chain and returns
+/// the first page's raw ID; the record keeps the pointer (form 2). The result may still be longer than `max_len`;
+/// the caller refuses it.
+pub fn encode_stored(
     types: &[Type],
     values: &[Option<Value>],
     schema_version: u32,
+    max_len: usize,
+    store: &mut dyn FnMut(&[u8]) -> Result<u64, ValueError>,
 ) -> Result<Vec<u8>, ValueError> {
+    let n = check_row(types, values)?;
+    let mut raw: Vec<Option<Vec<u8>>> = vec![None; types.len()];
+    // Each top-level DOCUMENT or JSON value's form-1 bytes after the form byte, while it is inline.
+    let mut inline: Vec<Option<Vec<u8>>> = types
+        .iter()
+        .zip(values)
+        .map(|(t, v)| v.as_ref().filter(|_| is_doc(t)).map(inline_bytes))
+        .collect();
+    loop {
+        let mut out = Vec::new();
+        write_record(
+            types,
+            values,
+            schema_version,
+            n,
+            VERSION_2,
+            Some(&raw),
+            &mut out,
+        );
+        if out.len() <= max_len {
+            return Ok(out);
+        }
+        // The largest inline value that is longer than an overflow body; the first on a tie.
+        let mut pick: Option<usize> = None;
+        for (i, b) in inline.iter().enumerate() {
+            if let Some(b) = b
+                && b.len() > OVERFLOW_LEN
+                && pick.is_none_or(|p| b.len() > inline[p].as_ref().map_or(0, Vec::len))
+            {
+                pick = Some(i);
+            }
+        }
+        let Some(i) = pick else {
+            return Ok(out);
+        };
+        let bytes = inline[i].take().expect("picked an inline value");
+        let first = store(&bytes)?;
+        let mut o = Vec::with_capacity(1 + OVERFLOW_LEN);
+        o.push(FORM_OVERFLOW);
+        o.extend_from_slice(&first.to_le_bytes());
+        o.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+        o.extend_from_slice(&crc32c(&bytes).to_le_bytes());
+        raw[i] = Some(o);
+    }
+}
+
+/// Checks a row's values against its types; returns the column count.
+fn check_row(types: &[Type], values: &[Option<Value>]) -> Result<u16, ValueError> {
     if types.len() != values.len() {
         return Err(ValueError::TypeMismatch {
             expected: format!("{} columns", types.len()),
@@ -37,8 +130,18 @@ pub fn encode(
             v.check(t)?;
         }
     }
+    Ok(n)
+}
+
+/// Encodes a row. Each value is checked against its column's type.
+pub fn encode(
+    types: &[Type],
+    values: &[Option<Value>],
+    schema_version: u32,
+) -> Result<Vec<u8>, ValueError> {
+    let n = check_row(types, values)?;
     let mut out = Vec::new();
-    write_record(types, values, schema_version, n, &mut out);
+    write_record(types, values, schema_version, n, VERSION, None, &mut out);
     Ok(out)
 }
 
@@ -47,10 +150,12 @@ fn write_record(
     values: &[Option<Value>],
     schema_version: u32,
     n: u16,
+    version: u8,
+    raw: Option<&[Option<Vec<u8>>]>,
     out: &mut Vec<u8>,
 ) {
     let start = out.len();
-    out.push(VERSION);
+    out.push(version);
     out.push(0);
     out.extend_from_slice(&n.to_le_bytes());
     out.extend_from_slice(&schema_version.to_le_bytes());
@@ -58,7 +163,7 @@ fn write_record(
         .iter()
         .zip(values.iter().map(Option::as_ref))
         .collect();
-    write_body(&refs, start, out);
+    write_body(&refs, start, version, raw, out);
 }
 
 /// Pads `out` with zeros until its length from `start` is a multiple of `align`.
@@ -70,7 +175,14 @@ fn pad(out: &mut Vec<u8>, start: usize, align: usize) {
 
 /// The body shared by records and element blocks: null bitmap, fixed part, offset array, variable part, padding.
 /// Alignment is counted from `start`, the structure's first byte.
-fn write_body(columns: &[(&Type, Option<&Value>)], start: usize, out: &mut Vec<u8>) {
+/// `raw`, when given, holds bytes that replace a column's encoding (a version-2 overflow pointer).
+fn write_body(
+    columns: &[(&Type, Option<&Value>)],
+    start: usize,
+    version: u8,
+    raw: Option<&[Option<Vec<u8>>]>,
+    out: &mut Vec<u8>,
+) {
     let n = columns.len();
     let bitmap_at = out.len();
     out.resize(bitmap_at + n.div_ceil(8), 0);
@@ -95,17 +207,20 @@ fn write_body(columns: &[(&Type, Option<&Value>)], start: usize, out: &mut Vec<u
         .filter(|(t, _)| t.fixed_width().is_none())
         .map(|(t, _)| *t)
         .collect();
-    let vars: Vec<Option<&Value>> = columns
+    let vars: Vec<(usize, Option<&Value>)> = columns
         .iter()
-        .filter(|(t, _)| t.fixed_width().is_none())
-        .map(|(_, v)| *v)
+        .enumerate()
+        .filter(|(_, (t, _))| t.fixed_width().is_none())
+        .map(|(c, (_, v))| (c, *v))
         .collect();
     let offsets_at = out.len();
     out.resize(offsets_at + 8 * vars.len(), 0);
     let data_at = out.len();
-    for (i, v) in vars.iter().enumerate() {
-        if let Some(v) = v {
-            write_variable(v, var_types[i], out);
+    for (i, (c, v)) in vars.iter().enumerate() {
+        if let Some(bytes) = raw.and_then(|r| r[*c].as_ref()) {
+            out.extend_from_slice(bytes);
+        } else if let Some(v) = v {
+            write_variable(v, var_types[i], version, out);
         }
         let end = (out.len() - data_at) as u64;
         out[offsets_at + 8 * i..offsets_at + 8 * i + 8].copy_from_slice(&end.to_le_bytes());
@@ -155,15 +270,15 @@ fn write_fixed(v: &Value, out: &mut Vec<u8>) {
 }
 
 /// An element block: `u32` m, 4 reserved bytes, then a body of m columns of one type.
-fn write_block(ty: &Type, items: &[Option<&Value>], out: &mut Vec<u8>) {
+fn write_block(ty: &Type, items: &[Option<&Value>], version: u8, out: &mut Vec<u8>) {
     let start = out.len();
     out.extend_from_slice(&(items.len() as u32).to_le_bytes());
     out.extend_from_slice(&[0; 4]);
     let columns: Vec<(&Type, Option<&Value>)> = items.iter().map(|v| (ty, *v)).collect();
-    write_body(&columns, start, out);
+    write_body(&columns, start, version, None, out);
 }
 
-fn write_any(a: &AnyValue, out: &mut Vec<u8>) {
+fn write_any(a: &AnyValue, version: u8, out: &mut Vec<u8>) {
     let start = out.len();
     let d = a.ty.descriptor();
     out.extend_from_slice(&(d.len() as u32).to_le_bytes());
@@ -172,7 +287,7 @@ fn write_any(a: &AnyValue, out: &mut Vec<u8>) {
     if a.ty.fixed_width().is_some() {
         write_fixed(&a.value, out);
     } else {
-        write_variable(&a.value, &a.ty, out);
+        write_variable(&a.value, &a.ty, version, out);
     }
 }
 
@@ -184,8 +299,12 @@ fn write_graph(g: &GraphElement, out: &mut Vec<u8>) {
 }
 
 /// A variable-width value of type `t` (the type gives a block's element type and a row's field types).
-fn write_variable(v: &Value, t: &Type, out: &mut Vec<u8>) {
+fn write_variable(v: &Value, t: &Type, version: u8, out: &mut Vec<u8>) {
     match (v, t) {
+        (Value::Json(_) | Value::Document(_), _) if version == VERSION_2 => {
+            out.push(FORM_INLINE);
+            out.extend_from_slice(&inline_bytes(v));
+        }
         (Value::Text(s) | Value::Json(s), _) => out.extend_from_slice(s.as_bytes()),
         (Value::Binary(b), _) => out.extend_from_slice(b),
         (Value::Document(d), _) => d.encode(out),
@@ -208,11 +327,12 @@ fn write_variable(v: &Value, t: &Type, out: &mut Vec<u8>) {
                 })
                 .collect();
             let items: Vec<Option<&Value>> = anys.iter().map(Some).collect();
-            write_block(&Type::Any, &items, out);
+            write_block(&Type::Any, &items, version, out);
         }
         (Value::Array(items), Type::Array(e)) => write_block(
             e,
             &items.iter().map(Option::as_ref).collect::<Vec<_>>(),
+            version,
             out,
         ),
         (Value::Multiset(items), Type::Multiset(e)) => {
@@ -220,12 +340,13 @@ fn write_variable(v: &Value, t: &Type, out: &mut Vec<u8>) {
             write_block(
                 e,
                 &sorted.iter().map(Option::as_ref).collect::<Vec<_>>(),
+                version,
                 out,
             );
         }
         (Value::Row(values), Type::Row(fields)) => {
             let types: Vec<Type> = fields.iter().map(|(_, t)| t.clone()).collect();
-            write_record(&types, values, 0, fields.len() as u16, out);
+            write_record(&types, values, 0, fields.len() as u16, version, None, out);
         }
         (Value::Record(fields), _) => {
             out.extend_from_slice(&(fields.len() as u32).to_le_bytes());
@@ -234,12 +355,18 @@ fn write_variable(v: &Value, t: &Type, out: &mut Vec<u8>) {
             write_block(
                 &Type::Text,
                 &names.iter().map(Some).collect::<Vec<_>>(),
+                version,
                 out,
             );
             let anys: Vec<Value> = fields.iter().map(|(_, a)| Value::Any(a.clone())).collect();
-            write_block(&Type::Any, &anys.iter().map(Some).collect::<Vec<_>>(), out);
+            write_block(
+                &Type::Any,
+                &anys.iter().map(Some).collect::<Vec<_>>(),
+                version,
+                out,
+            );
         }
-        (Value::Any(a), _) => write_any(a, out),
+        (Value::Any(a), _) => write_any(a, version, out),
         _ => unreachable!(
             "{} is not a variable-width value of {t}; values are checked first",
             v.kind()
@@ -257,7 +384,7 @@ pub fn encode_value(ty: &Type, value: &Value) -> Result<Vec<u8>, ValueError> {
     if ty.fixed_width().is_some() {
         write_fixed(value, &mut out);
     } else {
-        write_variable(value, ty, &mut out);
+        write_variable(value, ty, VERSION, &mut out);
     }
     Ok(out)
 }
@@ -265,7 +392,12 @@ pub fn encode_value(ty: &Type, value: &Value) -> Result<Vec<u8>, ValueError> {
 /// Decodes one value of `ty` from its `row-record/1` value bytes, all of `input`, checking them as a record's
 /// decoder does. The inverse of [`encode_value`].
 pub fn decode_value(ty: &Type, input: &[u8]) -> Result<Value, DecodeError> {
-    let d = Dec { s: input, base: 0 };
+    let d = Dec {
+        s: input,
+        base: 0,
+        version: VERSION,
+        overflow: None,
+    };
     match ty.fixed_width() {
         Some(w) if input.len() != w => Err(d.err(
             0,
@@ -277,16 +409,72 @@ pub fn decode_value(ty: &Type, input: &[u8]) -> Result<Value, DecodeError> {
     }
 }
 
-/// Decodes a record of `types`. Returns its schema version and its values.
+/// Decodes a record of `types`, version 1 or 2. Returns its schema version and its values. A version-2 overflow
+/// value is an error here: reading it needs its `DOC` pages ([`decode_stored`]).
 pub fn decode(types: &[Type], input: &[u8]) -> Result<(u32, Vec<Option<Value>>), DecodeError> {
-    let mut r = Dec { s: input, base: 0 };
+    let mut r = Dec {
+        s: input,
+        base: 0,
+        version: VERSION,
+        overflow: None,
+    };
     let (version, values) = r.record(types, 0)?;
     Ok((version, values))
 }
 
+/// Decodes a record of `types`, version 1 or 2, reading each overflow value through `fetch`, which returns the
+/// stored bytes of the chain an [`Overflowed`] names. Rejects an overflow value of at most 20 stored bytes (inline it
+/// would take no more than its pointer; decision 194) and a fetched chain whose length or CRC differs.
+pub fn decode_stored(
+    types: &[Type],
+    input: &[u8],
+    fetch: &mut dyn FnMut(Overflowed) -> Result<Vec<u8>, DecodeError>,
+) -> Result<(u32, Vec<Option<Value>>), DecodeError> {
+    let pending = std::cell::RefCell::new(Vec::new());
+    let mut r = Dec {
+        s: input,
+        base: 0,
+        version: VERSION,
+        overflow: Some(&pending),
+    };
+    let (schema, mut values) = r.record(types, 0)?;
+    for (i, at, o) in pending.into_inner() {
+        if o.len <= OVERFLOW_LEN as u64 {
+            return Err(DecodeError::new(
+                at,
+                "overflow",
+                "an overflowed value would fit inline",
+            ));
+        }
+        let bytes = fetch(o)?;
+        if bytes.len() as u64 != o.len || crc32c(&bytes) != o.crc {
+            return Err(DecodeError::new(
+                at,
+                "overflow",
+                "the DOC chain's bytes do not match the pointer's length and CRC",
+            ));
+        }
+        let d = Dec {
+            s: &bytes,
+            base: 0,
+            version: VERSION_2,
+            overflow: None,
+        };
+        values[i] = Some(d.form_inline(&types[i])?);
+    }
+    Ok((schema, values))
+}
+
+/// The overflow values found while decoding: column, offset and pointer.
+type Pending = std::cell::RefCell<Vec<(usize, usize, Overflowed)>>;
+
 struct Dec<'a> {
     s: &'a [u8],
     base: usize,
+    /// The version of the record being decoded, set by its header.
+    version: u8,
+    /// Where top-level overflow values go; `None` when they are an error.
+    overflow: Option<&'a Pending>,
 }
 
 fn le<const N: usize>(b: &[u8], at: usize) -> [u8; N] {
@@ -317,6 +505,21 @@ impl<'a> Dec<'a> {
         Dec {
             s: &self.s[from..to],
             base: self.base + from,
+            version: self.version,
+            overflow: self.overflow,
+        }
+    }
+
+    /// A version-2 value's form-1 bytes after the form byte, all of `self.s`.
+    fn form_inline(&self, t: &Type) -> Result<Value, DecodeError> {
+        match t {
+            Type::Document => Ok(Value::Document(docbin::decode(self.s, self.base)?)),
+            _ => {
+                let text = std::str::from_utf8(self.s)
+                    .map_err(|e| self.err(e.valid_up_to(), "JSON", "not valid UTF-8"))?;
+                validate_json(text).map_err(|e| self.err(0, "JSON", e.to_string()))?;
+                Ok(Value::Json(text.to_owned()))
+            }
         }
     }
 
@@ -327,13 +530,21 @@ impl<'a> Dec<'a> {
         depth: usize,
     ) -> Result<(u32, Vec<Option<Value>>), DecodeError> {
         self.need(0, HEADER, "record header")?;
-        if self.s[0] != VERSION {
+        if self.s[0] != VERSION && self.s[0] != VERSION_2 {
             return Err(self.err(
                 0,
                 "record version",
-                format!("version {} is not 1", self.s[0]),
+                format!("version {} is not 1 or 2", self.s[0]),
             ));
         }
+        if depth > 0 && self.s[0] != self.version {
+            return Err(self.err(
+                0,
+                "record version",
+                "a nested row's version differs from its record's",
+            ));
+        }
+        self.version = self.s[0];
         self.zeros(1, 2, "record header")?;
         let n = u16::from_le_bytes(le(self.s, 2)) as usize;
         if n != types.len() {
@@ -419,6 +630,33 @@ impl<'a> Dec<'a> {
                         "a NULL column has a length",
                     ));
                 }
+            } else if self.version == VERSION_2
+                && depth == 0
+                && start == 0
+                && is_doc(types[i])
+                && self.s.get(data + prev) == Some(&FORM_OVERFLOW)
+            {
+                let at = data + prev;
+                let Some(pending) = self.overflow else {
+                    return Err(self.err(
+                        at,
+                        "overflow",
+                        "an overflowed value needs its DOC pages to be read",
+                    ));
+                };
+                if end - prev != 1 + OVERFLOW_LEN {
+                    return Err(self.err(at, "overflow", "an overflow pointer is not 20 bytes"));
+                }
+                let b = &self.s[at + 1..at + 1 + OVERFLOW_LEN];
+                pending.borrow_mut().push((
+                    i,
+                    self.base + at,
+                    Overflowed {
+                        first: u64::from_le_bytes(le(b, 0)),
+                        len: u64::from_le_bytes(le(b, 8)),
+                        crc: u32::from_le_bytes(le(b, 16)),
+                    },
+                ));
             } else {
                 values[i] = Some(
                     self.sub(data + prev, data + end)
@@ -566,6 +804,15 @@ impl<'a> Dec<'a> {
             }
             Ok(items)
         };
+        if self.version == VERSION_2 && is_doc(t) {
+            return match s.first() {
+                Some(&FORM_INLINE) => self.sub(1, s.len()).form_inline(t),
+                Some(&FORM_OVERFLOW) => {
+                    Err(self.err(0, "overflow", "only a top-level column can be overflowed"))
+                }
+                _ => Err(self.err(0, "form", "the form byte is not 1 or 2")),
+            };
+        }
         let v = match t {
             Type::Text => {
                 Value::Text(String::from_utf8(s.to_vec()).map_err(|e| {
@@ -617,7 +864,12 @@ impl<'a> Dec<'a> {
             }
             Type::Row(fields) => {
                 let types: Vec<Type> = fields.iter().map(|(_, t)| t.clone()).collect();
-                let mut sub = Dec { s, base: self.base };
+                let mut sub = Dec {
+                    s,
+                    base: self.base,
+                    version: self.version,
+                    overflow: None,
+                };
                 let (version, values) = sub.record(&types, depth + 1)?;
                 if version != 0 {
                     return Err(self.err(4, "ROW", "a nested row's schema version is 0"));
@@ -670,6 +922,159 @@ mod tests {
             .map(|(t, v)| v.map(|v| Value::parse(t, v).unwrap()))
             .collect();
         (types, values)
+    }
+
+    fn doc_row(json: &str) -> (Vec<Type>, Vec<Option<Value>>) {
+        let types = vec![Type::Int32, Type::Document, Type::Json, Type::Text];
+        let values = vec![
+            Some(Value::Int32(7)),
+            Some(Value::Document(Document::parse(json).unwrap())),
+            Some(Value::Json(json.to_string())),
+            None,
+        ];
+        (types, values)
+    }
+
+    /// An in-memory `DOC` chain store for the overflow tests.
+    #[derive(Default)]
+    struct Chains(std::collections::BTreeMap<u64, Vec<u8>>);
+
+    impl Chains {
+        fn store(&mut self, bytes: &[u8]) -> Result<u64, ValueError> {
+            let id = 100 + self.0.len() as u64;
+            self.0.insert(id, bytes.to_vec());
+            Ok(id)
+        }
+        fn fetch(&self, o: Overflowed) -> Result<Vec<u8>, DecodeError> {
+            self.0
+                .get(&o.first)
+                .cloned()
+                .ok_or_else(|| DecodeError::new(0, "overflow", "no such chain"))
+        }
+    }
+
+    #[test]
+    fn version_2_stores_documents_inline_with_a_form_byte() {
+        let (types, values) = doc_row("{\"b\": [1, 2], \"a\": \"x\"}");
+        let mut never = |_: &[u8]| -> Result<u64, ValueError> { panic!("inline") };
+        let bytes = encode_stored(&types, &values, 3, 4096, &mut never).unwrap();
+        assert_eq!(bytes[0], VERSION_2);
+        assert_eq!(decode(&types, &bytes).unwrap(), (3, values.clone()));
+        let mut none = |_: Overflowed| -> Result<Vec<u8>, DecodeError> { panic!("inline") };
+        assert_eq!(
+            decode_stored(&types, &bytes, &mut none).unwrap(),
+            (3, values.clone())
+        );
+        // The JSON column keeps its text as received.
+        let json = "{ \"b\" : [1,2], \"a\":\"x\" }";
+        let (_, mut v) = doc_row(json);
+        v[2] = Some(Value::Json(json.to_string()));
+        let bytes = encode_stored(&types, &v, 3, 4096, &mut never).unwrap();
+        assert_eq!(
+            decode(&types, &bytes).unwrap().1[2],
+            Some(Value::Json(json.into()))
+        );
+        // Version 1 records are unchanged and still read.
+        let v1 = encode(&types, &values, 3).unwrap();
+        assert_eq!(v1[0], VERSION);
+        assert_eq!(decode(&types, &v1).unwrap(), (3, values));
+    }
+
+    #[test]
+    fn large_documents_overflow_and_are_read_through_their_chain() {
+        let big = format!("[{}]", vec!["\"0123456789\""; 40].join(","));
+        let (types, values) = doc_row(&big);
+        let mut chains = Chains::default();
+        let bytes = encode_stored(&types, &values, 1, 64, &mut |b| chains.store(b)).unwrap();
+        assert_eq!(chains.0.len(), 2, "the DOCUMENT and the JSON column");
+        assert!(bytes.len() < 128);
+        // Without the pages, an overflow value can't be read.
+        assert!(decode(&types, &bytes).is_err());
+        let got = decode_stored(&types, &bytes, &mut |o| chains.fetch(o)).unwrap();
+        assert_eq!(got, (1, values));
+        // A pointer to a value of at most 20 stored bytes is rejected (decision 194).
+        let mut ptr = vec![FORM_OVERFLOW];
+        ptr.extend_from_slice(&100u64.to_le_bytes());
+        let at = bytes.windows(9).position(|w| w == ptr).unwrap();
+        let mut short = bytes.clone();
+        short[at + 9..at + 17].copy_from_slice(&20u64.to_le_bytes());
+        assert!(decode_stored(&types, &short, &mut |o| chains.fetch(o)).is_err());
+        // A chain whose bytes changed fails the CRC.
+        let first = *chains.0.keys().next().unwrap();
+        chains.0.get_mut(&first).unwrap()[5] ^= 1;
+        assert!(decode_stored(&types, &bytes, &mut |o| chains.fetch(o)).is_err());
+    }
+
+    #[test]
+    fn the_largest_values_overflow_first_until_the_record_fits() {
+        // Two JSON columns of 300 and 200 bytes, and a DOCUMENT of 200: all inline fits 1,024 bytes.
+        let types = vec![Type::Json, Type::Document, Type::Json];
+        let text = |n: usize| format!("\"{}\"", "x".repeat(n - 2));
+        let values = vec![
+            Some(Value::Json(text(200))),
+            Some(Value::Document(Document::String("d".repeat(194)))),
+            Some(Value::Json(text(300))),
+        ];
+        let mut chains = Chains::default();
+        let all = encode_stored(&types, &values, 0, 1024, &mut |b| chains.store(b)).unwrap();
+        assert!(chains.0.is_empty());
+        // Just under that: only the 300-byte column moves.
+        let mut chains = Chains::default();
+        let one =
+            encode_stored(&types, &values, 0, all.len() - 1, &mut |b| chains.store(b)).unwrap();
+        assert_eq!(chains.0.len(), 1);
+        assert_eq!(chains.0[&100].len(), 300);
+        assert!(one.len() < all.len());
+        // Smaller still: the two 200-byte values tie (the document is 200 form-1 bytes too), and the first column
+        // moves next.
+        let mut chains = Chains::default();
+        encode_stored(&types, &values, 0, one.len() - 1, &mut |b| chains.store(b)).unwrap();
+        assert_eq!(chains.0.len(), 2);
+        assert_eq!(chains.0[&101], text(200).into_bytes());
+        // Nothing fits in 10 bytes: every value moves, and the record is returned for the caller to refuse.
+        let mut chains = Chains::default();
+        let rest = encode_stored(&types, &values, 0, 10, &mut |b| chains.store(b)).unwrap();
+        assert_eq!(chains.0.len(), 3);
+        assert!(rest.len() > 10);
+        let got = decode_stored(&types, &rest, &mut |o| chains.fetch(o)).unwrap();
+        assert_eq!(got.1, values);
+        // A value of at most 20 bytes never moves.
+        let small = vec![Some(Value::Json(text(20))), None, None];
+        let mut never = |_: &[u8]| -> Result<u64, ValueError> { panic!("inline") };
+        encode_stored(&types, &small, 0, 1, &mut never).unwrap();
+    }
+
+    #[test]
+    fn version_2_rejects_bad_forms_and_nested_overflow() {
+        let (types, values) = doc_row("[1]");
+        let mut never = |_: &[u8]| -> Result<u64, ValueError> { panic!("inline") };
+        let bytes = encode_stored(&types, &values, 0, 4096, &mut never).unwrap();
+        let at = bytes
+            .windows(2)
+            .position(|w| w == [FORM_INLINE, docbin::VERSION])
+            .unwrap();
+        let mut bad = bytes.clone();
+        bad[at] = 3;
+        assert!(decode(&types, &bad).is_err());
+        // A DOCUMENT inside an array is a value, never overflowed.
+        let arr = vec![Type::Array(Box::new(Type::Document))];
+        let mut v = encode_stored(
+            &arr,
+            &[Some(Value::Array(vec![Some(Value::Document(
+                Document::Null,
+            ))]))],
+            0,
+            4096,
+            &mut never,
+        )
+        .unwrap();
+        // The element's bytes: form 1, doc-binary version 1, null.
+        let p = v
+            .windows(3)
+            .rposition(|w| w == [FORM_INLINE, docbin::VERSION, 0])
+            .unwrap();
+        v[p] = FORM_OVERFLOW;
+        assert!(decode(&arr, &v).is_err());
     }
 
     #[test]
@@ -780,7 +1185,7 @@ mod tests {
             x
         };
         let cases = [
-            flip(0, 2),           // version
+            flip(0, 3),           // version
             flip(1, 1),           // reserved
             flip(2, 4),           // column count
             flip(8, 0b1100), // bit past n... column 3 is the INT64, so 0b1100 marks TEXT NULL with a length

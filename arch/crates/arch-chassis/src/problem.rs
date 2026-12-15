@@ -97,16 +97,20 @@ impl Problem for Raised {
     }
 }
 
-/// The `application/problem+json` response for `p`.
-pub fn response(p: &dyn Problem) -> Response {
-    let body = ProblemDetails {
+/// The problem details object for `p`.
+fn details(p: &dyn Problem) -> arch_json::Value {
+    ProblemDetails {
         code: p.code().to_string(),
         title: p.title().to_string(),
         status: p.status(),
         detail: p.detail(),
     }
-    .to_text();
-    Response::with_body(p.status(), PROBLEM_JSON, body)
+    .to_value()
+}
+
+/// The `application/problem+json` response for `p`.
+pub fn response(p: &dyn Problem) -> Response {
+    Response::with_body(p.status(), PROBLEM_JSON, details(p).to_text())
 }
 
 macro_rules! chassis_types {
@@ -128,7 +132,7 @@ chassis_types! {
     NOT_FOUND = "chassis-not-found", 404, "No route matches the request path",
         "No route of the service matches the path. Check the path against the service's API.";
     METHOD_NOT_ALLOWED = "chassis-method-not-allowed", 405, "The method is not allowed for this path",
-        "A route matches the path, but not the method. The `Allow` header field lists the methods that are.";
+        "A route matches the path, but not the method, or an RPC method was called with a method other than `POST`. The `Allow` header field lists the methods that are.";
     REQUEST_TIMEOUT = "chassis-request-timeout", 408, "The request took too long to arrive",
         "The request's header section did not arrive within the header read limit (10 s by default). The connection is closed.";
     PAYLOAD_TOO_LARGE = "chassis-payload-too-large", 413, "The request content is too large",
@@ -136,7 +140,7 @@ chassis_types! {
     URI_TOO_LONG = "chassis-uri-too-long", 414, "The request target is too long",
         "The request target is longer than 8 KiB. The connection is closed.";
     UNSUPPORTED_MEDIA_TYPE = "chassis-unsupported-media-type", 415, "The request content type is not supported",
-        "A handler that reads JSON received a `Content-Type` other than `application/json`.";
+        "A handler that reads JSON received a `Content-Type` other than `application/json`; or an RPC method was called with a content type other than `application/grpc+cxw` or `application/json`, or a streaming RPC method was called in the JSON debug mode, which serves unary methods only ([ARCH-RPC-Format](ARCH-RPC-Format)).";
     HEADER_FIELDS_TOO_LARGE = "chassis-header-fields-too-large", 431, "The request header fields are too large",
         "The header section is larger than its limit (16 KiB by default), or has more than 100 fields.";
     INTERNAL = "chassis-internal", 500, "The service failed to handle the request",
@@ -144,7 +148,92 @@ chassis_types! {
     NOT_IMPLEMENTED = "chassis-not-implemented", 501, "The transfer coding is not supported",
         "The request uses a transfer coding other than `chunked`.";
     VERSION_NOT_SUPPORTED = "chassis-version-not-supported", 505, "The HTTP version is not supported",
-        "An HTTP/1.x request line named a major version other than 1. HTTP/2 is served with prior knowledge on the same port.";
+        "An HTTP/1.x request line named a major version other than 1, or an RPC method was called in the binary mode (`application/grpc+cxw`) over HTTP/1.1, which serves only the JSON debug mode. HTTP/2 is served with prior knowledge on the same port.";
+}
+
+macro_rules! rpc_types {
+    ($($name:ident = $code:literal, $status:literal, $title:literal, $desc:literal;)*) => {
+        $(
+            #[doc = $title]
+            pub const $name: ProblemType = ProblemType { code: $code, status: $status, title: $title, description: $desc };
+        )*
+        /// The problem types of RPC calls in the JSON debug mode (wiki ARCH-RPC-Format, "JSON debug mode"; JAM-674
+        /// decisions 42 and 45): the contract error, and one per gRPC status.
+        pub const RPC: ProblemTable = ProblemTable { module: "rpc", types: &[$($name),*] };
+    };
+}
+
+rpc_types! {
+    RPC_CONTRACT_ERROR = "rpc-contract-error", 422, "Contract error",
+        "The method failed with its contract error (`! E` in its contract). The extension member `error` holds the error's JSON.";
+    RPC_CANCELLED = "rpc-cancelled", 400, "The call was cancelled",
+        "gRPC status 1 (`CANCELLED`): the call was cancelled before it ended.";
+    RPC_UNKNOWN = "rpc-unknown", 500, "The call failed with an unknown error",
+        "gRPC status 2 (`UNKNOWN`), or a status code outside 1 to 16, which a gRPC client reads as `UNKNOWN`.";
+    RPC_INVALID_ARGUMENT = "rpc-invalid-argument", 400, "The request is not valid",
+        "gRPC status 3 (`INVALID_ARGUMENT`): the request body is not the request record's JSON (an unknown or repeated member, a missing required field or a value of the wrong type), the `grpc-timeout` is not valid, or the method refused an argument. The detail says which.";
+    RPC_DEADLINE_EXCEEDED = "rpc-deadline-exceeded", 504, "The deadline passed",
+        "gRPC status 4 (`DEADLINE_EXCEEDED`): the call did not end before the deadline its `grpc-timeout` set.";
+    RPC_NOT_FOUND = "rpc-not-found", 404, "Not found",
+        "gRPC status 5 (`NOT_FOUND`): something the call needs does not exist.";
+    RPC_ALREADY_EXISTS = "rpc-already-exists", 409, "Already exists",
+        "gRPC status 6 (`ALREADY_EXISTS`): something the call creates already exists.";
+    RPC_PERMISSION_DENIED = "rpc-permission-denied", 403, "Permission denied",
+        "gRPC status 7 (`PERMISSION_DENIED`): the caller may not make this call.";
+    RPC_RESOURCE_EXHAUSTED = "rpc-resource-exhausted", 413, "A resource is exhausted",
+        "gRPC status 8 (`RESOURCE_EXHAUSTED`): for example, the request body is larger than the message limit (4 MiB by default).";
+    RPC_FAILED_PRECONDITION = "rpc-failed-precondition", 400, "A precondition failed",
+        "gRPC status 9 (`FAILED_PRECONDITION`): the system is not in the state the call needs.";
+    RPC_ABORTED = "rpc-aborted", 409, "The call was aborted",
+        "gRPC status 10 (`ABORTED`): the call was aborted, for example by a concurrency conflict.";
+    RPC_OUT_OF_RANGE = "rpc-out-of-range", 400, "Out of range",
+        "gRPC status 11 (`OUT_OF_RANGE`): an argument is past the valid range.";
+    RPC_UNIMPLEMENTED = "rpc-unimplemented", 404, "The method is not implemented",
+        "gRPC status 12 (`UNIMPLEMENTED`): the service does not implement the method.";
+    RPC_INTERNAL = "rpc-internal", 500, "The service failed",
+        "gRPC status 13 (`INTERNAL`): for example, the method's handler panicked.";
+    RPC_UNAVAILABLE = "rpc-unavailable", 503, "The service is unavailable",
+        "gRPC status 14 (`UNAVAILABLE`): the service, or one it calls, cannot serve the call now. A client may retry.";
+    RPC_DATA_LOSS = "rpc-data-loss", 500, "Data was lost",
+        "gRPC status 15 (`DATA_LOSS`): data was lost or corrupted.";
+    RPC_UNAUTHENTICATED = "rpc-unauthenticated", 401, "Not authenticated",
+        "gRPC status 16 (`UNAUTHENTICATED`): the call has no valid credentials.";
+}
+
+/// The response for an RPC problem (decisions 42, 45 and 46): a contract error is `rpc-contract-error` with the
+/// member `error`; a failed call is the `rpc-` type of its status, with its message as the detail; a refusal is the
+/// chassis's type for its HTTP status.
+pub fn rpc_response(p: arch_rpc::RpcProblem) -> Response {
+    use arch_rpc::RpcProblem;
+    match p {
+        RpcProblem::Contract(error) => {
+            let mut v = details(&Raised::plain(&RPC_CONTRACT_ERROR));
+            if let arch_json::Value::Object(m) = &mut v {
+                m.push(("error".into(), error));
+            }
+            Response::with_body(RPC_CONTRACT_ERROR.status, PROBLEM_JSON, v.to_text())
+        }
+        RpcProblem::Failed(f) => {
+            let code = arch_rpc::problem_code(f.status);
+            let kind = RPC.get(&code).unwrap_or(&RPC_UNKNOWN);
+            // A code with no name is named in the detail, since its type is `rpc-unknown`.
+            let detail = if (1..=16).contains(&f.status.0) {
+                f.message
+            } else {
+                format!("status {}: {}", f.status.0, f.message)
+            };
+            response(&Raised::new(kind, detail))
+        }
+        RpcProblem::Refused { status, detail } => {
+            let kind = match status {
+                405 => &METHOD_NOT_ALLOWED,
+                415 => &UNSUPPORTED_MEDIA_TYPE,
+                505 => &VERSION_NOT_SUPPORTED,
+                _ => &BAD_REQUEST,
+            };
+            response(&Raised::new(kind, detail))
+        }
+    }
 }
 
 /// The problem for a request the HTTP server answered itself.
@@ -201,7 +290,7 @@ impl<'a> From<&'a ProblemTable> for PageModule<'a> {
 pub fn problem_types_page(modules: &[PageModule<'_>]) -> String {
     let mut out = String::new();
     out.push_str("# Problem Types\n\n");
-    out.push_str("_Generated by `arch-fitness pages` from the chassis's problem table (ARCH 4, JAM-671) and each service's problem catalog, `problems.cxp` (ARCH 5, JAM-672; [ARCH-Problem-Catalog-Format](ARCH-Problem-Catalog-Format)). Do not edit by hand._\n\n");
+    out.push_str("_Generated by `arch-fitness pages` from the chassis's problem tables (ARCH 4, JAM-671; its RPC types, ARCH 7, JAM-674) and each service's problem catalog, `problems.cxp` (ARCH 5, JAM-672; [ARCH-Problem-Catalog-Format](ARCH-Problem-Catalog-Format)). Do not edit by hand._\n\n");
     out.push_str("Every error a chassis service returns is a problem details object (RFC 9457) whose `type` is this page with the problem code as its anchor, and whose `code` member is the code itself. The format is on [ARCH-Chassis-HTTP-Format](ARCH-Chassis-HTTP-Format).\n");
     for t in modules {
         out.push_str(&format!("\n## Module `{}`\n\n", t.module));
@@ -233,6 +322,13 @@ mod tests {
     #[test]
     fn the_chassis_table_is_valid_and_matches_the_status_codes() {
         CHASSIS.check().unwrap();
+        RPC.check().unwrap();
+        // Every named gRPC status has its type, with the HTTP status arch-rpc gives it.
+        for c in 1..=16 {
+            let s = arch_wire::Status(c);
+            let t = RPC.get(&arch_rpc::problem_code(s)).unwrap();
+            assert_eq!(t.status, arch_rpc::http_status(s), "{}", t.code);
+        }
         for e in [
             ProtocolError::BadRequest("x".into()),
             ProtocolError::RequestTimeout,

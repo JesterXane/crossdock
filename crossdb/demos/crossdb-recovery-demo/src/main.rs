@@ -1,11 +1,14 @@
-//! `crossdb-recovery-demo [--work <dir>]`: the DB 17 visual demo (JAM-744).
+//! `crossdb-recovery-demo [--work <dir>]`: the DB 17 visual demo (JAM-744). Since DB 18 (decisions 92 and 96) it runs
+//! on the engine and a table of orders, `orders(id INT64 PRIMARY KEY, status TEXT NOT NULL)`, in 64 KiB B+tree
+//! nodes.
 //!
-//! 1. A child process writes orders: it commits them durably and acknowledges each, leaves one transaction open
-//!    (the loser), and takes a fuzzy checkpoint on another thread while commits go on. It writes the pages once,
-//!    commits more, then the parent kills it (`SIGKILL` on Linux) with the loser still open.
+//! 1. A child process writes orders: it commits them durably, one transaction each, and acknowledges each, taking a
+//!    fuzzy checkpoint on another thread while commits go on. It writes the pages once and commits more. Then it
+//!    begins a last transaction that places two orders and never commits (the loser), and the parent kills it
+//!    (`SIGKILL` on Linux) with the loser still open.
 //! 2. Reopen: recovery's analysis (from the checkpoint: the winners and the loser), redo (records whose page is older
 //!    than the record), undo (the loser's CLRs and its abort record), then the checkpoint that ends recovery.
-//! 3. Every acknowledged order is read back; the loser's rows are gone.
+//! 3. Every acknowledged order is read back; the loser's orders are gone.
 //! 4. The recovery and checkpoint metrics, and the log segments the new checkpoint freed.
 //!
 //! The demo's log uses 64 KiB segments, the smallest size, so a few dozen commits cross segments (CrossDB's default
@@ -14,28 +17,29 @@
 //!
 //! For trying it by hand: `write <dir> <count>` commits `count` orders and shuts down cleanly, `kill-during <dir>`
 //! runs step 1's child and kills it, `checkpoint <dir>` takes a checkpoint on request, `recover <dir>` recovers and
-//! prints the report, and `dump <dir>` prints the rows and the log from the latest checkpoint. Each opens the
+//! prints the report, and `dump <dir>` prints the orders and the log from the latest checkpoint. Each opens the
 //! directory and recovers it first.
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
+use std::ops::Bound;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
 
-use crossdb_buffer::{BufferOptions, BufferPool};
 use crossdb_diag::Telemetry;
 use crossdb_diag::metrics::MetricValue;
 use crossdb_diag::telemetry::Config;
 use crossdb_io::{Mode, Storage, StorageOptions};
-use crossdb_page::{LogFlush, PageId, PageStore, RowPage};
-use crossdb_recovery::{
-    CheckpointOptions, Checkpointer, PageCache, RecoveryReport, Trigger, recover,
-};
+use crossdb_recovery::RecoveryReport;
 use crossdb_sys::events::{Event, EventSink};
+use crossdb_table::{ColumnDef, Direction, KeyPart, Table, TableDef, TableStore};
+use crossdb_txn::{Engine, EngineOptions};
+use crossdb_types::ty::Type;
+use crossdb_types::value::Value;
 use crossdb_wal::format::MIN_SEGMENT_SIZE;
-use crossdb_wal::{Durability, PageChange, RecordBody, RowOp, Wal, WalOptions};
+use crossdb_wal::{RecordBody, WalOptions};
 
 const BOLD: &str = "\x1b[1m";
 const DIM: &str = "\x1b[2m";
@@ -44,9 +48,6 @@ const GREEN: &str = "\x1b[32m";
 const YELLOW: &str = "\x1b[33m";
 const CYAN: &str = "\x1b[36m";
 const RESET: &str = "\x1b[0m";
-
-/// Pages 1 to 4 hold the orders.
-const PAGES: u64 = 4;
 
 const USAGE: &str = "usage: crossdb-recovery-demo [--work <dir>] | write <dir> <count> | kill-during <dir> | checkpoint <dir> | recover <dir> | dump <dir>";
 
@@ -65,7 +66,7 @@ fn main() -> ExitCode {
             .and_then(|n| by_hand_write(Path::new(dir), n)),
         ["kill-during", dir] => kill_during(Path::new(dir)).map(|_| ()),
         ["checkpoint", dir] => by_hand_checkpoint(Path::new(dir)),
-        ["recover", dir] => open(Path::new(dir), None).map(|(_, r)| report(&r)),
+        ["recover", dir] => open(Path::new(dir), None).map(|e| report(e.recovery())),
         ["dump", dir] => dump(Path::new(dir)),
         _ => {
             eprintln!("{USAGE}");
@@ -94,120 +95,83 @@ impl EventSink for Events {
     }
 }
 
-struct Db {
-    wal: Arc<Wal>,
-    cache: Arc<PageCache>,
-}
-
-/// Opens `dir`'s log, page store and cache, and recovers it.
-fn open(dir: &Path, telemetry: Option<&Arc<Telemetry>>) -> Result<(Db, RecoveryReport)> {
+/// Opens `dir` (creating it): the log, the page store and recovery, through the engine.
+fn open(dir: &Path, telemetry: Option<&Arc<Telemetry>>) -> Result<Engine> {
     std::fs::create_dir_all(dir)?;
     let storage = Storage::open(dir, StorageOptions::new(Mode::Embedded), Arc::new(Events))?;
-    let wal = Arc::new(Wal::open(
-        storage.clone(),
+    Ok(Engine::open(
+        storage,
         telemetry,
-        WalOptions {
-            segment_size: MIN_SEGMENT_SIZE,
-            ..WalOptions::default()
+        EngineOptions {
+            wal: WalOptions {
+                segment_size: MIN_SEGMENT_SIZE,
+                ..WalOptions::default()
+            },
+            ..EngineOptions::default()
         },
-    )?);
-    let log: Arc<dyn LogFlush> = wal.clone();
-    let (store, _) = PageStore::open(storage, telemetry, Some(log))?;
-    let pool = BufferPool::new(Arc::new(store), BufferOptions::default(), telemetry)?;
-    let cache = Arc::new(PageCache::new(pool, wal.clone()));
-    let report = recover(&wal, &cache, telemetry)?;
-    Ok((Db { wal, cache }, report))
+    )?)
 }
 
-fn page(index: u64) -> PageId {
-    PageId::new(16, index).expect("a small page index")
+fn orders() -> TableDef {
+    TableDef {
+        columns: vec![
+            ColumnDef::new("id", Type::Int64),
+            ColumnDef::new("status", Type::Text),
+        ],
+        primary_key: vec![KeyPart::asc(0)],
+        schema_version: 1,
+        node_class: 16,
+    }
 }
 
-fn tuple(body: &[u8]) -> Vec<u8> {
-    let mut t = vec![0u8; 8 + body.len()];
-    t[2] = 1;
-    t[4..8].copy_from_slice(&(body.len() as u32).to_le_bytes());
-    t[8..].copy_from_slice(body);
-    t
+/// The orders table: object 1, created in its own transaction the first time.
+fn table(engine: &Engine) -> Result<Table> {
+    {
+        let r = engine.begin_read();
+        if let Ok(t) = Table::open(&r.pages()?, 1, orders(), vec![]) {
+            return Ok(t);
+        }
+    }
+    let mut w = engine.begin_write()?;
+    let t = Table::create(&mut w, orders(), vec![])?;
+    w.commit()?;
+    Ok(t)
 }
 
-/// The live rows of page `index`, as text.
-fn rows(cache: &PageCache, index: u64) -> Result<Vec<String>> {
-    let Some(bytes) = cache.page(page(index))? else {
+fn order(id: i64, status: &str) -> Vec<Option<Value>> {
+    vec![Some(Value::Int64(id)), Some(Value::Text(status.into()))]
+}
+
+/// Every order the latest commit holds, as `(id, status)`; empty when the table does not exist yet.
+fn all_orders(engine: &Engine) -> Result<Vec<(i64, String)>> {
+    let r = engine.begin_read();
+    let p = r.pages()?;
+    let Ok(t) = Table::open(&p, 1, orders(), vec![]) else {
         return Ok(Vec::new());
     };
-    Ok(RowPage::trusted(&bytes[..])
-        .tuples()
-        .map(|(_, t)| String::from_utf8_lossy(t.body).into_owned())
-        .collect())
+    let mut out = Vec::new();
+    for row in t.scan(&p, Bound::Unbounded, Bound::Unbounded, Direction::Forward)? {
+        match &row?.values[..] {
+            [Some(Value::Int64(id)), Some(Value::Text(s))] => out.push((*id, s.clone())),
+            _ => return Err("an order row is not (INT64, TEXT)".into()),
+        }
+    }
+    Ok(out)
 }
 
-fn all_rows(cache: &PageCache) -> Result<Vec<String>> {
-    let mut all = Vec::new();
-    for p in 1..=PAGES {
-        all.extend(rows(cache, p)?);
-    }
-    Ok(all)
-}
-
-/// The order number in a row `order <n>...`.
-fn number(row: &str) -> Option<u64> {
-    row.strip_prefix("order ")?
-        .split(|c: char| !c.is_ascii_digit())
-        .next()?
-        .parse()
-        .ok()
-}
-
-/// Formats the order pages if they do not exist yet.
-fn format_pages(cache: &PageCache) -> Result<()> {
-    if cache.page(page(1))?.is_some() {
-        return Ok(());
-    }
-    for p in 1..=PAGES {
-        cache.change(
-            1,
-            PageChange {
-                page: page(p),
-                slot: 0,
-                op: RowOp::Format,
-            },
-        )?;
-    }
-    cache.commit(1, Durability::Durable)?;
+/// Commits order `id` durably, in a transaction of its own.
+fn commit_order(engine: &Engine, t: &Table, id: i64) -> Result<()> {
+    let mut w = engine.begin_write()?;
+    t.insert(&mut w, &order(id, "placed"))?;
+    w.commit()?;
     Ok(())
 }
 
-/// Logs an insert of `text` by `txn` into the next new slot of `page`.
-fn insert(cache: &PageCache, txn: u64, index: u64, text: &str) -> Result<()> {
-    let bytes = cache
-        .page(page(index))?
-        .ok_or("the page is not formatted")?;
-    let slot = RowPage::trusted(&bytes[..]).slot_count();
-    cache.change(
-        txn,
-        PageChange {
-            page: page(index),
-            slot,
-            op: RowOp::Insert {
-                new: tuple(text.as_bytes()),
-            },
-        },
-    )?;
-    Ok(())
-}
-
-/// Commits order `n` (transaction `n`) durably.
-fn order(cache: &PageCache, n: u64) -> Result<()> {
-    insert(cache, n, 1 + n % PAGES, &format!("order {n}"))?;
-    cache.commit(n, Durability::Durable)?;
-    Ok(())
-}
-
-fn next_order(cache: &PageCache) -> Result<u64> {
-    Ok(all_rows(cache)?
+fn next_order(engine: &Engine) -> Result<i64> {
+    Ok(all_orders(engine)?
         .iter()
-        .filter_map(|r| number(r))
+        .map(|(id, _)| *id)
+        .filter(|id| *id < 10_000)
         .max()
         .map_or(1001, |n| n + 1))
 }
@@ -220,61 +184,53 @@ fn say(line: &str) {
 
 /// Step 1's child: prints `ack <n>` after each durable commit and `ready` once the loser is open for good.
 fn child(dir: &Path) -> Result<()> {
-    let (db, _) = open(dir, None)?;
-    format_pages(&db.cache)?;
-    let first = next_order(&db.cache)?;
-    let loser = first + 10_000;
+    let engine = open(dir, None)?;
+    let t = table(&engine)?;
+    let first = next_order(&engine)?;
     for n in first..first + 30 {
-        order(&db.cache, n)?;
+        commit_order(&engine, &t, n)?;
         say(&format!("ack {n}"));
     }
-    insert(
-        &db.cache,
-        loser,
-        1,
-        &format!("order {loser}, never committed"),
-    )?;
-    say(&format!("loser {loser} open"));
     // A fuzzy checkpoint on another thread while commits go on.
-    let ckpt = Arc::new(Checkpointer::start(
-        db.wal.clone(),
-        db.cache.clone(),
-        CheckpointOptions::default(),
-        None,
-    )?);
-    let taker = {
-        let ckpt = Arc::clone(&ckpt);
-        std::thread::spawn(move || ckpt.take(Trigger::Request))
-    };
-    for n in first + 30..first + 45 {
-        order(&db.cache, n)?;
-        say(&format!("ack {n}"));
-    }
-    if let Some(t) = taker
-        .join()
-        .map_err(|_| "the checkpoint thread panicked")??
-    {
-        say(&format!(
-            "checkpoint {} begin {} txns {} pages {}",
-            t.lsn,
-            t.checkpoint.begin_lsn,
-            t.checkpoint.txns.len(),
-            t.checkpoint.pages.len()
-        ));
-    }
-    let written = db.cache.flush()?;
+    std::thread::scope(|s| -> Result<()> {
+        let taker = s.spawn(|| engine.checkpoint());
+        for n in first + 30..first + 45 {
+            commit_order(&engine, &t, n)?;
+            say(&format!("ack {n}"));
+        }
+        if let Some(c) = taker
+            .join()
+            .map_err(|_| "the checkpoint thread panicked")??
+        {
+            say(&format!(
+                "checkpoint {} begin {} txns {} pages {}",
+                c.lsn,
+                c.checkpoint.begin_lsn,
+                c.checkpoint.txns.len(),
+                c.checkpoint.pages.len()
+            ));
+        }
+        Ok(())
+    })?;
+    let written = engine.cache().flush()?;
     say(&format!("wrote {written} pages"));
     for n in first + 45..first + 60 {
-        order(&db.cache, n)?;
+        commit_order(&engine, &t, n)?;
         say(&format!("ack {n}"));
     }
-    insert(
-        &db.cache,
-        loser,
-        2,
-        &format!("order {loser}, second row, never committed"),
-    )?;
-    db.wal.flush_past(db.wal.next_lsn() - 8)?;
+    // The loser: two orders placed by a transaction that never commits. Its records reach the log's disk, so
+    // recovery has something to undo.
+    let loser = first + 10_000;
+    let mut w = engine.begin_write()?;
+    t.insert(&mut w, &order(loser, "never committed"))?;
+    t.insert(&mut w, &order(loser + 1, "never committed"))?;
+    say(&format!(
+        "loser: transaction {} placed orders {loser} and {} and stays open",
+        w.txn(),
+        loser + 1
+    ));
+    let wal = engine.wal();
+    wal.flush_past(wal.next_lsn() - 8)?;
     say("ready");
     loop {
         std::thread::park();
@@ -282,7 +238,7 @@ fn child(dir: &Path) -> Result<()> {
 }
 
 /// Runs the child and kills it once it is ready; returns the orders it acknowledged.
-fn kill_during(dir: &Path) -> Result<BTreeSet<u64>> {
+fn kill_during(dir: &Path) -> Result<BTreeSet<i64>> {
     std::fs::create_dir_all(dir)?;
     let mut child = Command::new(std::env::current_exe()?)
         .args(["child", dir.to_str().ok_or("a UTF-8 directory")?])
@@ -294,7 +250,7 @@ fn kill_during(dir: &Path) -> Result<BTreeSet<u64>> {
     for line in out.lines() {
         let line = line?;
         if let Some(n) = line.strip_prefix("ack ") {
-            acked.insert(n.parse::<u64>()?);
+            acked.insert(n.parse::<i64>()?);
             shown += 1;
             if shown % 15 == 0 {
                 println!(
@@ -415,12 +371,13 @@ fn demo(work: &Path) -> Result<()> {
 
     println!("\n{BOLD}2. Reopen: analysis, redo and undo{RESET}");
     let telemetry = Arc::new(Telemetry::new(Config::default()));
-    let (db, r) = open(&dir, Some(&telemetry))?;
+    let db = open(&dir, Some(&telemetry))?;
+    let r = db.recovery().clone();
     report(&r);
 
-    println!("\n{BOLD}3. Every acknowledged order is back; the loser's rows are gone{RESET}");
-    let rows = all_rows(&db.cache)?;
-    let present: BTreeSet<u64> = rows.iter().filter_map(|r| number(r)).collect();
+    println!("\n{BOLD}3. Every acknowledged order is back; the loser's orders are gone{RESET}");
+    let rows = all_orders(&db)?;
+    let present: BTreeSet<i64> = rows.iter().map(|(id, _)| *id).collect();
     let lost: Vec<_> = acked.difference(&present).collect();
     if !lost.is_empty() {
         return Err(format!("acknowledged orders lost: {lost:?}").into());
@@ -431,13 +388,20 @@ fn demo(work: &Path) -> Result<()> {
         acked.first().unwrap_or(&0),
         acked.last().unwrap_or(&0)
     );
+    let loser = acked.last().map_or(0, |n| n - 59 + 10_000);
+    if present.contains(&loser) || present.contains(&(loser + 1)) {
+        return Err(format!(
+            "the loser's orders {loser} and {} are still there",
+            loser + 1
+        )
+        .into());
+    }
     for l in &r.losers {
-        if present.contains(&l.txn) {
-            return Err(format!("the loser {} still has rows", l.txn).into());
-        }
         println!(
-            "  {GREEN}transaction {}'s rows are gone{RESET}: no row says \"order {}\"",
-            l.txn, l.txn
+            "  {GREEN}transaction {}'s orders are gone{RESET}: no order {loser} or {}; {} orders in all",
+            l.txn,
+            loser + 1,
+            rows.len()
         );
     }
 
@@ -471,37 +435,24 @@ fn segments(dir: &Path) -> Result<Vec<String>> {
     Ok(names)
 }
 
-fn by_hand_write(dir: &Path, count: u64) -> Result<()> {
-    let (db, r) = open(dir, None)?;
-    report(&r);
-    format_pages(&db.cache)?;
-    let first = next_order(&db.cache)?;
+fn by_hand_write(dir: &Path, count: i64) -> Result<()> {
+    let engine = open(dir, None)?;
+    report(engine.recovery());
+    let t = table(&engine)?;
+    let first = next_order(&engine)?;
     for n in first..first + count {
-        order(&db.cache, n)?;
+        commit_order(&engine, &t, n)?;
     }
     println!("committed orders {first}..={}", first + count - 1);
     // A clean shutdown: write the pages, then a checkpoint, so the next open has nothing to redo.
-    db.cache.flush()?;
-    let ckpt = Checkpointer::start(
-        db.wal.clone(),
-        db.cache.clone(),
-        CheckpointOptions::default(),
-        None,
-    )?;
-    ckpt.take(Trigger::Shutdown)?;
+    engine.close()?;
     Ok(())
 }
 
 fn by_hand_checkpoint(dir: &Path) -> Result<()> {
-    let (db, r) = open(dir, None)?;
-    report(&r);
-    let ckpt = Checkpointer::start(
-        db.wal.clone(),
-        db.cache.clone(),
-        CheckpointOptions::default(),
-        None,
-    )?;
-    match ckpt.take(Trigger::Request)? {
+    let engine = open(dir, None)?;
+    report(engine.recovery());
+    match engine.checkpoint()? {
         Some(t) => println!(
             "checkpoint at LSN {} (begin LSN {}): {} active transaction(s), {} dirty page(s)",
             t.lsn,
@@ -515,17 +466,19 @@ fn by_hand_checkpoint(dir: &Path) -> Result<()> {
 }
 
 fn dump(dir: &Path) -> Result<()> {
-    let (db, r) = open(dir, None)?;
-    report(&r);
-    for p in 1..=PAGES {
-        println!("{BOLD}page {}{RESET}: {:?}", page(p), rows(&db.cache, p)?);
+    let engine = open(dir, None)?;
+    report(engine.recovery());
+    let rows = all_orders(&engine)?;
+    println!("{BOLD}{} orders{RESET}", rows.len());
+    for (id, status) in rows {
+        println!("  {id}: {status}");
     }
-    let from = db
-        .wal
+    let wal = engine.wal();
+    let from = wal
         .latest_checkpoint()?
-        .map_or(db.wal.scan_start(), |(_, c)| c.begin_lsn);
+        .map_or(wal.scan_start(), |(_, c)| c.begin_lsn);
     println!("{BOLD}log from LSN {from}{RESET}");
-    for rec in db.wal.reader(from)? {
+    for rec in wal.reader(from)? {
         let rec = rec?;
         let what = match &rec.body {
             RecordBody::Change(c) | RecordBody::Clr { change: c, .. } => format!(

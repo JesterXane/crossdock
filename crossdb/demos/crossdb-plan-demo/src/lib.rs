@@ -1,7 +1,7 @@
 //! The DB 46 visual demo (decisions 16 and 19): CrossDB's access-path planner (`crossdb-opt`) in five scenes and a
 //! REPL.
 //!
-//! 1. `EXPLAIN` of a join and of a graph `MATCH` over [`SCHEMA`]: the `crossdb-plan/1` rows, and the same rows drawn
+//! 1. `EXPLAIN` of a join and of a graph `MATCH` over [`SCHEMA`]: the `crossdb-plan` rows, and the same rows drawn
 //!    as a tree ([`explain`], [`tree`]).
 //! 2. `SCAN POLICY FORBID` refuses a query whose plan reads a whole table (`CQ-PLAN-0001`), and runs it once an
 //!    index exists ([`forbid_scene`]).

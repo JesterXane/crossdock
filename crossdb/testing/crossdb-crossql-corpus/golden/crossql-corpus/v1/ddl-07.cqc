@@ -1,0 +1,56 @@
+crossql-corpus 1
+# Revised ddl cases (DB 46b, JAM-1057, decisions 24 and 25). Each replaces the case of the same id in ddl-01, which is
+# on the withdrawn list.
+
+case ddl-schema
+spec CrossDB-CrossQL-Reference#schema-definition
+expect valid
+CREATE SCHEMA IF NOT EXISTS sales;
+DROP SCHEMA sales
+====
+
+case ddl-temporary-hides-permanent
+spec CrossDB-CrossQL-Reference#temporary-tables
+given orders-basic
+expect valid
+CREATE TEMPORARY TABLE orders (id BIGINT PRIMARY KEY, status TEXT NOT NULL);
+FROM orders |> SELECT id
+----
+order any
+column id BIGINT
+====
+
+case ddl-property-graph
+spec CrossDB-CrossQL-Reference#graphs
+given supply-tables
+expect valid
+CREATE PROPERTY GRAPH IF NOT EXISTS supply2
+  NODE TABLES (
+    customers AS c KEY (id) DEFAULT LABEL PROPERTIES ALL COLUMNS EXCEPT (name),
+    warehouses KEY (id) LABEL Warehouse NO PROPERTIES
+  )
+  EDGE TABLES (
+    ships_to SOURCE customers DESTINATION warehouses PROPERTIES (id AS link)
+  );
+ALTER PROPERTY GRAPH supply2 DROP EDGE TABLES (ships_to) CASCADE;
+DROP PROPERTY GRAPH supply2
+====
+
+case ddl-gql-create-graph-rejected
+spec CrossDB-CrossQL-Reference#graphs
+expect error 42601 CQ-SYN-0001 1:8-1:13
+CREATE GRAPH g { NODE Person, EDGE Knows CONNECTING (Person -> Person) }
+====
+
+case ddl-graph-named-type-quoted
+spec CrossDB-CrossQL-Reference#graphs
+expect error 42601 CQ-SYN-0001 1:8-1:13
+CREATE GRAPH "type" ANY
+====
+
+case ddl-create-or-replace-with-dependents-span
+spec CrossDB-CrossQL-Reference#create-or-replace
+given supply-tables
+expect error 2BP01 CQ-DDL-0003 1:1-1:67
+CREATE OR REPLACE TABLE customers (id TEXT PRIMARY KEY, name TEXT)
+====

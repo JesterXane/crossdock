@@ -1,4 +1,5 @@
-//! The buffer pool's telemetry (DB 14 decision 14): six counters and five gauges, kept in relaxed atomics that the
+//! The buffer pool's telemetry (DB 14 decision 14): six counters and five gauges, plus four prefetch counters (DB 18
+//! decision 30), kept in relaxed atomics that the
 //! pool updates and a metrics snapshot reads.
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,6 +22,14 @@ pub struct PoolStats {
     pub spills: u64,
     /// Reads that waited for another thread's load of the same page.
     pub stalls: u64,
+    /// Pages queued for prefetch (DB 18 decision 30).
+    pub prefetch_issued: u64,
+    /// Prefetched pages that a read then used.
+    pub prefetch_used: u64,
+    /// Prefetched pages evicted or dropped before any read used them.
+    pub prefetch_unused: u64,
+    /// Prefetches that loaded nothing: a short or failed read, a page that failed its checks, or a cancelled read.
+    pub prefetch_failed: u64,
     /// Bytes of pages held in memory now.
     pub bytes_used: u64,
     /// The budget, in bytes.
@@ -41,6 +50,10 @@ pub(crate) struct Stats {
     pub(crate) writebacks: AtomicU64,
     pub(crate) spills: AtomicU64,
     pub(crate) stalls: AtomicU64,
+    pub(crate) prefetch_issued: AtomicU64,
+    pub(crate) prefetch_used: AtomicU64,
+    pub(crate) prefetch_unused: AtomicU64,
+    pub(crate) prefetch_failed: AtomicU64,
     pub(crate) bytes_used: AtomicU64,
     pub(crate) budget: AtomicU64,
     pub(crate) dirty_bytes: AtomicU64,
@@ -62,6 +75,10 @@ impl Stats {
             writebacks: l(&self.writebacks),
             spills: l(&self.spills),
             stalls: l(&self.stalls),
+            prefetch_issued: l(&self.prefetch_issued),
+            prefetch_used: l(&self.prefetch_used),
+            prefetch_unused: l(&self.prefetch_unused),
+            prefetch_failed: l(&self.prefetch_failed),
             bytes_used: l(&self.bytes_used),
             budget: l(&self.budget),
             dirty_bytes: l(&self.dirty_bytes),
@@ -72,7 +89,7 @@ impl Stats {
 
     pub(crate) fn points(&self, out: &mut Vec<MetricPoint>) {
         let s = self.snapshot();
-        let counters: [(&'static str, &'static str, &'static str, u64); 6] = [
+        let counters: [(&'static str, &'static str, &'static str, u64); 10] = [
             (
                 "crossdb.buffer.hits",
                 "{page}",
@@ -108,6 +125,30 @@ impl Stats {
                 "{page}",
                 "Page reads that waited for another thread's load of the same page.",
                 s.stalls,
+            ),
+            (
+                "crossdb.buffer.prefetch.issued",
+                "{page}",
+                "Pages queued for prefetch ahead of a scan.",
+                s.prefetch_issued,
+            ),
+            (
+                "crossdb.buffer.prefetch.used",
+                "{page}",
+                "Prefetched pages that a read then used.",
+                s.prefetch_used,
+            ),
+            (
+                "crossdb.buffer.prefetch.unused",
+                "{page}",
+                "Prefetched pages evicted or dropped before any read used them.",
+                s.prefetch_unused,
+            ),
+            (
+                "crossdb.buffer.prefetch.failed",
+                "{page}",
+                "Prefetches that loaded nothing: a short, failed, damaged or cancelled read.",
+                s.prefetch_failed,
             ),
         ];
         for (name, unit, description, v) in counters {

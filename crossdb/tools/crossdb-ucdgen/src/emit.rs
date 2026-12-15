@@ -51,6 +51,10 @@ pub fn generate(data: &Path) -> Result<Vec<(String, String)>, String> {
     ));
     files.push(("props.rs".to_string(), props_file(&ucd_dir)?));
     files.push((
+        "regex.rs".to_string(),
+        crate::regex::regex_file(&ucd_dir, HEADER)?,
+    ));
+    files.push((
         "uca.rs".to_string(),
         crate::uca::uca_file(data, &ucd_dir, HEADER)?,
     ));
@@ -62,7 +66,7 @@ fn module_file() -> String {
     format!(
         "{HEADER}\n//! Raw Unicode {UNICODE_VERSION} tables, generated from the Unicode Character Database.\n\
          //!\n//! Each table is sorted by code point and searched by binary search.\n\n\
-         pub mod case;\npub mod collation;\npub mod locale;\npub mod norm;\npub mod props;\npub mod uca;\n\n\
+         pub mod case;\npub mod collation;\npub mod locale;\npub mod norm;\npub mod props;\npub mod regex;\npub mod uca;\n\n\
          /// The Unicode version these tables were generated from.\n\
          pub const UNICODE_VERSION: &str = \"{UNICODE_VERSION}\";\n"
     )

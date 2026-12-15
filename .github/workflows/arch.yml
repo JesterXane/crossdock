@@ -14,7 +14,8 @@
 #      (ARCH 59);
 #   6. runs the architecture fitness functions (CLAUDE.md rule 1) and checks that the generated Context Map and
 #      Services wiki pages are up to date, and that the contract packages arch-idlgen generates are current;
-#   7. on x86_64 Linux, runs scenes 1 to 4 of ARCH 2's demo (arch-contracts-demo), with .NET for scene 3;
+#   7. on x86_64 Linux, runs scenes 1 to 4 of ARCH 2's demo (arch-contracts-demo), with .NET for scene 3; on Linux,
+#      runs ARCH 7's RPC demo (arch-rpc-demo, with the C# demo) and the C# tests that need its Rust binary;
 #   8. on Linux, removes every container runtime package (JAM-727 decision 25), then runs the process runner's
 #      isolation tests as root (JAM-727 decision 21), last and in their own target directory, so no root-owned file
 #      is left where the steps before write;
@@ -140,10 +141,20 @@ jobs:
       - name: Generated contract packages are up to date
         run: cargo run -q -p arch-idlgen --locked -- check --root .. --github
 
+      # ARCH 13 (JAM-680, decisions 5, 13 and 18; wiki ARCH-Resilience-Policy-Format, "Generated code"): the policies
+      # generated from contracts/policies.cxr (Rust and C#) and the C# tests' vector policies are committed and current.
+      - name: Generated resilience policies are up to date
+        run: cargo run -q -p arch-policygen --locked -- check --root ..
+
+      # ARCH 8 (JAM-675, decisions 9, 15, 35 and 36; wiki ARCH-Contract-IDL-Format, "Chatty-interface checks at build
+      # time"): no crate that uses a generated wire crate calls a non-@batch client method inside a loop.
+      - name: Chatty-interface check (arch-chatty)
+        run: cargo run -q -p arch-chatty --locked -- check --root .. --github
+
       # ARCH 2's visual demo (JAM-669, decisions 23 and 45): scenes 1 to 4, on Linux only. Scene 3 runs the Kernel's
       # .NET stability test on a temporary copy, so this job installs the SDK pinned in global.json, as ci.yml does.
       # Scene 5 is a .NET test that ci.yml's .NET job already runs. Windows runs the Rust parts through cargo test.
-      # Also used by the allow-list recording on both Linux legs, which publishes Crossdock.App.
+      # Also used by the allow-list recording on both Linux legs, which publishes the PIM host (ARCH 9, JAM-676 decision 28).
       - name: Set up .NET (ARCH 2 demo)
         if: runner.os == 'Linux'
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -158,6 +169,65 @@ jobs:
           for n in 1 2 3 4; do
             cargo run -q -p arch-contracts-demo --locked -- --scene "$n"
           done
+
+      # ARCH 7 (JAM-674, decisions 16, 53 and 56): the RPC demo's six scenes, the last of which runs the C# demo
+      # against the Rust one both ways, then the C# tests that need the Rust demo binary (trait Toolchain=Rust; the .NET
+      # job in ci.yml leaves them out). `cargo build` above built target/debug/arch-rpc-demo and, for ARCH 8's native
+      # transport (JAM-675), the rpc-ffi/1 libraries of arch-rpc-demo-native and arch-rpc-demo-sample-native; a missing
+      # binary or library fails the tests instead of skipping them.
+      - name: ARCH 7 RPC demo and cross-language tests (Linux)
+        if: runner.os == 'Linux'
+        env:
+          DOTNET_NOLOGO: "1"
+          CROSSDOCK_REQUIRE_RUST_DEMO: "1"
+        run: |
+          dotnet build ../demos/Crossdock.Rpc.Demo -v quiet
+          target/debug/arch-rpc-demo --scene all
+          # ARCH 8 (JAM-675, decision 12): the location demo: one test through every binding, the 5 ms refusal, and a
+          # loop over GetBySkuAsync failing `dotnet build` (CXRPC001) and arch-chatty.
+          dotnet run --no-build --project ../demos/Crossdock.Rpc.Demo -- location --scene all
+          dotnet test ../tests/Crossdock.Rpc.Tests --filter "Toolchain=Rust" --logger GitHubActions
+          dotnet test ../tests/Crossdock.Rpc.Native.Tests --filter "Toolchain=Rust" --logger GitHubActions
+          dotnet test ../tests/Crossdock.Rpc.Demo.Tests --filter "Toolchain=Rust" --logger GitHubActions
+
+      # ARCH 9 (JAM-676, decision 15): the topology runs. `arch-topology up topology/full-split.cxt` starts the seven
+      # module hosts (Debug builds, its default) and arch-router (built by `cargo build` above); the demo's scenes check
+      # readiness, the same bytes through the router and directly, a generated-client call across processes (the
+      # trait Topology=full-split test, which ci.yml's .NET job leaves out) and three refused manifests.
+      - name: ARCH 9 topology demo (Linux)
+        if: runner.os == 'Linux'
+        env:
+          DOTNET_NOLOGO: "1"
+        run: |
+          for h in ../src/Hosts/*/; do dotnet build "$h" -v quiet; done
+          dotnet build ../tests/Crossdock.Topology.Tests -v quiet
+          target/debug/arch-topology-demo --scene all
+          # SIGTERM to `up` while a command runs stops the command and every host gracefully: the command's exit code
+          # is passed on, every host logs its shutdown, and no host or router is left running.
+          printf '#!/bin/sh\ntrap "exit 7" TERM\nsleep 120 &\nwait\n' > "$RUNNER_TEMP/wait.sh"
+          chmod +x "$RUNNER_TEMP/wait.sh"
+          target/debug/arch-topology up ../topology/full-split.cxt --root .. -- "$RUNNER_TEMP/wait.sh" > "$RUNNER_TEMP/up.log" 2>&1 &
+          up=$!
+          for _ in $(seq 120); do grep -q "running:" "$RUNNER_TEMP/up.log" && break; sleep 1; done
+          sleep 1
+          kill -TERM "$up"
+          code=0; wait "$up" || code=$?
+          cat "$RUNNER_TEMP/up.log"
+          test "$code" = 7
+          for f in ../topology/logs/{pim,messaging,orders,warehouse,billing,partners,simulation}.log; do
+            grep -q "Application is shutting down" "$f" || { echo "no graceful shutdown in $f"; exit 1; }
+          done
+          ! pgrep -f "^(\.\./src/Hosts/|/.*/target/debug/arch-router)"
+
+      # ARCH 13 (JAM-680, decision 12): the resilience demo's five scenes. Scenes 1 to 4 call a chassis-served catalog
+      # over rpc/1 through ResilientChannel on the real clock (the breaker opening and failing fast, half-open probes,
+      # the retry budget, one bulkhead per dependency); scene 5 runs the C# twin's vector replay and MSG 5's retry
+      # tests. `cargo build` above built target/debug/arch-resilience-demo.
+      - name: ARCH 13 resilience demo (Linux)
+        if: runner.os == 'Linux'
+        env:
+          DOTNET_NOLOGO: "1"
+        run: target/debug/arch-resilience-demo --scene all
 
       # ARCH 5 (JAM-672, decision 9): the golden path works end to end. `arch-scaffold new foo` runs on a clean worktree of
       # this checkout, so the steps after this one still build the repo as committed. The worktree runs the same gates
@@ -276,7 +346,7 @@ jobs:
           cargo build -q -p arch-run -p arch-artifact --locked
           cargo build -q -p arch-run-probe --locked --target "$MUSL"
           (cd ../crossdb && cargo build -q -p crossdb-server --release --locked --target "$MUSL")
-          dotnet publish ../src/Crossdock.App -c Release -r "$RID" --self-contained -o "$w/app" -v quiet
+          dotnet publish ../src/Hosts/Crossdock.Pim.Host -c Release -r "$RID" --self-contained -o "$w/app" -v quiet
           tools/arch-run/dotnet-runtime-libs.sh --arch "$ARCH" "$w/app"
           # A binary every instance's user can reach, as in the isolation tests.
           install -m 555 "$t/debug/arch-run" "$w/arch-run"
@@ -304,7 +374,7 @@ jobs:
           "$art" keygen --out "$w/signing.key" | tail -n 1 > "$w/trusted"
           "$art" build --descriptor ../crossdb/crates/crossdb-server/service.cxd --dir "$w/server" --release r1 \
             --key "$w/signing.key" --source "$w/source"
-          "$art" build --descriptor ../src/Crossdock.App/service.cxd --dir "$w/app" --release r1 \
+          "$art" build --descriptor ../src/Hosts/Crossdock.Pim.Host/service.cxd --dir "$w/app" --release r1 \
             --key "$w/signing.key" --source "$w/source"
           enabled=$(cat /sys/fs/cgroup/cgroup.subtree_control)
           case " $enabled " in *" io "*) ;; *) echo +io | sudo tee /sys/fs/cgroup/cgroup.subtree_control ;; esac
@@ -328,18 +398,18 @@ jobs:
           done
           # The app: slot 0 of 10.251.2.0/30 is 10.251.2.1. Its /data volume is made and chowned by the runner.
           mkdir -m 755 "$w/data"
-          record app r1 app --volume "$w/data:/data" > "$w/app-record.out" 2>&1 &
+          record pim-host r1 pim-host --volume "$w/data:/data" > "$w/app-record.out" 2>&1 &
           rec=$!
           ok=0
           for _ in $(seq 1 120); do
-            if curl -sf -o /dev/null http://10.251.2.1:8080/; then ok=1; break; fi
+            if curl -sf -o /dev/null http://10.251.2.1:8101/health/live; then ok=1; break; fi
             sleep 1
           done
           if [ "$ok" = 1 ]; then
-            curl -sf -o /dev/null -w "GET / %{http_code}\n" http://10.251.2.1:8080/
-            curl -sf -o /dev/null -w "GET /api/pim/v1/items %{http_code}\n" http://10.251.2.1:8080/api/pim/v1/items
+            curl -sf -o /dev/null -w "GET /health/live %{http_code}\n" http://10.251.2.1:8101/health/live
+            curl -sf -o /dev/null -w "GET /api/pim/v1/items %{http_code}\n" http://10.251.2.1:8101/api/pim/v1/items
           else
-            echo "::error::the app did not answer on 10.251.2.1:8080 within 120 s"
+            echo "::error::the PIM host did not answer on 10.251.2.1:8101 within 120 s"
           fi
           # Only the recorder: anchored on its path, so neither sudo (which would forward a second SIGINT, and the
           # second kills the instance) nor init ("arch-run init") matches. The first SIGINT stops the app with SIGTERM.
@@ -348,7 +418,7 @@ jobs:
           cat "$w/app-record.out"
           sudo chown -R "$(id -u):$(id -g)" "$w/lists"
           ls -l "$w/lists"
-          [ "$ok" = 1 ] && [ -s "$w/lists/app.list" ] && [ -s "$w/lists/crossdb-server.list" ]
+          [ "$ok" = 1 ] && [ -s "$w/lists/pim-host.list" ] && [ -s "$w/lists/crossdb-server.list" ]
 
       - name: Upload the recorded allow-lists (Linux)
         if: runner.os == 'Linux' && !cancelled()

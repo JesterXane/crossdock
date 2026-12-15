@@ -1,4 +1,5 @@
 version 1.0.0
+ctor Crossdock.Kernel.BatchApiAttribute()
 ctor Crossdock.Kernel.CacheHintAttribute(System.Int32 maxAgeSeconds)
 ctor Crossdock.Kernel.CommandAttribute()
 ctor Crossdock.Kernel.ContractFieldAttribute(System.Int32 number)
@@ -13,6 +14,7 @@ property Crossdock.Kernel.Result<T, TError>.Error : TError get
 property Crossdock.Kernel.Result<T, TError>.IsFailure : System.Boolean get
 property Crossdock.Kernel.Result<T, TError>.IsSuccess : System.Boolean get
 property Crossdock.Kernel.Result<T, TError>.Value : T get
+type Crossdock.Kernel.BatchApiAttribute : sealed class : System.Attribute
 type Crossdock.Kernel.CacheHintAttribute : sealed class : System.Attribute
 type Crossdock.Kernel.CommandAttribute : sealed class : System.Attribute
 type Crossdock.Kernel.ContractFieldAttribute : sealed class : System.Attribute

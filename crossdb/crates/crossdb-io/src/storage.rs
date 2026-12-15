@@ -238,6 +238,11 @@ impl Storage {
         &*self.inner.sink
     }
 
+    /// The same sink, shared: for a thread or runtime that reports its own events (DB 18's prefetcher).
+    pub fn events_arc(&self) -> Arc<dyn EventSink> {
+        Arc::clone(&self.inner.sink)
+    }
+
     /// The alignment found by the self-test; `None` only when [`DurabilityPolicy::Warn`] let a directory without
     /// working direct I/O open.
     pub fn alignment(&self) -> Option<Alignment> {
@@ -246,6 +251,13 @@ impl Storage {
 
     pub fn is_poisoned(&self) -> bool {
         self.inner.health.poisoned.load(Ordering::Acquire)
+    }
+
+    /// `Ok` while the instance is healthy; once it is poisoned, the error every call returns ([`Poisoned`]), and
+    /// an `instance.poisoned` event. For layers above that serve data from memory and must stop when the files do
+    /// (DB 18 decision 99).
+    pub fn check(&self) -> io::Result<()> {
+        self.inner.health.check(&*self.inner.sink)
     }
 
     /// Opens `name` inside the directory.

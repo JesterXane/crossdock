@@ -43,6 +43,21 @@ impl Lowerer<'_> {
                         }),
                         columns: columns.clone(),
                         constraints: constraints.clone(),
+                        model: match table.model {
+                            crossdb_catalog::TableModel::Relational => None,
+                            crossdb_catalog::TableModel::KeyValue => {
+                                Some(crossdb_ir::op::TableModel::KeyValue)
+                            }
+                            crossdb_catalog::TableModel::WideColumn { .. } => {
+                                Some(crossdb_ir::op::TableModel::WideColumn)
+                            }
+                        },
+                        max_versions: match table.model {
+                            crossdb_catalog::TableModel::WideColumn { max_versions } => {
+                                max_versions
+                            }
+                            _ => None,
+                        },
                     },
                     inputs,
                 )
@@ -79,6 +94,7 @@ impl Lowerer<'_> {
                     if_not_exists: *if_not_exists,
                     include: vec![],
                     filter: None,
+                    inverted: matches!(index.kind, crossdb_catalog::IndexKind::Inverted { .. }),
                 },
                 vec![],
             ),
@@ -142,6 +158,23 @@ impl Lowerer<'_> {
                     name: qname(name),
                     if_exists: *if_exists,
                     cascade: *cascade,
+                },
+                vec![],
+            ),
+            Ddl::CreateJsonSchema {
+                text,
+                if_not_exists,
+            } => (
+                Op::CreateJsonSchema {
+                    text: text.clone(),
+                    if_not_exists: *if_not_exists,
+                },
+                vec![],
+            ),
+            Ddl::DropJsonSchema { id, if_exists } => (
+                Op::DropJsonSchema {
+                    id: id.clone(),
+                    if_exists: *if_exists,
                 },
                 vec![],
             ),

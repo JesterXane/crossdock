@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- ARCH 8 (JAM-675, decisions 7, 14, 34 and 37; wiki ARCH-Contract-IDL-Format, "Chatty-interface checks at build
+       time"): the chatty-interface analyzer, CXRPC001 and CXRPC002. Every other C# project loads it into the compiler
+       through the root Directory.Build.props; it runs at build time and never ships in the app (rule 12,
+       docs/allowed-dependencies.md). netstandard2.0, as the compiler requires of an analyzer. -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <IsRoslynComponent>true</IsRoslynComponent>
+    <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.14.0" PrivateAssets="all" />
+  </ItemGroup>
+
+  <!-- Release tracking of the diagnostic IDs (the RS2008 rule of the analyzer-authoring rules). -->
+  <ItemGroup>
+    <AdditionalFiles Include="AnalyzerReleases.Shipped.md" />
+    <AdditionalFiles Include="AnalyzerReleases.Unshipped.md" />
+  </ItemGroup>
+
+</Project>

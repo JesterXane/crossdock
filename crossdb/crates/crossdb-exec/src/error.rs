@@ -57,6 +57,17 @@ impl fmt::Display for ExecError {
 
 impl std::error::Error for ExecError {}
 
+impl From<crossdb_jsonpath::PathError> for ExecError {
+    /// The path crate's codes are the catalogue's, so they carry over unchanged.
+    fn from(e: crossdb_jsonpath::PathError) -> ExecError {
+        ExecError {
+            code: e.code,
+            sqlstate: e.sqlstate,
+            message: e.message,
+        }
+    }
+}
+
 macro_rules! codes {
     ($( $(#[$m:meta])* $fn:ident = $code:literal, $state:literal; )+) => {
         impl ExecError {
@@ -133,6 +144,13 @@ codes! {
     /// `AFTER MATCH SKIP TO` names a variable that maps no row of the match, or the match's first row (DB 41
     /// decision 59).
     skip_failed = "CQ-RUN-0020", "22000";
+    /// An ECMA-262 regular expression's backtracking matcher used up its step budget (DB 18 decision 222).
+    regex_budget = "CQ-RUN-0021", "54001";
+    /// A path search count (`ANY k`, `SHORTEST k`) is negative or NULL (DB 18 decision 249).
+    path_count = "CQ-RUN-0022", "22023";
+    /// A JSON Schema isn't valid: it fails its meta-schema, names an unknown `$schema` or reference, or loops while
+    /// evaluating (DB 18 decision 225).
+    invalid_json_schema = "CQ-DDL-0006", "42P17";
     /// A NOT NULL column would get a null.
     not_null_violation = "CQ-DML-0002", "23502";
     /// A primary or unique key would be duplicated.
@@ -141,6 +159,8 @@ codes! {
     foreign_key_violation = "CQ-DML-0004", "23503";
     /// A CHECK constraint would be false.
     check_violation = "CQ-DML-0005", "23514";
+    /// A document doesn't match the JSON Schema its column declares (DB 18 decision 223).
+    json_schema_violation = "CQ-DML-0009", "23514";
     /// MERGE matched one target row with more than one source row.
     merge_many = "CQ-DML-0006", "21000";
     /// An identity column `GENERATED ALWAYS` or a generated column was given a value.
@@ -173,14 +193,23 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/../crossdb-crossql/grammar/errors-1.txt"
         ));
-        for (code, state) in CODES.iter().filter(|(c, _)| *c != "XX000") {
+        // The path crate's codes reach callers as the executor's, so they are checked here too.
+        let all = CODES.iter().chain(crossdb_jsonpath::CODES.iter());
+        for (code, state) in all.filter(|(c, _)| *c != "XX000") {
             let line = cat
                 .lines()
                 .find(|l| l.split_whitespace().next() == Some(code))
                 .unwrap_or_else(|| panic!("{code} isn't in errors-1.txt"));
             let f: Vec<&str> = line.split_whitespace().collect();
             assert_eq!(f[1], *state, "{code}");
-            assert_eq!(f[2], "run", "{code}");
+            // CQ-JSON-0003 is caught at bind for an index's path (DB 18 decision 285) and still raised at run for a
+            // path given as a value; the catalogue lists one stage, the first.
+            let stage = if *code == "CQ-JSON-0003" {
+                "bind"
+            } else {
+                "run"
+            };
+            assert_eq!(f[2], stage, "{code}");
         }
     }
 }

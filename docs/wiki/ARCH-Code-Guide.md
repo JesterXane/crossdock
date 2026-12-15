@@ -135,7 +135,7 @@ Layers, lowest first: contract < foundation < model < catalog < runtime < checks
 
 1. Create the project and its `.csproj` as usual.
 2. Add `service.cxd` next to it: `format: 1`, `kind: service`, `name`, `context`, `owner`, `tier`, and `libraries` listing exactly the projects it references.
-3. Add it to the host's `services` in `src/Crossdock.App/service.cxd`, and the host's `ProjectReference`.
+3. Give it its own host in `src/Hosts/Crossdock.<Module>.Host` (`kind: host`, `services:` listing it, and a `ProjectReference` to it), and a unit in every `topology/*.cxt` (ARCH 9).
 4. From `arch/`: `cargo run -p arch-fitness -- check --root ..`, then `cargo run -p arch-fitness -- pages --root ..`, and commit both pages.
 
 #### B. Declare that one service consumes another
@@ -482,3 +482,98 @@ Three crates and one change to `arch-fitness`:
 1. Run `cargo run -q -p arch-scaffold -- new Foo --root ..`. *Exit code 2: the name must start with a lowercase letter and hold only lowercase letters and digits. `check_name` refuses it before anything is written.*
 2. Run `cargo run -q -p arch-scaffold-demo -- --scene 3`, then open `<temp>/arch-scaffold-demo/repo/arch/services/foo/foo.cxs` and add `fd name -> id` to table `items`. Run `CARGO_TARGET_DIR=../../target cargo test -p foo --test rules` there. *The normalization, no-database-code and query-plan tests fail. `fd name -> id` makes `name` determine every column, but `name` is not declared as a key, so the compiler reports `foo.cxs:13:3: error[undeclared-key] (rule 5)` and says to declare it with `unique`. The other two checks cannot run on a file rule 5 refuses, and they say so.*
 3. In the same copy, delete `services/foo/tests/contract.rs` and run `cargo run -q -p arch-scaffold -- drift foo --root ..`. *Exit code 1, with `missing  arch/services/foo/tests/contract.rs` and `1 of 10 template files differ; 0 extra files.`*
+
+## ARCH 7: the internal RPC protocol and its codecs
+
+ARCH 7 (JAM-674) is an MVP ticket (CLAUDE.md rule 22), so this chapter is short: a code map, the main designs and how to change them. The formats are on [ARCH RPC Format](ARCH-RPC-Format) (the wire) and [ARCH Contract IDL Format](ARCH-Contract-IDL-Format) (streams, the generated wire packages and the C# wire API). How to run the demo is on [Setup and Run](Setup-and-Run#arch).
+
+### Code map and flow
+
+Two Rust crates, one C# library, and two generators in `arch-idlgen`:
+
+- `arch/crates/arch-wire`: the message layer. Start at `src/lib.rs`, which lists the modules.
+  - `cxw.rs`: the cxw primitives, `Writer` (`cxw.rs:70`) and `Reader` (`cxw.rs:131`). They use Protocol Buffers' wire types, with shortest-form varints only.
+  - `codec.rs`: the codec values each IDL type maps to. `Codec<T>` (`codec.rs:25`) handles one value, `Field<T>` (`codec.rs:43`) one record field, and `RecordCodec<T>` (`codec.rs:61`) a whole record. `encode`, `decode`, `encode_json` and `decode_json` (`codec.rs:94`–`124`) are the entry points.
+  - `frame.rs`: gRPC's 5-byte message prefix, `Deframer` (`frame.rs:109`), `Status` and `grpc-timeout` (`parse_timeout`, `frame.rs:192`).
+  - `call.rs`: what generated code calls. `CallContext` (`call.rs:115`) carries the deadline, cancellation and metadata. The `Channel` trait (`call.rs:180`) is the client side and the `Service` trait the server side. `check_command_key` (`call.rs:493`) refuses an `@command` call whose key is missing or differs.
+  - `error.rs`: the stable reader error codes (`Code`, `error.rs:7`), which C# reports with the same names.
+- `arch/crates/arch-rpc`: the transport on `arch-http`'s HTTP/2.
+  - `RpcServer::handle` (`server.rs:87`) checks the method, version and content type, finds the method by path, then runs `binary` (`server.rs:467`) or `json` (`server.rs:517`). `guarded` (`server.rs:258`) races the handler against the deadline and the client's reset, and turns a panic into `INTERNAL`.
+  - `RpcChannel` (`client.rs:26`) is a `Channel` over one HTTP/2 connection. `start` (`client.rs:131`) sends the headers, and the call reads the status from the trailers.
+  - The chassis mounts a server with `Setup::rpc` (`arch/crates/arch-chassis/src/lib.rs:262`).
+- `src/Crossdock.Rpc`: the same protocol in C#, on ASP.NET Core and `HttpClient`.
+  - `Cxw.cs`, `Codec.cs`, `Json.cs`, `Scalars.cs` and `WireText.cs` mirror `arch-wire`'s codec.
+  - `RpcEndpoints.Map<TService>` (`RpcEndpoints.cs:49`) mounts one generated dispatch on Kestrel. Calls go through `HandleAsync` (`RpcEndpoints.cs:69`), then `BinaryAsync` (`RpcEndpoints.cs:189`) or `JsonAsync` (`RpcEndpoints.cs:380`).
+  - `RpcChannel` (`RpcChannel.cs:25`) is the client. `RpcScope.Begin` (`RpcScope.cs:66`) sets the deadline and metadata for the calls made inside it.
+- `arch/tools/arch-idlgen`: `wire_rs.rs` writes `arch/contracts/<package>-wire/src/wire.rs`, and `wire_cs.rs` writes `src/Crossdock.<Ctx>.Contracts.Wire/<Ctx>.Wire.g.cs`. Each output holds one codec per record and enum, a client per service and a dispatch per service. `wire_outputs` (`lib.rs:79`) lists them.
+
+One unary call, from the C# client to a Rust service:
+
+1. The generated C# client encodes the parameters as a record (`WireCodec.Encode`, `Codec.cs:124`) and opens a call on `RpcChannel`. The channel sends `POST /pim.ItemCatalog/get_by_sku` with `content-type: application/grpc+cxw`, plus `grpc-timeout` when a deadline is set.
+2. `RpcServer::handle` finds the generated dispatch by path, and `binary` reads one length-prefixed message.
+3. The dispatch decodes the parameters and calls the service's handler inside `guarded`.
+4. The reply record is written as one message, then `grpc-status: 0` in the trailers.
+5. The C# client reads the message, checks the status and decodes the reply.
+
+### Designs and why
+
+- **gRPC's wire protocol, our own message encoding.** The transport is gRPC's HTTP/2 protocol ([PROTOCOL-HTTP2.md](https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-HTTP2.md)), so the framing, status codes, trailers and deadlines follow a published spec instead of a new one. The messages are cxw, Protocol Buffers' wire format keyed by the IDL's field numbers. Protocol Buffers has no decimal, date, time or UUID types, so cxw adds its own encodings for them (decisions in the proof).
+- **One spec, two implementations, one set of golden files.** Rust and C# are written separately from the same page, and both read and write every file in `arch/crates/arch-wire/golden/rpc/v1/`. The cross-language tests then run each side's client against the other side's server. The C# golden run found two bugs: optional list items were refused as null, and NaN read from JSON had the wrong sign bit.
+- **Codecs are values, not reflection.** The generated code builds each record codec from small codec objects (`Req`, `Opt`, `List`, ...), so nothing is looked up at run time and one codec serves both cxw and JSON.
+- **Deadlines and cancellation travel with the call.** The client sends `grpc-timeout` and resets the stream on cancel. The server races the handler against both, so a handler that never returns still ends the call with `DEADLINE_EXCEEDED` or `CANCELLED`.
+- **JSON debug mode on the same paths.** `application/json` on the same path gives a person a curl-friendly unary call. Errors come back as problem details, the same as the chassis's HTTP routes.
+
+### Change it yourself
+
+- **Add a method to a service:** add it to `contracts/<package>.cxi`, bump the package's minor version, then from `arch/` run `cargo run -p arch-idlgen -- generate --root ..` and `snapshot --root ..`. Both the Rust trait and the C# interface gain the method, so every implementation fails to compile until it has one. Run `cargo test --workspace` and `dotnet test`.
+- **Add an IDL type:** add its codec to `arch-wire/src/codec.rs` and `src/Crossdock.Rpc/Codec.cs`, map it in `wire_rs.rs` and `wire_cs.rs`, and add golden cases (`ARCH_GOLDEN_WRITE=1`, then `crossdb-policy formats --root ../arch --write-digests`). A new encoding is a new format version (rule 14).
+- **Add a metadata header:** parse it in `arch-wire/src/meta.rs` and `src/Crossdock.Rpc/Metadata.cs`, send it in both `RpcChannel`s, and describe it on [ARCH RPC Format](ARCH-RPC-Format) first.
+
+### Exercises (with answers)
+
+1. Run `target/debug/arch-rpc-demo serve` from `arch/`, then `curl -s -H 'content-type: application/json' -d '{"sku":"NOPE"}' http://127.0.0.1:8080/pim.ItemCatalog/get_by_sku`. *`422 Unprocessable Content` with `application/problem+json`, code `rpc-contract-error` and `"error":{"code":"item_not_found",...}`: the handler returned the method's IDL error (`! Error<CatalogErrorCode>`), and the JSON debug mode renders it as problem details. With `"WIDGET-12"` the answer is 200 and the item as JSON.*
+2. In `src/Crossdock.Rpc/Scalars.cs`, set `ScalarRules.F64NaN` to `double.NaN` and run `dotnet test tests/Crossdock.Rpc.Tests --filter GoldenTests`. *The `floats-special` JSON case fails: .NET's `double.NaN` has the sign bit set (`0xFFF8000000000000`), but the format's quiet NaN is `0x7FF8000000000000`.*
+3. Run `target/debug/arch-rpc-demo --scene 5`. *A call with a 200 ms deadline to a handler that never returns ends with `4 DEADLINE_EXCEEDED`, and one cancelled after 100 ms ends with `1 CANCELLED`. The server drops both handlers with their cancellation signal fired, and the same connection still answers `ping()`.*
+
+## ARCH 8: location-transparent generated clients
+
+ARCH 8 (JAM-675) is an MVP ticket (CLAUDE.md rule 22), so this chapter is short. The formats are on [ARCH RPC Format](ARCH-RPC-Format) (the new header fields and the minimum budget), [ARCH RPC FFI Format](ARCH-RPC-FFI-Format) (`rpc-ffi/1`, the native-library path) and [ARCH Contract IDL Format](ARCH-Contract-IDL-Format) (`@batch`, the generated `Local` adapters and bindings, and the chatty-interface checks). How to run the demo is on [Setup and Run](Setup-and-Run#arch).
+
+### Code map and flow
+
+- **The binding table.** C#: `RpcBindings` (`src/Crossdock.Rpc/RpcBindings.cs:36`) maps a service name to `Local`, `Remote(address)` or `Native(library)` (`RpcBindings.cs:53`–`60`). Rust: `Bindings` (`arch/crates/arch-wire/src/bindings.rs:26`), re-exported as `arch_rpc::Bindings`, with `local` and `remote` only.
+- **What the generator writes per service** (here PIM's `ItemCatalog`, in `src/Crossdock.Pim.Contracts.Wire/Pim.Wire.g.cs` and `arch/contracts/pim-wire/src/wire.rs`):
+  - `ItemCatalogLocal`, the in-process adapter (C# `Pim.Wire.g.cs:1251`, Rust `wire.rs:1272`): it calls the implementation directly, but applies the same deadline, minimum budget, call context and cancellation as a remote call; in strict mode it also round-trips each request and reply through cxw (`src/Crossdock.Rpc/RpcLocal.cs:103` and `:133`).
+  - C#: `AddItemCatalogImplementation<T>()` and `AddItemCatalog(bindings)` (`Pim.Wire.g.cs:1469`–`1473`), which register `IItemCatalog` as the binding says. Rust: the `ItemCatalogCaller` enum (`wire.rs:1374`) with a `Remote` and a `Local` variant, which `Bindings` gives through `ItemCatalogBinding` (`wire.rs:1435`).
+- **The minimum budget.** `RpcBudget.Check` (`src/Crossdock.Rpc/RpcScope.cs:152`) and `check_budget` (`arch/crates/arch-wire/src/call.rs:217`) run before anything is sent: an expired deadline, or less time left than the channel's `MinBudget`, fails with `DEADLINE_EXCEEDED`.
+- **The call context.** `RpcMetadata` gains `Baggage`, `Actor`, `CorrelationId`, `Tenant` and `Cell` (`src/Crossdock.Rpc/Metadata.cs:107`–`119`), sent as the headers on [ARCH RPC Format](ARCH-RPC-Format).
+- **The actor link (rule 7 across hops).** `IRpcActorLink` (`src/Crossdock.Rpc/RpcActorLink.cs:27`) reads the caller's actor and correlation ID into outgoing calls (`RpcActorLinkedChannel`, `RpcActorLink.cs:82`) and sets them on the callee's per-call DI scope. `ActorContextRpcLink` (`src/Crossdock.Infrastructure/ChangeLog/ActorContextRpcLink.cs:11`) implements it over the change log's `ActorContext`, so the callee's change set records the original caller (`tests/Crossdock.Rpc.Tests/ChangeLogHop.cs`).
+- **The native-library path.** `arch-rpc-ffi`'s `export!` macro (`arch/crates/arch-rpc-ffi/src/lib.rs:48`) writes the `rpc-ffi/1` exports for one service; `arch/demos/arch-rpc-demo-native` is a one-line cdylib. On the C# side, `NativeRpcChannel` (`src/Crossdock.Rpc.Native/NativeRpcChannel.cs:36`) is an `IRpcChannel` over a generated function-pointer table, and `UseNativeRpc()` (`NativeRpcChannel.cs:540`) lets `RpcBindings.Native` resolve.
+- **The chatty checks.** C#: `ChattyCallAnalyzer` (`src/Crossdock.Rpc.Analyzers/ChattyCallAnalyzer.cs:59`) reports CXRPC001, a generated-contract call inside a loop, and CXRPC002, a suppression without a reason; every C# project gets it from the root `Directory.Build.props`. Rust: `arch-chatty` (`arch/tools/arch-chatty/src/lib.rs:64`) reads the generated method names (`scan.rs:66`) and finds awaited or collected calls to them inside loops and iterator closures (`scan.rs:156`). At run time, strict mode counts calls per method in one call context and fails a repeat (`arch/crates/arch-wire/src/call.rs:138`, `RpcCallCounter` in `src/Crossdock.Rpc/RpcScope.cs:42`).
+
+One call, from an Orders-like caller to a callee bound `Local`:
+
+1. The caller's request scope has an `ActorContext` (actor and correlation ID) and resolves `IItemCatalog`: `AddItemCatalog(bindings)` gave it an `ItemCatalogLocal`.
+2. `ItemCatalogLocal` checks the deadline and minimum budget, copies the caller's actor and correlation ID through the actor link, and opens a new DI scope for the callee.
+3. In that scope the link sets the callee's `ActorContext`, and the callee's implementation runs. Its `SaveChanges` writes a change set with the caller's actor and correlation ID.
+4. Bound `Remote` instead, the same steps run in `ItemCatalogClient` and the server's endpoint, with the values carried in the `crossdock-actor` and `crossdock-correlation-id` headers.
+
+### Designs and why
+
+- **The binding is data, not code.** A caller only asks for `IItemCatalog`. Which implementation it gets is one line in a binding table (decision 11), so the same code runs in-process, over loopback or through a native library, and ARCH 9 can fill the table from a topology manifest.
+- **Direct in-process calls, with strict mode in tests.** The `Local` adapter calls the implementation directly, so monolith mode costs no serialization (decision 2). Strict mode round-trips through cxw, so tests catch what only the wire would show: the demo's decimals print as `1` directly and `1.000000` after cxw (`tests/Crossdock.Rpc.Demo.Tests/LocationTests.cs`).
+- **Refuse early.** A call with too little time left fails before it is sent (decision 6), so a caller close to its deadline does not load a callee with work nobody waits for.
+- **The actor link is an interface.** `Crossdock.Rpc` can't reference `Crossdock.Infrastructure` without pulling EF Core into every wire package, so the link is a small interface that Infrastructure implements (decision 31).
+- **Chatty calls fail the build.** A loop over a remote call is slow only when the call is remote, so a test in monolith mode would never show it. The analyzer and `arch-chatty` make it a build error, with a written reason as the only way out (decision 36).
+
+### Change it yourself
+
+- **Bind a service elsewhere:** change its `RpcBindings` entry (`Local`, `Remote(address)` or `Native(library)` after `UseNativeRpc()`). Run `dotnet test tests/Crossdock.Rpc.Demo.Tests`.
+- **Mark a new batch method:** add `@batch` to a unary method with a list or map parameter in `contracts/<package>.cxi`, bump the minor version, run `arch-idlgen generate` and `snapshot`. The C# method gains `[BatchApi]`, and both checks exempt it.
+- **Allow one chatty call:** C# `[SuppressMessage("Crossdock.Rpc", "CXRPC001", Justification = "<reason>")]`; Rust `// arch-chatty: allow <reason>` on the line above the call. An empty reason is itself an error.
+
+### Exercises (with answers)
+
+1. In `tests/Crossdock.Rpc.Demo.Tests/LocationTests.cs`, remove `Strict()` from the local binding in `The_same_test_gives_identical_results_in_process_and_remotely` and run the test. *It fails: the local output shows `BASE x1, CASE x12` and the remote one `BASE x1.000000, CASE x12.000000`. The values are equal, but cxw writes decimals at its own scale.*
+2. Run `dotnet run --project demos/Crossdock.Rpc.Demo -- location --scene 3`. *The C# build fails with `error CXRPC001` on the loop and passes with `GetManyBySkuAsync`; `arch-chatty` fails the Rust loop with exit code 1 and passes the batch call.*
+3. In `src/Crossdock.Infrastructure/ChangeLog/ChangeLogServiceCollectionExtensions.cs`, remove the `IRpcActorLink` registration and run `dotnet test tests/Crossdock.Rpc.Tests --filter ChangeLogHop`. *Both cases fail: the callee's change set no longer carries `orders-clerk@example` and `corr-order-42`.*

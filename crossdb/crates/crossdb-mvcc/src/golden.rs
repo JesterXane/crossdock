@@ -1,9 +1,9 @@
-//! The `version-record/1` golden examples (rule 14): each file in `golden/version-record/v1` holds one record, and
-//! every later reader must decode it to the record here.
+//! The `version-record/1` and `/2` golden examples (rule 14): each file in `golden/version-record/v<n>` holds one
+//! record, and every later reader must decode it to the record here.
 
 use crossdb_page::PageId;
 
-use crate::record::VersionRecord;
+use crate::record::{Name, VersionRecord};
 
 fn tuple(body: &[u8]) -> Vec<u8> {
     let mut t = vec![0u8; 8 + body.len()];
@@ -21,7 +21,7 @@ pub fn examples() -> Vec<(&'static str, VersionRecord)> {
             VersionRecord {
                 seq: 42,
                 page: PageId::new(12, 7).expect("a page"),
-                slot: 3,
+                name: Name::Slot(3),
                 before: Some(tuple(b"sku=A-100 qty=5")),
             },
         ),
@@ -30,7 +30,7 @@ pub fn examples() -> Vec<(&'static str, VersionRecord)> {
             VersionRecord {
                 seq: 43,
                 page: PageId::new(12, 7).expect("a page"),
-                slot: 4,
+                name: Name::Slot(4),
                 before: None,
             },
         ),
@@ -39,9 +39,43 @@ pub fn examples() -> Vec<(&'static str, VersionRecord)> {
             VersionRecord {
                 seq: u64::MAX - 1,
                 page: PageId::new(31, (1 << 59) - 1).expect("a page"),
-                slot: u32::MAX,
+                name: Name::Slot(u32::MAX),
                 before: Some(tuple(b"")),
             },
         ),
     ]
+}
+
+/// Version 2's examples: version 1's, byte for byte, then a node entry's before-image and an absent entry (DB 18
+/// decision 95).
+pub fn examples_v2() -> Vec<(&'static str, VersionRecord)> {
+    let mut v = examples();
+    v.push((
+        "entry-before-image.vr",
+        VersionRecord {
+            seq: 44,
+            page: PageId::new(14, 9).expect("a page"),
+            name: Name::Key(b"\x01order-017".to_vec()),
+            before: Some(b"uid+row qty=5 sku=A1".to_vec()),
+        },
+    ));
+    v.push((
+        "entry-absent.vr",
+        VersionRecord {
+            seq: 45,
+            page: PageId::new(14, 9).expect("a page"),
+            name: Name::Key(b"\x01order-018".to_vec()),
+            before: None,
+        },
+    ));
+    v
+}
+
+/// The examples of version `version` (1 or 2); empty for any other.
+pub fn examples_for(version: u32) -> Vec<(&'static str, VersionRecord)> {
+    match version {
+        1 => examples(),
+        2 => examples_v2(),
+        _ => Vec::new(),
+    }
 }

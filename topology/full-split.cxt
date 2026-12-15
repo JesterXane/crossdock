@@ -1,0 +1,27 @@
+# Topology manifest (format 1): wiki ARCH-Topology-Format. ARCH 9 (JAM-676): every module in its own process on
+# localhost, behind arch-router. `arch-topology up topology/full-split.cxt` starts it; data/ and logs/ are git-ignored.
+format: 1
+name: full-split
+
+router:
+  listen: 127.0.0.1:8080
+
+units:
+  - service: pim
+    listen: 127.0.0.1:8101
+    data: data/pim
+    routes:
+      - /api/pim
+  - service: messaging
+    listen: 127.0.0.1:8102
+    data: data/messaging
+  - service: orders
+    listen: 127.0.0.1:8103
+  - service: warehouse
+    listen: 127.0.0.1:8104
+  - service: billing
+    listen: 127.0.0.1:8105
+  - service: partners
+    listen: 127.0.0.1:8106
+  - service: simulation
+    listen: 127.0.0.1:8107

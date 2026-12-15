@@ -1,0 +1,94 @@
+crossql-corpus 1
+# Wide-column tables: CREATE TABLE ... WITH (MODEL = WIDE_COLUMN [, MAX_VERSIONS = n]), DESC in a primary key, and
+# |> VERSIONS n (DB 18 decisions 54 and 257 to 268, JAM-745).
+
+case wc-versions-newest
+spec CrossDB-CrossQL-Reference#wide-column-tables
+expect valid
+CREATE TABLE m (host TEXT, metric TEXT, taken TIMESTAMP, reading BIGINT, PRIMARY KEY (host, metric, taken DESC)) WITH (MODEL = WIDE_COLUMN);
+INSERT INTO m VALUES ('h1', 'cpu', TIMESTAMP '2026-12-14 10:00:00', 1), ('h1', 'cpu', TIMESTAMP '2026-12-14 10:01:00', 2), ('h1', 'cpu', TIMESTAMP '2026-12-14 10:02:00', 3), ('h2', 'cpu', TIMESTAMP '2026-12-14 10:00:00', 7);
+FROM m |> VERSIONS 2 |> SELECT host, reading |> ORDER BY host, reading
+----
+order exact
+column host TEXT
+column reading BIGINT
+row 'h1', 2
+row 'h1', 3
+row 'h2', 7
+====
+
+case wc-versions-after-where
+spec CrossDB-CrossQL-Reference#wide-column-tables
+expect valid
+CREATE TABLE m (host TEXT, metric TEXT, taken TIMESTAMP, reading BIGINT, PRIMARY KEY (host, metric, taken DESC)) WITH (MODEL = WIDE_COLUMN);
+INSERT INTO m VALUES ('h1', 'cpu', TIMESTAMP '2026-12-14 10:00:00', 1), ('h1', 'cpu', TIMESTAMP '2026-12-14 10:01:00', 2), ('h1', 'cpu', TIMESTAMP '2026-12-14 10:02:00', 3), ('h2', 'cpu', TIMESTAMP '2026-12-14 10:00:00', 7);
+FROM m |> WHERE host = 'h1' |> VERSIONS 1 |> SELECT reading
+----
+order exact
+column reading BIGINT
+row 3
+====
+
+case wc-max-versions
+spec CrossDB-CrossQL-Reference#wide-column-tables
+expect valid
+CREATE TABLE m (host TEXT, metric TEXT, taken TIMESTAMP, reading BIGINT, PRIMARY KEY (host, metric, taken DESC)) WITH (MODEL = WIDE_COLUMN, MAX_VERSIONS = 2);
+INSERT INTO m VALUES ('h1', 'cpu', TIMESTAMP '2026-12-14 10:00:00', 1), ('h1', 'cpu', TIMESTAMP '2026-12-14 10:01:00', 2), ('h1', 'cpu', TIMESTAMP '2026-12-14 10:02:00', 3), ('h2', 'cpu', TIMESTAMP '2026-12-14 10:00:00', 7);
+FROM m |> SELECT host, reading |> ORDER BY host, reading
+----
+order exact
+column host TEXT
+column reading BIGINT
+row 'h1', 2
+row 'h1', 3
+row 'h2', 7
+====
+
+case pk-desc-on-a-relational-table
+spec CrossDB-CrossQL-Reference#wide-column-tables
+expect valid
+CREATE TABLE events (logged DATE, seq BIGINT, PRIMARY KEY (logged DESC, seq ASC))
+====
+
+case wc-needs-three-key-columns
+spec CrossDB-CrossQL-Reference#wide-column-tables
+expect error 42P16 CQ-DDL-0010 1:1-1:119
+CREATE TABLE m (host TEXT, taken TIMESTAMP, reading BIGINT, PRIMARY KEY (host, taken DESC)) WITH (MODEL = WIDE_COLUMN)
+====
+
+case wc-version-sorted-desc
+spec CrossDB-CrossQL-Reference#wide-column-tables
+expect error 42P16 CQ-DDL-0010 1:1-1:135
+CREATE TABLE m (host TEXT, metric TEXT, taken TIMESTAMP, reading BIGINT, PRIMARY KEY (host, metric, taken)) WITH (MODEL = WIDE_COLUMN)
+====
+
+case wc-version-is-a-timestamp
+spec CrossDB-CrossQL-Reference#wide-column-tables
+expect error 42P16 CQ-DDL-0010 1:1-1:137
+CREATE TABLE m (host TEXT, metric TEXT, taken BIGINT, reading BIGINT, PRIMARY KEY (host, metric, taken DESC)) WITH (MODEL = WIDE_COLUMN)
+====
+
+case wc-one-value-column
+spec CrossDB-CrossQL-Reference#wide-column-tables
+expect error 42P16 CQ-DDL-0010 1:1-1:151
+CREATE TABLE m (host TEXT, metric TEXT, taken TIMESTAMP, reading BIGINT, unit TEXT, PRIMARY KEY (host, metric, taken DESC)) WITH (MODEL = WIDE_COLUMN)
+====
+
+case wc-max-versions-needs-the-model
+spec CrossDB-CrossQL-Reference#wide-column-tables
+expect error 22023 CQ-DDL-0011 1:73-1:89
+CREATE TABLE kv (k BIGINT PRIMARY KEY, v TEXT) WITH (MODEL = KEY_VALUE, MAX_VERSIONS = 3)
+====
+
+case wc-max-versions-is-positive
+spec CrossDB-CrossQL-Reference#wide-column-tables
+expect error 22023 CQ-DDL-0011 1:156-1:157
+CREATE TABLE m (host TEXT, metric TEXT, taken TIMESTAMP, reading BIGINT, PRIMARY KEY (host, metric, taken DESC)) WITH (MODEL = WIDE_COLUMN, MAX_VERSIONS = 0)
+====
+
+case versions-needs-a-wide-column-table
+spec CrossDB-CrossQL-Reference#wide-column-tables
+expect error 42601 CQ-PIPE-0009 2:15-2:25
+CREATE TABLE plain (k BIGINT PRIMARY KEY, v TEXT);
+FROM plain |> VERSIONS 1
+====

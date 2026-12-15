@@ -55,7 +55,8 @@ pub fn canonical(model: &Model, file: &File) -> String {
                     constant(&mut o, model, file, 1, c);
                 }
                 for m in &s.methods {
-                    let result = type_text(model, file, &[], &m.result);
+                    let stream = if m.result_stream { "stream " } else { "" };
+                    let result = format!("{stream}{}", type_text(model, file, &[], &m.result));
                     match &m.error {
                         Some(e) => {
                             let e = type_text(model, file, &[], e);
@@ -71,6 +72,9 @@ pub fn canonical(model: &Model, file: &File) -> String {
                     }
                     if m.is_command() {
                         let _ = writeln!(o, "    command");
+                    }
+                    if m.is_batch() {
+                        let _ = writeln!(o, "    batch");
                     }
                     for p in &m.params {
                         field(&mut o, model, file, &[], 2, "param", p);
@@ -91,7 +95,8 @@ fn field(
     tag: &str,
     f: &Field,
 ) {
-    let t = type_text(model, file, params, &f.ty);
+    let stream = if f.stream { "stream " } else { "" };
+    let t = format!("{stream}{}", type_text(model, file, params, &f.ty));
     let _ = writeln!(
         o,
         "{}{tag} {} {} {t}",

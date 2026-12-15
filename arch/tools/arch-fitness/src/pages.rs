@@ -53,14 +53,14 @@ pub fn render(repo: &Repo) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// The Problem Types page: the chassis first, then each problem catalog in module order (wiki
+/// The Problem Types page: the chassis first, then its RPC types (JAM-674), then each problem catalog in module order (wiki
 /// ARCH-Problem-Catalog-Format, "Checks after parsing").
 fn problem_types(repo: &Repo) -> String {
-    use arch_chassis::problem::{CHASSIS, PageModule, PageType};
+    use arch_chassis::problem::{CHASSIS, PageModule, PageType, RPC};
     let mut catalogs: Vec<&arch_problems::Catalog> =
         repo.catalogs.iter().map(|c| &c.catalog).collect();
     catalogs.sort_by(|a, b| a.module.cmp(&b.module));
-    let mut modules = vec![PageModule::from(&CHASSIS)];
+    let mut modules = vec![PageModule::from(&CHASSIS), PageModule::from(&RPC)];
     for c in catalogs {
         modules.push(PageModule {
             module: &c.module,
@@ -83,9 +83,11 @@ fn order(d: &ServiceDescriptor) -> u8 {
     match d.kind() {
         Kind::Service => 0,
         Kind::Contracts => 1,
-        Kind::Kernel => 2,
-        Kind::Library => 3,
-        Kind::Host => 4,
+        Kind::Wire => 2,
+        Kind::Kernel => 3,
+        Kind::KernelWire => 4,
+        Kind::Library => 5,
+        Kind::Host => 6,
     }
 }
 
@@ -216,7 +218,9 @@ fn services(all: &[&Described], projects: &[Project]) -> String {
     for d in all {
         let (context, tier) = match &d.desc.role {
             Role::Service(s) => (cell(&s.context), s.tier.number().to_string()),
-            Role::Contracts { context } => (context_of(all, &context.name), "–".to_string()),
+            Role::Contracts { context } | Role::Wire { context } => {
+                (context_of(all, &context.name), "–".to_string())
+            }
             _ => ("–".to_string(), "–".to_string()),
         };
         let project = project_of(d).map_or_else(|| "–".to_string(), |p| format!("`{}`", p.dir));
@@ -269,10 +273,11 @@ fn section(o: &mut String, d: &Described, project: Option<&Project>, all: &[&Des
                 desc.owner
             );
         }
-        Role::Contracts { context } => {
+        Role::Contracts { context } | Role::Wire { context } => {
             let _ = writeln!(
                 o,
-                "- **Kind:** contracts. **Context:** {}. **Owner:** {}.",
+                "- **Kind:** {}. **Context:** {}. **Owner:** {}.",
+                desc.kind(),
                 context_of(all, &context.name),
                 desc.owner
             );
@@ -288,7 +293,11 @@ fn section(o: &mut String, d: &Described, project: Option<&Project>, all: &[&Des
     let libs = desc.libraries.iter().map(|l| l.name.clone()).collect();
     let _ = writeln!(o, "- **Libraries:** {}", none_or(libs));
     match &desc.role {
-        Role::Library | Role::Contracts { .. } | Role::Kernel => {}
+        Role::Library
+        | Role::Contracts { .. }
+        | Role::Wire { .. }
+        | Role::Kernel
+        | Role::KernelWire => {}
         Role::Host { services } => {
             let names = services
                 .iter()

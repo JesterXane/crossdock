@@ -67,7 +67,7 @@ fn insert(page: u64, slot: u32, body: &[u8]) -> RecordBody {
     RecordBody::Change(PageChange {
         page: PageId::new(16, page).unwrap(),
         slot,
-        op: RowOp::Insert { new: tuple(body) },
+        op: RowOp::Insert { new: tuple(body) }.into(),
     })
 }
 
@@ -546,7 +546,7 @@ fn appends_refuse_transaction_zero_and_bad_tuples() {
     let bad = RecordBody::Change(PageChange {
         page: PageId::new(16, 0).unwrap(),
         slot: 0,
-        op: RowOp::Insert { new: vec![1; 3] },
+        op: RowOp::Insert { new: vec![1; 3] }.into(),
     });
     assert_eq!(
         wal.append(1, 0, &bad).unwrap_err().code(),

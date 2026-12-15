@@ -1,0 +1,25 @@
+plan 1
+topology full-split
+unit pim
+listen 127.0.0.1:8101
+data /topology/data/pim
+router 127.0.0.1:8080
+peer messaging 127.0.0.1:8102
+peer orders 127.0.0.1:8103
+
+plan 1
+topology full-split
+unit messaging
+listen 127.0.0.1:8102
+data /topology/data/messaging
+router 127.0.0.1:8080
+peer orders 127.0.0.1:8103
+peer pim 127.0.0.1:8101
+
+plan 1
+topology full-split
+unit orders
+listen 127.0.0.1:8103
+router 127.0.0.1:8080
+peer messaging 127.0.0.1:8102
+peer pim 127.0.0.1:8101

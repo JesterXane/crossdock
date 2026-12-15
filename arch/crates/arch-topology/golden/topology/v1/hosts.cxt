@@ -1,0 +1,11 @@
+format: 1
+name: hosts
+router:
+  listen: [::]:443
+units:
+  - service: v6
+    listen: [fe80::1:ff]:65535
+  - service: v4mapped
+    listen: [::ffff:192.168.0.1]:1
+  - service: dns
+    listen: pim-1.internal.example:8101

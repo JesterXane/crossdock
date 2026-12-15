@@ -9,24 +9,28 @@
 //!   or pages, and one taken with two transactions active (one rolling back) and two dirty pages.
 //! - `wal-control/2` (DB 17): a control file with no checkpoint and no holds, and one with a checkpoint LSN and two
 //!   holds.
+//! - `wal-segment/3` (DB 18): the records of version 2, plus a batch of changes to a `BTREE` page with every
+//!   operation, in records and CLRs.
 
 use std::collections::BTreeMap;
 
-use crossdb_page::PageId;
+use crossdb_page::btree::Delta;
 use crossdb_page::row::HAS_OLDER_VERSIONS;
+use crossdb_page::{BtreePage, LeafKind, NodeSpec, PageId};
 use crossdb_prims::format::{FormatError, Problem};
 
 use crate::format::{
-    BATCH_HEADER_LEN, Checkpoint, CheckpointTxn, Control, DirtyPage, Hold, MIN_SEGMENT_SIZE,
-    PageChange, Record, RecordBody, RowOp, SEGMENT_DATA_AT, SegmentHeader, check_batch,
-    decode_control, decode_segment_header, encode_control_version, encode_record,
-    encode_segment_header, padded, record_len, seal_batch, segment_name,
+    AllocOp, AnchorOp, BATCH_HEADER_LEN, BtreeOp, Checkpoint, CheckpointTxn, Control, CsrOp,
+    DirtyPage, DocOp, Hold, LocatorOp, MIN_SEGMENT_SIZE, PageChange, PageOp, Record, RecordBody,
+    RowOp, SEGMENT_DATA_AT, SegmentHeader, check_batch, decode_control, decode_segment_header,
+    encode_control_version, encode_record, encode_segment_header, padded, record_len, seal_batch,
+    segment_name,
 };
 
 /// What a log's segment files hold: the log's ID, its segment size and its batches in order, each with its records.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SegmentsExample {
-    /// The segment format version: 1, or 2 from DB 17.
+    /// The segment format version: 1, 2 from DB 17, or 3 from DB 18.
     pub version: u16,
     pub log_id: u64,
     pub segment_size: u64,
@@ -192,9 +196,8 @@ pub fn summarize_segments(
         if stream[at..at + BATCH_HEADER_LEN].iter().all(|&b| b == 0) {
             break;
         }
-        // Every segment of an example has one version, so a batch starts in a version 2 segment exactly when the
-        // first one is.
-        let (h, records) = check_batch(&stream[at..], lsn, Some(prev), first.version >= 2)
+        // Every segment of an example has one version: the first one's.
+        let (h, records) = check_batch(&stream[at..], lsn, Some(prev), first.version)
             .map_err(|e| in_file(files, size, e))?;
         prev = h.checksum;
         batches.push(records);
@@ -295,8 +298,17 @@ fn change(index: u64, slot: u32, op: RowOp) -> RecordBody {
     RecordBody::Change(PageChange {
         page: PageId::new(16, index).expect("a valid example ID"),
         slot,
-        op,
+        op: op.into(),
     })
+}
+
+/// A change to page `index` of the 4 KiB class, a `BTREE` node.
+fn btree_change(index: u64, slot: u32, op: BtreeOp) -> PageChange {
+    PageChange {
+        page: PageId::new(12, index).expect("a valid example ID"),
+        slot,
+        op: PageOp::Btree(op),
+    }
 }
 
 fn body(len: usize, seed: u8) -> Vec<u8> {
@@ -383,7 +395,7 @@ fn segments_example_in(version: u16) -> SegmentsExample {
             change: PageChange {
                 page: PageId::new(16, 3).expect("a valid example ID"),
                 slot: 1,
-                op: RowOp::Insert { new: gone },
+                op: RowOp::Insert { new: gone }.into(),
             },
         },
     );
@@ -424,7 +436,7 @@ fn segments_example_in(version: u16) -> SegmentsExample {
             change: PageChange {
                 page: PageId::new(16, 3).expect("a valid example ID"),
                 slot: 0,
-                op: RowOp::Replace { old: new, new: old },
+                op: RowOp::Replace { old: new, new: old }.into(),
             },
         },
     );
@@ -446,12 +458,253 @@ fn segments_example_in(version: u16) -> SegmentsExample {
     l.end_batch();
     l.add(5, RecordBody::Commit);
     l.end_batch();
+    if version >= 3 {
+        btree_batch(&mut l);
+    }
     SegmentsExample {
         version,
         log_id: 0x0123_4567_89ab_cdef,
         segment_size: MIN_SEGMENT_SIZE,
         batches: l.batches,
     }
+}
+
+/// The `wal-segment/3` example (DB 18): the records of [`segments_example_v2`], plus a fifth batch in which
+/// transaction 6 allocates and changes `BTREE` page 1 of the 4 KiB class:
+///
+/// 1. formats `ALLOC` page 0 of the class, sets bits 1 and 2, and clears bit 2 again; formats the `ANCHOR` page and
+///    sets its UID high-water mark and Locator root; formats a Locator root and an array page (64 KiB), sets an
+///    entry and clears it again; formats `DOC` page 20 as a one-page chain and rewrites it to a longer chunk;
+/// 2. formats the node as a leaf of a secondary index between fences `b` and `y`, with a right sibling;
+/// 3. inserts `c` and then `m` at slots 0 and 1;
+/// 4. replaces `c`'s value with one carrying `INCLUDE` bytes;
+/// 5. deletes `m`;
+/// 6. rewrites the whole body (a split's left half: the high fence lowered to `k`);
+/// 7. rolls the rewrite back with a CLR (undo-next: the delete);
+/// 8. appends a put delta and a delete delta to compressed leaf 3, rolls the delete back with a remove-delta CLR, and
+///    commits.
+pub fn segments_example_v3() -> SegmentsExample {
+    segments_example_in(3)
+}
+
+fn btree_batch(l: &mut Layout) {
+    let id = PageId::new(12, 1).expect("a valid example ID");
+    let sibling = PageId::new(12, 2).expect("a valid example ID");
+    let spec = |high: &[u8]| NodeSpec {
+        right: Some(sibling),
+        low: Some(b"b".to_vec()),
+        high: Some(high.to_vec()),
+        ..NodeSpec::root_leaf(LeafKind::Secondary)
+    };
+    let uid = |n: u64| n.to_le_bytes().to_vec();
+    let mut with_include = uid(10);
+    with_include.extend_from_slice(b"incl");
+    // The body before and after the rewrite: the node holding `c` alone, with high fence `y` and then `k`.
+    let mut before = BtreePage::init(vec![0u8; id.size()], id, 0, &spec(b"y"));
+    before
+        .insert(b"c", &with_include)
+        .expect("the example fits");
+    let mut after = BtreePage::init(vec![0u8; id.size()], id, 0, &spec(b"k"));
+    after.insert(b"c", &with_include).expect("the example fits");
+    let (old_body, new_body) = (before.body().to_vec(), after.body().to_vec());
+    let add = |l: &mut Layout, slot, op| l.add(6, RecordBody::Change(btree_change(1, slot, op)));
+    let alloc = PageId::new(12, 0).expect("a valid example ID");
+    for (slot, op) in [
+        (0, AllocOp::Format),
+        (1, AllocOp::Set),
+        (2, AllocOp::Set),
+        (2, AllocOp::Clear),
+    ] {
+        l.add(
+            6,
+            RecordBody::Change(PageChange {
+                page: alloc,
+                slot,
+                op: op.into(),
+            }),
+        );
+    }
+    // The anchor, then a Locator root and one array page under it.
+    let anchor = crossdb_page::anchor::anchor_id();
+    let root = PageId::new(16, 3).expect("a valid example ID");
+    let array = PageId::new(16, 5).expect("a valid example ID");
+    for (page, slot, op) in [
+        (anchor, 0, PageOp::from(AnchorOp::Format)),
+        (anchor, 0, AnchorOp::Set { old: 1, new: 4_097 }.into()),
+        (
+            anchor,
+            1,
+            AnchorOp::Set {
+                old: 0,
+                new: root.raw(),
+            }
+            .into(),
+        ),
+        (root, 0, LocatorOp::Format { level: 2, first: 0 }.into()),
+        (array, 0, LocatorOp::Format { level: 0, first: 0 }.into()),
+        (
+            array,
+            1,
+            LocatorOp::Set {
+                old: u64::MAX,
+                new: 0x0102_0304_0506_0708,
+            }
+            .into(),
+        ),
+        (
+            array,
+            1,
+            LocatorOp::Clear {
+                old: 0x0102_0304_0506_0708,
+            }
+            .into(),
+        ),
+    ] {
+        l.add(6, RecordBody::Change(PageChange { page, slot, op }));
+    }
+    // A one-page document chain, formatted and then rewritten to a longer chunk.
+    let doc = PageId::new(12, 20).expect("a valid example ID");
+    let fields = crossdb_page::doc::DocFields {
+        next: None,
+        first: doc,
+        sequence: 0,
+    };
+    let short = crossdb_page::doc::encode_body(&fields, b"{\"a\": 1}");
+    let long = crossdb_page::doc::encode_body(&fields, b"{\"a\": 1, \"b\": [true, null]}");
+    for op in [
+        DocOp::Format {
+            body: short.clone(),
+        },
+        DocOp::Rewrite {
+            old: short,
+            new: long,
+        },
+    ] {
+        l.add(
+            6,
+            RecordBody::Change(PageChange {
+                page: doc,
+                slot: 0,
+                op: op.into(),
+            }),
+        );
+    }
+    // A CSR page of out-edges, formatted and then given one more neighbour.
+    let csr_page = PageId::new(12, 21).expect("a valid example ID");
+    let head = crossdb_page::csr::CsrHead {
+        first_source: 40,
+        first_index: 0,
+        edge_table: 12,
+        direction: crossdb_page::csr::Direction::Out,
+        continues: false,
+    };
+    let nb = |target, edge| crossdb_page::csr::Neighbour { target, edge };
+    let before = crossdb_page::csr::encode_body(&head, &[vec![nb(41, 900)], vec![]]);
+    let after =
+        crossdb_page::csr::encode_body(&head, &[vec![nb(41, 900), nb(41, 901)], vec![nb(40, 902)]]);
+    for op in [
+        CsrOp::Format {
+            body: before.clone(),
+        },
+        CsrOp::ReplaceBody {
+            old: before,
+            new: after,
+        },
+    ] {
+        l.add(
+            6,
+            RecordBody::Change(PageChange {
+                page: csr_page,
+                slot: 0,
+                op: op.into(),
+            }),
+        );
+    }
+    add(l, 0, BtreeOp::Format { spec: spec(b"y") });
+    add(
+        l,
+        0,
+        BtreeOp::Insert {
+            key: b"c".to_vec(),
+            value: uid(10),
+        },
+    );
+    add(
+        l,
+        1,
+        BtreeOp::Insert {
+            key: b"m".to_vec(),
+            value: uid(11),
+        },
+    );
+    add(
+        l,
+        0,
+        BtreeOp::Replace {
+            key: b"c".to_vec(),
+            old: uid(10),
+            new: with_include,
+        },
+    );
+    let deleted = add(
+        l,
+        1,
+        BtreeOp::Delete {
+            key: b"m".to_vec(),
+            value: uid(11),
+        },
+    );
+    add(
+        l,
+        0,
+        BtreeOp::Rewrite {
+            old: old_body.clone(),
+            new: new_body.clone(),
+        },
+    );
+    l.add(
+        6,
+        RecordBody::Clr {
+            undo_next: deleted,
+            change: btree_change(
+                1,
+                0,
+                BtreeOp::Rewrite {
+                    old: new_body,
+                    new: old_body,
+                },
+            ),
+        },
+    );
+    // Deltas on compressed leaf 3 (decision 135): a put and a delete, the delete rolled back with a CLR.
+    let put = Delta::Put {
+        key: b"q".to_vec(),
+        value: uid(12),
+    };
+    let delete = Delta::Delete { key: b"r".to_vec() };
+    let put_lsn = l.add(
+        6,
+        RecordBody::Change(btree_change(3, 0, BtreeOp::AppendDelta { delta: put })),
+    );
+    l.add(
+        6,
+        RecordBody::Change(btree_change(
+            3,
+            0,
+            BtreeOp::AppendDelta {
+                delta: delete.clone(),
+            },
+        )),
+    );
+    l.add(
+        6,
+        RecordBody::Clr {
+            undo_next: put_lsn,
+            change: btree_change(3, 0, BtreeOp::RemoveDelta { delta: delete }),
+        },
+    );
+    l.add(6, RecordBody::Commit);
+    l.end_batch();
 }
 
 /// The `wal-control/1` examples, by file name.

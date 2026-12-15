@@ -2,21 +2,22 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
-use crossdb_buffer::{BufferOptions, BufferPool, PageRef};
+use crossdb_access::{
+    BtreeStats, Snapshot, Trace, TraceSink, UidBlocks, WriteSink, Writer, Writes,
+};
+use crossdb_buffer::{BufferOptions, BufferPool, PrefetchOptions};
 use crossdb_diag::Telemetry;
 use crossdb_io::Storage;
 use crossdb_mvcc::{Mvcc, MvccOptions};
-use crossdb_page::row::{RECORD_VERSION, RowPage, TUPLE_HEADER_LEN};
-use crossdb_page::{LogFlush, PageId, PageStore};
+use crossdb_page::{LogFlush, PageStore};
 use crossdb_recovery::{
-    CheckpointOptions, Checkpointer, PageCache, RecoveryReport, Taken, Trigger, clear_version_flag,
-    recover,
+    CheckpointOptions, Checkpointer, PageCache, RecoveryReport, Taken, Trigger, recover,
 };
 use crossdb_sys::events::Event;
-use crossdb_wal::{Durability, PageChange, RowOp, Wal, WalOptions};
+use crossdb_wal::{Durability, Wal, WalError, WalOptions};
 
 use crate::error::TxnError;
 use crate::queue::WriterQueue;
@@ -40,6 +41,13 @@ pub struct EngineOptions {
     /// The version store (DB 28): the page-copy threshold and the pruner. Its `alert_bytes` is ignored: the engine
     /// sets the size alert to 25% of [`BufferOptions::budget`] (DB 28 decision 10).
     pub mvcc: MvccOptions,
+    /// Whether the background scheduler starts on (DB 18 decision 178). Default on; it can also be switched at run
+    /// time.
+    pub scheduler: bool,
+    /// The memory cap of the predictive tree's extra structures (Locator pages, change buffers, tracker, forecasts
+    /// and decision journal), as a multiple of the data size: every allocated table and index page (DB 18 decisions
+    /// 15 and 181 to 183). Default 0.25. Above it the scheduler stops re-placing and cuts tracker history back.
+    pub extra_cap: f64,
 }
 
 impl Default for EngineOptions {
@@ -51,48 +59,10 @@ impl Default for EngineOptions {
             snapshot_age: Duration::from_secs(15 * 60),
             buffer: BufferOptions::default(),
             mvcc: MvccOptions::default(),
+            scheduler: true,
+            extra_cap: 0.25,
         }
     }
-}
-
-/// A live tuple of a page: its slot and its bytes, header included.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Row {
-    pub slot: u32,
-    pub tuple: Vec<u8>,
-}
-
-impl Row {
-    /// The tuple's body: its bytes after the header.
-    pub fn body(&self) -> &[u8] {
-        &self.tuple[TUPLE_HEADER_LEN..]
-    }
-}
-
-/// A whole tuple (header included, no flags) holding `body`, for [`WriteTxn::insert`] and [`WriteTxn::replace`]
-/// (wiki: CrossDB-Storage-Format, `ROW` pages).
-pub fn tuple(body: &[u8]) -> Vec<u8> {
-    let mut t = vec![0u8; TUPLE_HEADER_LEN + body.len()];
-    t[2] = RECORD_VERSION;
-    t[4..8].copy_from_slice(&(body.len() as u32).to_le_bytes());
-    t[TUPLE_HEADER_LEN..].copy_from_slice(body);
-    t
-}
-
-/// The live tuples of a page, with the has-older-versions flag cleared: it is the version store's hint, not data.
-fn rows_of(bytes: Option<PageRef>) -> Vec<Row> {
-    let Some(bytes) = bytes else {
-        return Vec::new();
-    };
-    let p = RowPage::trusted(&bytes[..]);
-    (0..p.slot_count())
-        .filter_map(|n| {
-            p.tuple_bytes(n).map(|t| Row {
-                slot: n,
-                tuple: clear_version_flag(t),
-            })
-        })
-        .collect()
 }
 
 /// What a commit did.
@@ -126,6 +96,11 @@ struct Readers {
     live: BTreeMap<u64, Reader>,
 }
 
+#[cfg(test)]
+mod rows;
+#[cfg(test)]
+pub(crate) use rows::{Row, tuple};
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
@@ -143,7 +118,22 @@ pub struct Engine {
     options: EngineOptions,
     stats: Option<Stats>,
     recovery: RecoveryReport,
+    /// The block of record UIDs being handed out (DB 18 decisions 31 and 87).
+    uids: Mutex<UidBlocks>,
+    /// The B+tree counters every page view counts on (DB 18 decision 128).
+    btree: BtreeStats,
+    /// Where sampled transactions' read traces go (DB 18 decision 153); none until the table layer installs one.
+    trace_sink: RwLock<Option<Arc<dyn TraceSink>>>,
+    /// Where committed write transactions' per-leaf counts go (DB 18 decision 164); none until the table layer
+    /// installs one.
+    write_sink: RwLock<Option<Arc<dyn WriteSink>>>,
 }
+
+/// A sampled transaction's read trace and the sink it goes to when the transaction ends.
+type Traced = Option<(Arc<dyn TraceSink>, Trace)>;
+
+/// A write transaction's per-leaf counts and the sink they go to when it commits.
+type Counted = Option<(Arc<dyn WriteSink>, Writes)>;
 
 impl Engine {
     /// Opens the data directory of `storage`: the log and the page store, then recovery (DB 17), then the background
@@ -175,6 +165,8 @@ impl Engine {
         cache.set_versions(mvcc.clone())?;
         let recovery = recover(&wal, &cache, telemetry)?;
         pool.start_writer()?;
+        // Scans read leaves ahead through the prefetch thread (DB 18 decision 74).
+        pool.start_prefetcher(PrefetchOptions::default())?;
         mvcc.start_pruner().map_err(|e| {
             TxnError::invalid(format!("the version store's pruner did not start: {e}"))
         })?;
@@ -184,7 +176,7 @@ impl Engine {
             options.checkpoints.clone(),
             telemetry,
         )?;
-        Ok(Engine {
+        let engine = Engine {
             wal,
             cache,
             mvcc,
@@ -197,7 +189,97 @@ impl Engine {
             options,
             stats: telemetry.map(|t| Stats::new(t)),
             recovery,
-        })
+            uids: Mutex::new(UidBlocks::new()),
+            btree: BtreeStats::new(telemetry.map(|t| &**t)),
+            trace_sink: RwLock::new(None),
+            write_sink: RwLock::new(None),
+        };
+        engine.create_anchor()?;
+        engine.drop_abandoned_builds()?;
+        Ok(engine)
+    }
+
+    /// The name of the log retention hold an online build of index object `index` keeps (DB 18 decision 122).
+    pub fn online_build_hold(index: u64) -> String {
+        format!("online-build-{index}")
+    }
+
+    /// Frees the pages of every index an online build left unfinished, in one system transaction, and releases its
+    /// log hold; each gets an `OnlineBuildAbandoned` event (DB 18 decision 124).
+    fn drop_abandoned_builds(&self) -> Result<(), TxnError> {
+        let r = self.begin_read();
+        let building: Vec<(u64, crossdb_access::Object)> =
+            crossdb_access::ObjectDirectory::list(&r.pages()?)?
+                .into_iter()
+                .filter(|(_, o)| o.kind == crossdb_access::ObjectKind::Building)
+                .collect();
+        drop(r);
+        if building.is_empty() {
+            return Ok(());
+        }
+        let mut w = self.begin_write()?;
+        let mut freed = Vec::with_capacity(building.len());
+        {
+            let mut p = w.pages();
+            for (id, o) in &building {
+                let pages = o.tree().free_pages(&mut p)?;
+                crossdb_access::ObjectDirectory::remove(&mut p, *id)?;
+                freed.push((*id, pages));
+            }
+        }
+        w.commit()?;
+        for (index, pages) in freed {
+            let hold = Self::online_build_hold(index);
+            if self.wal.holds().iter().any(|h| h.name == hold) {
+                self.wal.release_hold(&hold)?;
+            }
+            self.btree.online_build(false);
+            self.emit(&Event::OnlineBuildAbandoned { index, pages });
+        }
+        Ok(())
+    }
+
+    /// The B+tree counters (DB 18 decisions 127 to 129).
+    pub fn btree_stats(&self) -> &BtreeStats {
+        &self.btree
+    }
+
+    /// Installs (or, with `None`, removes) the sink that sampled transactions' read traces go to (DB 18 decision
+    /// 153). Transactions that began before keep the sink they began with.
+    pub fn set_trace_sink(&self, sink: Option<Arc<dyn TraceSink>>) {
+        *self
+            .trace_sink
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = sink;
+    }
+
+    /// Installs (or, with `None`, removes) the sink that committed write transactions' per-leaf counts go to (DB 18
+    /// decision 164). A transaction that began before keeps the sink it began with.
+    pub fn set_write_sink(&self, sink: Option<Arc<dyn WriteSink>>) {
+        *self
+            .write_sink
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = sink;
+    }
+
+    /// Write counts for a write transaction beginning now, when a sink is installed.
+    fn counted(&self) -> Counted {
+        let sink = self
+            .write_sink
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()?;
+        Some((sink, Writes::new()))
+    }
+
+    /// A trace for a transaction beginning now, when a sink is installed and samples it.
+    fn traced(&self) -> Traced {
+        let sink = self
+            .trace_sink
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()?;
+        sink.sample().then(|| (sink, Trace::new()))
     }
 
     /// What recovery found and did when the engine opened.
@@ -237,6 +319,17 @@ impl Engine {
         self.queue.waiting()
     }
 
+    /// Creates the anchor (DB 18 decision 76) in its own write transaction when the data directory has none: a new
+    /// database. An existing one keeps its anchor.
+    fn create_anchor(&self) -> Result<(), TxnError> {
+        let mut w = self.begin_write()?;
+        if crossdb_access::anchor::exists(&w.pages())? {
+            return w.rollback().map(|_| ());
+        }
+        crossdb_access::anchor::create(&mut w.pages())?;
+        w.commit().map(|_| ())
+    }
+
     /// How many read transactions are open.
     pub fn readers(&self) -> usize {
         lock(&self.readers).live.len()
@@ -244,6 +337,13 @@ impl Engine {
 
     fn emit(&self, e: &Event) {
         self.wal.storage().events().emit(e);
+    }
+
+    /// The poisoned error once a failed flush has poisoned the instance (DB 2): a commit's pages are published before
+    /// its log flush, so after a failed flush nothing in memory may be served (DB 18 decision 99).
+    fn healthy(&self) -> Result<(), TxnError> {
+        self.wal.storage().check().map_err(WalError::from)?;
+        Ok(())
     }
 
     /// Begins a read transaction on the latest commit: it sees that commit and nothing after it.
@@ -266,12 +366,14 @@ impl Engine {
         if let Some(s) = &self.stats {
             s.readers.add(1);
         }
+        drop(r);
         ReadTxn {
             engine: self,
             id,
             seq,
             began,
             expired,
+            trace: self.traced(),
         }
     }
 
@@ -315,9 +417,11 @@ impl Engine {
     }
 
     /// Begins the write transaction, waiting first in, first out behind any other for at most
-    /// [`EngineOptions::writer_wait`]; `WriterBusy` when that passes first. Its ID is the log's next LSN + 1 (decision
+    /// [`EngineOptions::writer_wait`]; `WriterBusy` when that passes first. Once the instance is poisoned, the
+    /// poisoned error (DB 18 decision 99). Its ID is the log's next LSN + 1 (decision
     /// 14), so IDs only grow, across restarts too.
     pub fn begin_write(&self) -> Result<WriteTxn<'_>, TxnError> {
+        self.healthy()?;
         if let Err(waited) = self.queue.acquire(self.options.writer_wait) {
             if let Some(s) = &self.stats {
                 s.busy.add(0, 1);
@@ -336,6 +440,8 @@ impl Engine {
             engine: self,
             txn,
             done: false,
+            trace: self.traced(),
+            writes: self.counted(),
         })
     }
 
@@ -370,6 +476,7 @@ pub struct ReadTxn<'e> {
     seq: u64,
     began: Instant,
     expired: Arc<AtomicBool>,
+    trace: Traced,
 }
 
 impl ReadTxn<'_> {
@@ -378,8 +485,19 @@ impl ReadTxn<'_> {
         self.seq
     }
 
-    /// `SnapshotTooOld` once the transaction is past the age limit; its snapshot is released then.
+    /// The pages as of the snapshot, for the access methods (DB 18): `SnapshotTooOld` once it is past the age limit,
+    /// and the poisoned error once the instance is poisoned.
+    pub fn pages(&self) -> Result<Snapshot<'_>, TxnError> {
+        self.check()?;
+        Ok(Snapshot::new(&self.engine.cache, self.seq)
+            .with_stats(&self.engine.btree)
+            .with_trace(self.trace.as_ref().map(|(_, t)| t)))
+    }
+
+    /// `SnapshotTooOld` once the transaction is past the age limit; its snapshot is released then. Once the instance
+    /// is poisoned, the poisoned error (decision 99).
     fn check(&self) -> Result<(), TxnError> {
+        self.engine.healthy()?;
         let age = self.began.elapsed();
         let limit = self.engine.options.snapshot_age;
         if !self.expired.load(Ordering::Acquire) && age > limit {
@@ -390,38 +508,19 @@ impl ReadTxn<'_> {
         }
         Ok(())
     }
-
-    /// Page `id` as of the snapshot (page LSN included, not sealed); `None` when it did not exist. Where newer
-    /// commits changed rows of the page, it is rebuilt from the row versions (DB 28 decision 14), so prefer
-    /// [`ReadTxn::rows`] and [`ReadTxn::row`].
-    pub fn page(&self, id: PageId) -> Result<Option<PageRef>, TxnError> {
-        self.check()?;
-        Ok(self.engine.cache.page_at(self.seq, id)?)
-    }
-
-    /// The live tuples of page `id` as of the snapshot, in slot order; empty when it did not exist.
-    pub fn rows(&self, id: PageId) -> Result<Vec<Row>, TxnError> {
-        self.check()?;
-        Ok(self
-            .engine
-            .cache
-            .rows_at(self.seq, id)?
-            .into_iter()
-            .map(|(slot, tuple)| Row { slot, tuple })
-            .collect())
-    }
-
-    /// The live tuple in slot `slot` of page `id` as of the snapshot (header included, flags clear); `None` when
-    /// the slot held none or the page did not exist.
-    pub fn row(&self, id: PageId, slot: u32) -> Result<Option<Vec<u8>>, TxnError> {
-        self.check()?;
-        Ok(self.engine.cache.row_at(self.seq, id, slot)?)
-    }
 }
 
 impl Drop for ReadTxn<'_> {
     fn drop(&mut self) {
         self.engine.end_reader(self.id, None);
+        finish(&mut self.trace);
+    }
+}
+
+/// Hands a sampled transaction's trace to its sink.
+fn finish(trace: &mut Traced) {
+    if let Some((sink, t)) = trace.take() {
+        sink.finish(t.into_notes());
     }
 }
 
@@ -431,6 +530,8 @@ pub struct WriteTxn<'e> {
     engine: &'e Engine,
     txn: u64,
     done: bool,
+    trace: Traced,
+    writes: Counted,
 }
 
 impl WriteTxn<'_> {
@@ -438,79 +539,25 @@ impl WriteTxn<'_> {
         self.txn
     }
 
-    /// Page `id` as this transaction sees it: with its own changes.
-    pub fn page(&self, id: PageId) -> Result<Option<PageRef>, TxnError> {
-        Ok(self.engine.cache.page_for(self.txn, id)?)
+    /// The pages as this transaction sees them, and its changes, for the access methods (DB 18).
+    pub fn pages(&mut self) -> Writer<'_> {
+        Writer::new(&self.engine.cache, self.txn)
+            .with_stats(&self.engine.btree)
+            .with_trace(self.trace.as_ref().map(|(_, t)| t))
+            .with_writes(self.writes.as_ref().map(|(_, w)| w))
     }
 
-    /// The live tuples of page `id` as this transaction sees it, in slot order; empty when it does not exist.
-    pub fn rows(&self, id: PageId) -> Result<Vec<Row>, TxnError> {
-        Ok(rows_of(self.page(id)?))
+    /// Stops this transaction's writes from reaching the write sink, and its commit from counting toward the
+    /// forecasts' periods: for the scheduler's own jobs (DB 18 decision 162), whose commits are not the workload.
+    pub fn uncounted(&mut self) {
+        self.writes = None;
     }
 
-    fn existing(&self, id: PageId) -> Result<PageRef, TxnError> {
-        self.page(id)?
-            .ok_or_else(|| TxnError::invalid(format!("page {id} does not exist: format it first")))
-    }
-
-    fn change(&self, page: PageId, slot: u32, op: RowOp) -> Result<(), TxnError> {
-        self.engine
-            .cache
-            .change(self.txn, PageChange { page, slot, op })?;
-        Ok(())
-    }
-
-    /// Formats page `id` as an empty `ROW` page. Refused when it already exists (decision 17), so a rollback is
-    /// always exact.
-    pub fn format(&mut self, id: PageId) -> Result<(), TxnError> {
-        if self.page(id)?.is_some() {
-            return Err(TxnError::invalid(format!("page {id} already exists")));
-        }
-        self.change(id, 0, RowOp::Format)
-    }
-
-    /// Inserts `tuple` (header included; see [`tuple`]) into page `id`: into its lowest dead slot, else a new one.
-    /// Returns the slot.
-    pub fn insert(&mut self, id: PageId, tuple: &[u8]) -> Result<u32, TxnError> {
-        let bytes = self.existing(id)?;
-        let p = RowPage::trusted(&bytes[..]);
-        let count = p.slot_count();
-        let slot = (0..count).find(|&n| p.get(n).is_none()).unwrap_or(count);
-        self.change(
-            id,
-            slot,
-            RowOp::Insert {
-                new: clear_version_flag(tuple),
-            },
-        )?;
-        Ok(slot)
-    }
-
-    fn live(&self, id: PageId, slot: u32) -> Result<Vec<u8>, TxnError> {
-        let bytes = self.existing(id)?;
-        RowPage::trusted(&bytes[..])
-            .tuple_bytes(slot)
-            .map(clear_version_flag)
-            .ok_or_else(|| TxnError::invalid(format!("page {id} has no live tuple in slot {slot}")))
-    }
-
-    /// Replaces the live tuple in slot `slot` of page `id` with `tuple` (header included).
-    pub fn replace(&mut self, id: PageId, slot: u32, tuple: &[u8]) -> Result<(), TxnError> {
-        let old = self.live(id, slot)?;
-        self.change(
-            id,
-            slot,
-            RowOp::Replace {
-                old,
-                new: clear_version_flag(tuple),
-            },
-        )
-    }
-
-    /// Deletes the live tuple in slot `slot` of page `id`.
-    pub fn delete(&mut self, id: PageId, slot: u32) -> Result<(), TxnError> {
-        let old = self.live(id, slot)?;
-        self.change(id, slot, RowOp::Delete { old })
+    /// Hands out a new record UID (DB 18 decision 31): from the engine's block, taking a new block in this transaction
+    /// when needed.
+    pub fn new_uid(&mut self) -> Result<u64, TxnError> {
+        let mut w = Writer::new(&self.engine.cache, self.txn);
+        Ok(lock(&self.engine.uids).take(&mut w)?)
     }
 
     /// Commits durably: returns once the commit record is flushed (decision 11).
@@ -560,6 +607,9 @@ impl WriteTxn<'_> {
             pages: done.pages as u64,
             durability: label,
         });
+        if let Some((sink, w)) = self.writes.take() {
+            sink.committed(w.into_counts());
+        }
         e.sweep();
         Ok(done)
     }
@@ -608,5 +658,6 @@ impl Drop for WriteTxn<'_> {
             let _ = self.undo();
         }
         self.engine.queue.release();
+        finish(&mut self.trace);
     }
 }

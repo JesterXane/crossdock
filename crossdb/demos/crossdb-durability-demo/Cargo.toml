@@ -14,3 +14,6 @@ layer = "demo"
 crossdb-io = { path = "../../crates/crossdb-io", features = ["fault-injection"] }
 crossdb-probe = { path = "../../testing/crossdb-probe" }
 crossdb-sys = { path = "../../crates/crossdb-sys", features = ["fault-injection"] }
+crossdb-table = { path = "../../crates/crossdb-table" }
+crossdb-txn = { path = "../../crates/crossdb-txn" }
+crossdb-types = { path = "../../crates/crossdb-types" }

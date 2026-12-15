@@ -409,6 +409,58 @@ pub enum Event {
     },
     /// DB 28: the background pruner removed `versions` row versions (`bytes` bytes) that no pinned snapshot can see.
     MvccPruned { versions: u64, bytes: u64 },
+    /// DB 18: the online build of index object `index` finished and the index is ready: `entries` entries, after
+    /// `rounds` catch-up rounds, in `ms` milliseconds (decisions 25 and 122 to 124).
+    OnlineBuildDone {
+        index: u64,
+        entries: u64,
+        rounds: u32,
+        ms: u64,
+    },
+    /// DB 18: the online build of index object `index` did not finish, and its `pages` pages were freed: on open
+    /// after a crash, or when the build failed (decision 124).
+    OnlineBuildAbandoned { index: u64, pages: u64 },
+    /// DB 18: a user's write split leaf `leaf` of the tree with root page `tree` (0 when unknown) `splits` times while
+    /// the scheduler was on: an ordinary split the forecasts did not pre-empt (decisions 59 and 184). `forecast` says
+    /// whether the leaf was forecast. `per_million` is the engine-wide fallback rate so far, in fallbacks per million
+    /// writes counted while the scheduler was on.
+    BtreeSplitFallback {
+        leaf: u64,
+        tree: u64,
+        splits: u64,
+        forecast: bool,
+        per_million: u64,
+    },
+    /// DB 18: the scheduler rebuilt sources `first` to `last` of the adjacency index of edge table `edge_table` in
+    /// `direction` (`out` or `in`): `pages_written` new CSR pages replaced `pages_freed` old ones and took in
+    /// `delta_merged` delta entries (decisions 49, 59 and 239).
+    CsrRebuilt {
+        edge_table: u64,
+        direction: &'static str,
+        first: u64,
+        last: u64,
+        pages_written: u64,
+        pages_freed: u64,
+        delta_merged: u64,
+    },
+    /// DB 18: a scheduler decision, its undo, or the scheduler being switched off or on (decisions 40 and 176 to
+    /// 180). `kind` is the job (`presplit`, `merge_deltas`, `compress`, `replace`, `undo`, `switch`); `pages` the
+    /// pages it changed; `records` the records it moved; `reason` a short code; `urgency_milli` the job's urgency in
+    /// thousandths of a period (`None` for the fixed low priority); `rate_milli` and `error_milli` the forecast rate
+    /// and error that triggered it, in thousandths; `lsn` its system transaction's commit LSN (0 when it changed
+    /// nothing); `undoes` the decision an undo reverses.
+    Decision {
+        id: u64,
+        kind: &'static str,
+        pages: Vec<u64>,
+        records: u64,
+        reason: &'static str,
+        urgency_milli: Option<u64>,
+        rate_milli: i64,
+        error_milli: u64,
+        lsn: u64,
+        undoes: Option<u64>,
+    },
 }
 
 impl Event {
@@ -455,6 +507,11 @@ impl Event {
             Event::BufferFull { .. } => "buffer.full",
             Event::TxnVersionStoreLarge { .. } => "txn.version_store_large",
             Event::MvccPruned { .. } => "mvcc.pruned",
+            Event::OnlineBuildDone { .. } => "btree.online_build_done",
+            Event::OnlineBuildAbandoned { .. } => "btree.online_build_abandoned",
+            Event::BtreeSplitFallback { .. } => "btree.split_fallback",
+            Event::CsrRebuilt { .. } => "graph.csr_rebuilt",
+            Event::Decision { .. } => "crossdb.decisions",
         }
     }
 
@@ -857,6 +914,87 @@ impl Event {
             Event::MvccPruned { versions, bytes } => {
                 f.push(("versions", versions.to_string()));
                 f.push(("bytes", bytes.to_string()));
+            }
+            Event::OnlineBuildDone {
+                index,
+                entries,
+                rounds,
+                ms,
+            } => {
+                f.push(("index", index.to_string()));
+                f.push(("entries", entries.to_string()));
+                f.push(("rounds", rounds.to_string()));
+                f.push(("ms", ms.to_string()));
+            }
+            Event::OnlineBuildAbandoned { index, pages } => {
+                f.push(("index", index.to_string()));
+                f.push(("pages", pages.to_string()));
+            }
+            Event::BtreeSplitFallback {
+                leaf,
+                tree,
+                splits,
+                forecast,
+                per_million,
+            } => {
+                f.push(("leaf", leaf.to_string()));
+                f.push(("tree", tree.to_string()));
+                f.push(("splits", splits.to_string()));
+                f.push(("forecast", forecast.to_string()));
+                f.push(("per_million", per_million.to_string()));
+            }
+            Event::CsrRebuilt {
+                edge_table,
+                direction,
+                first,
+                last,
+                pages_written,
+                pages_freed,
+                delta_merged,
+            } => {
+                f.push(("edge_table", edge_table.to_string()));
+                f.push(("direction", direction.to_string()));
+                f.push(("first", first.to_string()));
+                f.push(("last", last.to_string()));
+                f.push(("pages_written", pages_written.to_string()));
+                f.push(("pages_freed", pages_freed.to_string()));
+                f.push(("delta_merged", delta_merged.to_string()));
+            }
+            Event::Decision {
+                id,
+                kind,
+                pages,
+                records,
+                reason,
+                urgency_milli,
+                rate_milli,
+                error_milli,
+                lsn,
+                undoes,
+            } => {
+                f.push(("id", id.to_string()));
+                f.push(("kind", kind.to_string()));
+                f.push((
+                    "pages",
+                    pages
+                        .iter()
+                        .map(u64::to_string)
+                        .collect::<Vec<_>>()
+                        .join(","),
+                ));
+                f.push(("records", records.to_string()));
+                f.push(("reason", reason.to_string()));
+                f.push((
+                    "urgency_milli",
+                    urgency_milli.map_or_else(|| "none".to_string(), |u| u.to_string()),
+                ));
+                f.push(("rate_milli", rate_milli.to_string()));
+                f.push(("error_milli", error_milli.to_string()));
+                f.push(("lsn", lsn.to_string()));
+                f.push((
+                    "undoes",
+                    undoes.map_or_else(|| "none".to_string(), |u| u.to_string()),
+                ));
             }
         }
         f

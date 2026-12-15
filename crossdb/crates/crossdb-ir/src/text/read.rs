@@ -14,7 +14,8 @@ use crate::op::{
     Access, AggCall, ApplyKind, Behavior, Direction, FillMode, Frame, FrameBound, FrameExclude,
     FrameUnits, Hop, HopCount, JoinKind, JtCol, MatchMode, MergeAction, MergeWhen, OnCommit, Op,
     OutItem, PathSelect, PatternMode, PivotCell, QName, Quotes, RecCycle, RecSearch, RepeatUnit,
-    RowPattern, RowsPerMatch, SampleMethod, SessionAction, SetKind, SetMap, SortKey, TableOnError,
+    RowPattern, RowsPerMatch, SampleMethod, SessionAction, SetKind, SetMap, SortKey, TableModel,
+    TableOnError,
     TxnAction, UnpivotGroup, WinCall, Wrapper,
 };
 use crossdb_types::ty::Type;
@@ -1543,6 +1544,21 @@ impl Reader {
                     .transpose()?;
                 let columns = self.strings(f.req("columns")?)?;
                 let constraints = self.strings(f.req("constraints")?)?;
+                let model = f
+                    .opt("model")
+                    .map(|c| self.word_of(c, TableModel::from_word, "table model"))
+                    .transpose()?;
+                let max_versions = f
+                    .opt("max-versions")
+                    .map(|mut c| -> Result<u32, ReadError> {
+                        let n = c.number()?;
+                        c.end()?;
+                        u32::try_from(n)
+                            .ok()
+                            .filter(|n| *n > 0)
+                            .ok_or_else(|| c.error("max-versions is from 1 to 4294967295"))
+                    })
+                    .transpose()?;
                 Op::CreateTable {
                     table,
                     temporary,
@@ -1551,6 +1567,8 @@ impl Reader {
                     on_commit,
                     columns,
                     constraints,
+                    model,
+                    max_versions,
                 }
             }
             "AlterTable" => {
@@ -1599,6 +1617,7 @@ impl Reader {
                     .transpose()?
                     .unwrap_or_default();
                 let filter = f.opt("where").map(|c| self.string(c)).transpose()?;
+                let inverted = f.flag("inverted");
                 Op::CreateIndex {
                     name: name_q,
                     table,
@@ -1607,6 +1626,7 @@ impl Reader {
                     if_not_exists,
                     include,
                     filter,
+                    inverted,
                 }
             }
             "CreatePropertyGraph" => {
@@ -1634,6 +1654,14 @@ impl Reader {
                     if_not_exists: f.flag("if-not-exists"),
                 }
             }
+            "CreateJsonSchema" => Op::CreateJsonSchema {
+                text: self.string(f.req("text")?)?,
+                if_not_exists: f.flag("if-not-exists"),
+            },
+            "DropJsonSchema" => Op::DropJsonSchema {
+                id: self.string(f.req("id")?)?,
+                if_exists: f.flag("if-exists"),
+            },
             "Transaction" => {
                 let action =
                     self.word_of(f.req("action")?, TxnAction::from_word, "transaction action")?;

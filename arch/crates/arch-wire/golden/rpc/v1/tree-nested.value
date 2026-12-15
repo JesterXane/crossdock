@@ -1,0 +1,1 @@
+sample.Tree { name: "root", children: [Tree { name: "a", children: [] }, Tree { name: "b", children: [Tree { name: "c", children: [] }] }] }

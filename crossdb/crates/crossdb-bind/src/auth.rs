@@ -43,6 +43,8 @@ fn object(o: &ObjectRef) -> String {
         ObjectRef::Index(n) => format!("index {n}"),
         ObjectRef::Schema(n) if n.is_empty() => "the schema".to_string(),
         ObjectRef::Schema(n) => format!("schema {n}"),
+        ObjectRef::JsonSchema(n) if n.is_empty() => "a JSON Schema".to_string(),
+        ObjectRef::JsonSchema(n) => format!("JSON Schema '{n}'"),
     }
 }
 

@@ -1357,6 +1357,8 @@ impl Printer<'_> {
                 on_commit,
                 columns,
                 constraints,
+                model,
+                max_versions,
             } => {
                 parts.push(format!("table({table})"));
                 flag(&mut parts, *temporary, "temporary");
@@ -1367,6 +1369,12 @@ impl Printer<'_> {
                 }
                 parts.push(format!("columns({})", self.strings(columns)));
                 parts.push(format!("constraints({})", self.strings(constraints)));
+                if let Some(m) = model {
+                    parts.push(format!("model({})", m.word()));
+                }
+                if let Some(n) = max_versions {
+                    parts.push(format!("max-versions({n})"));
+                }
             }
             Op::AlterTable { table, actions } => {
                 field(&mut parts, "table", table.to_string());
@@ -1404,6 +1412,7 @@ impl Printer<'_> {
                 if_not_exists,
                 include,
                 filter,
+                inverted,
             } => {
                 parts.push(format!("name({name})"));
                 parts.push(format!("table({table})"));
@@ -1416,6 +1425,7 @@ impl Printer<'_> {
                 if let Some(w) = filter {
                     parts.push(format!("where({})", Self::squote(w)));
                 }
+                flag(&mut parts, *inverted, "inverted");
             }
             Op::CreatePropertyGraph {
                 name,
@@ -1438,6 +1448,17 @@ impl Printer<'_> {
             } => {
                 parts.push(format!("name({name})"));
                 flag(&mut parts, *if_not_exists, "if-not-exists");
+            }
+            Op::CreateJsonSchema {
+                text,
+                if_not_exists,
+            } => {
+                parts.push(format!("text({})", Self::squote(text)));
+                flag(&mut parts, *if_not_exists, "if-not-exists");
+            }
+            Op::DropJsonSchema { id, if_exists } => {
+                parts.push(format!("id({})", Self::squote(id)));
+                flag(&mut parts, *if_exists, "if-exists");
             }
             Op::Transaction {
                 action,

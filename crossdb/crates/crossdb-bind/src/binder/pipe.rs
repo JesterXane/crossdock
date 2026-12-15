@@ -197,6 +197,145 @@ impl Binder<'_> {
         }
     }
 
+    /// `VERSIONS n` (DB 18 decisions 262, 265 to 268): the newest `n` cells of each (row key, qualifier) of a
+    /// wide-column table, rewritten as `ROW_NUMBER() OVER (PARTITION BY row key, qualifier ORDER BY version DESC) <= n`
+    /// with the helper column dropped. A `LIMIT` that takes `n` only when it is negative raises `CQ-RUN-0016` as
+    /// `LIMIT` does; `VERSIONS NULL` keeps every cell. The input must be the table's scan, with only `WHERE` steps
+    /// between (`CQ-PIPE-0009`).
+    fn versions(&mut self, rel: RelId, n: ast::Id<ast::Expr>, span: Span) -> Result<RelId> {
+        let mut at = rel;
+        let table = loop {
+            let r = self.tree.rel(at);
+            match &r.op {
+                RelOp::Filter => at = r.inputs[0],
+                // A projection that passes every input column through in order, as the pipe's `FROM` makes.
+                RelOp::Project { distinct: false }
+                    if r.inputs.len() == 1
+                        && r.exprs.len() == self.columns(r.inputs[0]).len()
+                        && r.exprs.iter().enumerate().all(|(i, e)| {
+                            matches!(self.tree.expr(*e).kind,
+                                ExprKind::Column { levels: 0, rel, index } if rel == r.inputs[0] && index == i)
+                        }) =>
+                {
+                    at = r.inputs[0]
+                }
+                RelOp::Table(t) => break Some(t.clone()),
+                _ => break None,
+            }
+        };
+        let key = match &table {
+            Some(t) if matches!(t.model, crossdb_catalog::TableModel::WideColumn { .. }) => {
+                t.primary_key.as_ref().map(|k| k.columns.clone())
+            }
+            _ => None,
+        };
+        let Some(key) = key else {
+            return Err(self.err(
+                Code::Pipe0009,
+                span,
+                "VERSIONS needs a wide-column table's rows, with only WHERE steps before it",
+            ));
+        };
+        let (version, groups) = key
+            .split_last()
+            .expect("a wide-column key has at least three columns");
+        let partition_by = groups
+            .iter()
+            .map(|c| self.output_ref(rel, *c, span))
+            .collect();
+        let order = self.output_ref(rel, *version, span);
+        let rn = crate::functions::resolve("row_number", &[], None, false)
+            .expect("ROW_NUMBER is built in");
+        let rn = self.mk(
+            ExprKind::Call {
+                function: rn.overload,
+                args: Vec::new(),
+                distinct: false,
+                filter: None,
+                order_by: Vec::new(),
+                within: None,
+                over: Some(crate::bound::Window {
+                    partition_by,
+                    order_by: vec![crate::bound::SortKey {
+                        expr: order,
+                        ascending: false,
+                        nulls_first: None,
+                    }],
+                    frame: None,
+                }),
+            },
+            rn.result,
+            false,
+            span,
+        );
+        let mut cols = self.columns(rel).to_vec();
+        let width = cols.len();
+        cols.push(self.column_of(rn, None));
+        let numbered = self.rel(RelOp::Extend, vec![rel], vec![rn], cols, span);
+        let boolean = Ty::Known(Type::Boolean);
+        // Every use of the count is bound afresh (one expression node per use) and made BIGINT, as ROW_NUMBER is.
+        let count = |b: &mut Self| -> Result<ExprId> {
+            let e = b.integer(n, Cx::plain())?;
+            b.coerce(e, &Type::Int64)
+        };
+        let (n1, n2) = (count(self)?, count(self)?);
+        let rn_ref = self.output_ref(numbered, width, span);
+        let within = self.op(
+            crate::bound::Op::LtEq,
+            vec![rn_ref, n1],
+            boolean.clone(),
+            span,
+        );
+        let null = self.op(crate::bound::Op::IsNull, vec![n2], boolean.clone(), span);
+        let keep = self.op(
+            crate::bound::Op::Or,
+            vec![within, null],
+            boolean.clone(),
+            span,
+        );
+        let kept = self.filter(numbered, keep);
+        let items = self
+            .passthrough(kept, span)
+            .into_iter()
+            .take(width)
+            .collect();
+        let out = self.project(kept, items, false, span);
+        // The count's check: `LIMIT CASE WHEN n < 0 THEN n END`, which limits nothing unless it raises.
+        let (n3, n4, zero) = (
+            count(self)?,
+            count(self)?,
+            self.mk(
+                ExprKind::Literal("0".into()),
+                Ty::Known(Type::Int64),
+                false,
+                span,
+            ),
+        );
+        let negative = self.op(crate::bound::Op::Lt, vec![n3, zero], boolean, span);
+        let ty = self.ty(n4).clone();
+        let check = self.op(
+            crate::bound::Op::Case {
+                operand: false,
+                else_: false,
+            },
+            vec![negative, n4],
+            ty,
+            span,
+        );
+        let cols = self.columns(out).to_vec();
+        Ok(self.rel(
+            RelOp::Limit {
+                limit: true,
+                offset: false,
+                with_ties: false,
+            },
+            vec![out],
+            vec![check],
+            cols,
+            span,
+        ))
+    }
+
     /// A projection of `rel` through `items` (expression, column).
     fn project(
         &mut self,
@@ -367,6 +506,7 @@ impl Binder<'_> {
                 Ok(self.sort(rel, keys))
             }
             PipeStep::Limit { limit, offset } => self.in_step(rel, |b| b.limit(rel, Some(*limit), *offset)),
+            PipeStep::Versions(n) => self.in_step(rel, |b| b.versions(rel, *n, span)),
             PipeStep::TableSample(s) => self.in_step(rel, |b| b.sample(rel, s, span)),
             PipeStep::With(tables) => {
                 self.with(tables)?;

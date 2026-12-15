@@ -8,7 +8,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crossdb_durability_demo::{
-    BATCHES, Step, embedded_flush_failure, recovery_is_sound, restart, run_server_child, self_test,
+    BATCHES, FIRST_ORDER, ORDERS, Step, TableStep, embedded_flush_failure,
+    embedded_table_flush_failure, orders_are_sound, recovery_is_sound, restart, restart_table,
+    run_server_child, run_server_table_child, self_test,
 };
 use crossdb_sys::events::RecordingSink;
 
@@ -84,6 +86,77 @@ fn the_server_child_aborts_and_the_restart_recovers() {
 }
 
 #[test]
+fn the_embedded_table_part_poisons_refuses_and_recovers_every_acknowledged_order() {
+    let dir = scratch("table-embedded");
+    let mut printed = 0;
+    let steps =
+        embedded_table_flush_failure(&dir, Arc::new(RecordingSink::new()), |_| printed += 1)
+            .unwrap();
+    assert_eq!(printed, steps.len());
+    let acknowledged: Vec<i64> = steps
+        .iter()
+        .filter_map(|s| match s {
+            TableStep::Acknowledged { order, .. } => Some(*order),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        acknowledged,
+        (FIRST_ORDER..FIRST_ORDER + ORDERS).collect::<Vec<_>>()
+    );
+    let refusals: Vec<&str> = steps
+        .iter()
+        .filter_map(|s| match s {
+            TableStep::Refused {
+                call,
+                error,
+                poisoned: true,
+            } if error.contains("poisoned") => Some(*call),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(refusals, ["commit", "read"], "{steps:?}");
+    assert!(
+        steps
+            .iter()
+            .any(|s| matches!(s, TableStep::Failed { poisoned: true, .. })),
+        "{steps:?}"
+    );
+    let Some(TableStep::Recovered { orders }) = steps.last() else {
+        panic!("{steps:?}");
+    };
+    assert!(orders_are_sound(orders, ORDERS, ORDERS + 1), "{orders:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_server_table_child_aborts_and_the_restart_reads_every_acknowledged_order() {
+    let dir = scratch("table-server");
+    let child = run_server_table_child(Path::new(EXE), &dir).unwrap();
+    assert!(child.aborted(), "{:?}", child.lines);
+    assert_eq!(child.acknowledged as i64, ORDERS);
+    let (passed, ids) = restart_table(&dir, Arc::new(RecordingSink::new())).unwrap();
+    assert!(passed);
+    assert!(orders_are_sound(&ids, ORDERS, ORDERS + 1), "{ids:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn orders_are_sound_only_for_a_prefix_with_every_acknowledged_order() {
+    assert!(orders_are_sound(&[1001, 1002], 2, 3));
+    assert!(orders_are_sound(&[1001, 1002, 1003], 2, 3));
+    assert!(
+        !orders_are_sound(&[1001], 2, 3),
+        "an acknowledged order lost"
+    );
+    assert!(!orders_are_sound(&[1001, 1003], 2, 3), "not a prefix");
+    assert!(
+        !orders_are_sound(&[1001, 1002, 1003, 1004], 2, 3),
+        "more than written"
+    );
+}
+
+#[test]
 fn the_binary_runs_end_to_end() {
     let work = scratch("binary");
     let out = Command::new(EXE).arg("--work").arg(&work).output().unwrap();
@@ -97,6 +170,13 @@ fn the_binary_runs_end_to_end() {
         2,
         "{text}"
     );
+    assert_eq!(
+        text.matches("no acknowledged order lost, no torn order kept")
+            .count(),
+        2,
+        "{text}"
+    );
+    assert!(text.contains("a new read: "), "{text}");
     assert!(text.contains("skipped: pass --network"), "{text}");
     std::fs::remove_dir_all(&work).unwrap();
 }

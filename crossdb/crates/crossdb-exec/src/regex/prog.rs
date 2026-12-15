@@ -162,36 +162,80 @@ impl Compiler {
     }
 }
 
+/// A character's kinds, as the assertions see them: bits of [`Kind`].
+pub struct Kind;
+
+impl Kind {
+    /// U+000A, the newline of XQuery's `^` and `$`.
+    pub const NEWLINE: u8 = 1;
+    /// An ECMA-262 line terminator: U+000A, U+000D, U+2028 or U+2029 (ECMA-262 2026, section 12.3).
+    pub const LINE_TERMINATOR: u8 = 2;
+    /// An ASCII word character: `[A-Za-z0-9_]` (ECMA-262 2026, section 22.2.2.6.1 WordCharacters).
+    pub const WORD: u8 = 4;
+    /// A word character under case folding: also U+017F and U+212A, whose simple case foldings are `s` and `k`.
+    pub const WORD_ICASE: u8 = 8;
+
+    /// The kinds of `c`.
+    pub fn of(c: char) -> u8 {
+        let mut k = 0;
+        match c {
+            '\n' => k |= Kind::NEWLINE | Kind::LINE_TERMINATOR,
+            '\r' | '\u{2028}' | '\u{2029}' => k |= Kind::LINE_TERMINATOR,
+            'A'..='Z' | 'a'..='z' | '0'..='9' | '_' => k |= Kind::WORD | Kind::WORD_ICASE,
+            '\u{17F}' | '\u{212A}' => k |= Kind::WORD_ICASE,
+            _ => {}
+        }
+        k
+    }
+
+    /// The code points where a character's kinds change: every class of a program's DFA starts at one of them.
+    pub const BOUNDS: &[u32] = &[
+        0x0A, 0x0B, 0x0D, 0x0E, 0x30, 0x3A, 0x41, 0x5B, 0x5F, 0x60, 0x61, 0x7B, 0x17F, 0x180,
+        0x2028, 0x202A, 0x212A, 0x212B,
+    ];
+}
+
 /// The text around a position, as the assertions see it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Context {
     pub at_start: bool,
-    /// The character before the position is a newline.
-    pub after_newline: bool,
-    /// `None` at the end of the text, else whether the next character is a newline.
-    pub next_newline: Option<bool>,
+    /// The kinds of the character before the position (0 at the start).
+    pub prev: u8,
+    /// `None` at the end of the text, else the kinds of the next character.
+    pub next: Option<u8>,
 }
 
 impl Context {
     pub fn holds(self, look: Look) -> bool {
+        let newline = |k: u8| k & Kind::NEWLINE != 0;
+        let terminator = |k: u8| k & Kind::LINE_TERMINATOR != 0;
+        let word = |k: u8, icase: bool| k & if icase { Kind::WORD_ICASE } else { Kind::WORD } != 0;
         match look {
             Look::Start => self.at_start,
-            Look::End => self.next_newline.is_none(),
+            Look::End => self.next.is_none(),
             // After a newline that is not the text's last character (F&O 3.1 section 5.6.2, flag `m`).
-            Look::LineStart => self.at_start || (self.after_newline && self.next_newline.is_some()),
+            Look::LineStart => self.at_start || (newline(self.prev) && self.next.is_some()),
             // Before a newline, or the end of a text that does not end with a newline.
-            Look::LineEnd => match self.next_newline {
-                Some(nl) => nl,
-                None => !self.after_newline,
+            Look::LineEnd => match self.next {
+                Some(k) => newline(k),
+                None => !newline(self.prev),
             },
+            Look::EcmaLineStart => self.at_start || terminator(self.prev),
+            Look::EcmaLineEnd => self.next.is_none_or(terminator),
+            Look::WordBoundary { icase } => {
+                word(self.prev, icase) != self.next.is_some_and(|k| word(k, icase))
+            }
+            Look::NotWordBoundary { icase } => {
+                word(self.prev, icase) == self.next.is_some_and(|k| word(k, icase))
+            }
         }
     }
 
     pub fn at(text: &str, pos: usize) -> Context {
         Context {
             at_start: pos == 0,
-            after_newline: pos > 0 && text.as_bytes()[pos - 1] == b'\n',
-            next_newline: text.as_bytes().get(pos).map(|&b| b == b'\n'),
+            prev: text[..pos].chars().next_back().map_or(0, Kind::of),
+            next: text[pos..].chars().next().map(Kind::of),
         }
     }
 }

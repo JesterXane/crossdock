@@ -61,7 +61,7 @@ fn result(r: &Result<Planned, crossdb_opt::PlanError>) {
 }
 
 fn scene_explain() -> bool {
-    heading("1. EXPLAIN returns the plan as rows (crossdb-plan/1), drawn here as a tree");
+    heading("1. EXPLAIN returns the plan as rows (crossdb-plan), drawn here as a tree");
     let mut cat = match catalog() {
         Ok(c) => c,
         Err(e) => return fail(&e),

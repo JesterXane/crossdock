@@ -2,6 +2,7 @@
 //!
 //! - [`case`]: case mapping and case folding (the Unicode Standard, section 3.13).
 //! - [`category`]: General_Category and Block, for regular expressions (DB 41).
+//! - [`ecma`]: ECMA-262's Unicode property escapes, for the ECMA-262 regular expressions of JSON Schema (DB 18).
 //! - [`segment`]: grapheme cluster, word and sentence boundaries (UAX 29).
 //! - [`ident`]: the identifier character classes ID_Start, ID_Continue and Pc (UAX 31), for CrossQL identifiers.
 //! - [`normalize`]: NFD, NFC, NFKD and NFKC (UAX 15).
@@ -17,6 +18,7 @@
 pub mod case;
 pub mod category;
 pub mod collation;
+pub mod ecma;
 #[rustfmt::skip]
 pub mod generated;
 pub mod ident;

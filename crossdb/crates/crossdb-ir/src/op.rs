@@ -477,6 +477,10 @@ word_enum!(
     OnCommit { Preserve = "preserve", Delete = "delete" }
 );
 word_enum!(
+    /// `CreateTable`'s `model`, for a table that isn't relational (DB 18, JAM-745).
+    TableModel { KeyValue = "key-value", WideColumn = "wide-column" }
+);
+word_enum!(
     /// `Transaction`'s `action`.
     TxnAction { Start = "start", Commit = "commit", Rollback = "rollback", Savepoint = "savepoint", Release = "release", Set = "set" }
 );
@@ -896,6 +900,10 @@ pub enum Op {
         on_commit: Option<OnCommit>,
         columns: Vec<String>,
         constraints: Vec<String>,
+        /// `WITH (MODEL = KEY_VALUE | WIDE_COLUMN)`; `None` for a relational table.
+        model: Option<TableModel>,
+        /// `MAX_VERSIONS = n` on a wide-column table (DB 18 decision 263).
+        max_versions: Option<u32>,
     },
     AlterTable {
         table: QName,
@@ -929,6 +937,8 @@ pub enum Op {
         if_not_exists: bool,
         include: Vec<String>,
         filter: Option<String>,
+        /// `CREATE INVERTED INDEX` (DB 18): `keys` is the one document column.
+        inverted: bool,
     },
     CreatePropertyGraph {
         name: QName,
@@ -943,6 +953,16 @@ pub enum Op {
     CreateSchema {
         name: QName,
         if_not_exists: bool,
+    },
+    /// `CREATE JSON SCHEMA` (DB 18): the schema's JSON text; the catalog names it by its `$id`.
+    CreateJsonSchema {
+        text: String,
+        if_not_exists: bool,
+    },
+    /// `DROP JSON SCHEMA '<$id>'` (DB 18).
+    DropJsonSchema {
+        id: String,
+        if_exists: bool,
     },
     Transaction {
         action: TxnAction,
@@ -1016,13 +1036,15 @@ impl Op {
             Op::CreatePropertyGraph { .. } => "CreatePropertyGraph",
             Op::AlterPropertyGraph { .. } => "AlterPropertyGraph",
             Op::CreateSchema { .. } => "CreateSchema",
+            Op::CreateJsonSchema { .. } => "CreateJsonSchema",
+            Op::DropJsonSchema { .. } => "DropJsonSchema",
             Op::Transaction { .. } => "Transaction",
             Op::Session { .. } => "Session",
         }
     }
 
     /// Every operator name, in catalogue order.
-    pub const NAMES: [&'static str; 53] = [
+    pub const NAMES: [&'static str; 54] = [
         "Scan",
         "Values",
         "Filter",
@@ -1074,6 +1096,8 @@ impl Op {
         "CreatePropertyGraph",
         "AlterPropertyGraph",
         "CreateSchema",
+        "CreateJsonSchema",
+        "DropJsonSchema",
         "Transaction",
         "Session",
     ];
@@ -1095,6 +1119,8 @@ impl Op {
             | Op::CreatePropertyGraph { .. }
             | Op::AlterPropertyGraph { .. }
             | Op::CreateSchema { .. }
+            | Op::CreateJsonSchema { .. }
+            | Op::DropJsonSchema { .. }
             | Op::Transaction { .. } => (0, Some(0)),
             Op::Join { .. } | Op::Apply { .. } | Op::RecursiveUnion { .. } | Op::Merge { .. } => {
                 (2, Some(2))

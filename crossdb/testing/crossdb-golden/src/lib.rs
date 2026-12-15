@@ -705,8 +705,9 @@ fn check_ir_text(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     Ok(names.len())
 }
 
-/// crossdb-plan/1 (DB 46), /2 (DB 42) and /3 (JAM-1057): every `.cxplan` file has its version's header and markers,
-/// its rows read and write back to the same bytes, and a file holds no value of a later version. crossdb-opt's own golden test
+/// crossdb-plan/1 (DB 46), /2 (DB 42), /3 (DB 18) and /4 (JAM-1057): every `.cxplan` file has its version's header
+/// and markers, its rows read and write back in its version to the same bytes, and a file holds no value of a later
+/// version. crossdb-opt's own golden test
 /// also plans each file's statement and compares the rows.
 fn check_plan(g: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     let rd = std::fs::read_dir(dir).map_err(|e| fail(dir, "", 0, "directory", e.to_string()))?;
@@ -739,11 +740,11 @@ fn check_plan(g: &Golden, dir: &Path) -> Result<usize, GoldenError> {
             return Err(fail(dir, name, 0, "rows", "no `-- rows` line"));
         };
         let at = text.len() - rows.len();
-        let read = crossdb_opt::read_rows(rows)
+        let read = crossdb_opt::read_rows_version(rows, g.version)
             .map_err(|e| fail(dir, name, at as u64, "rows", e.to_string()))?;
         crossdb_opt::check_version(&read, g.version)
             .map_err(|e| fail(dir, name, at as u64, "rows", e))?;
-        if crossdb_opt::write_rows(&read) != rows {
+        if crossdb_opt::write_rows_version(&read, g.version) != rows {
             return Err(fail(
                 dir,
                 name,
@@ -949,6 +950,204 @@ fn check_page_row(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     Ok(examples.len())
 }
 
+/// Every `page-btree/1` example decodes to its summary (wiki: CrossDB-Storage-Format, "BTREE pages").
+fn check_page_btree(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    use crossdb_page::golden::{btree_examples, summarize_btree};
+    let examples = btree_examples();
+    for (name, expected) in &examples {
+        let bytes = read(dir, name)?;
+        let page = crossdb_page::BtreePage::open(&bytes[..], expected.id, 0)
+            .map_err(|e| page_fail(dir, name, e))?;
+        let found = summarize_btree(&page);
+        if &found != expected {
+            return Err(fail(
+                dir,
+                name,
+                0,
+                "page",
+                format!("decodes to {found:?}, expected {expected:?}"),
+            ));
+        }
+    }
+    // Compressed leaves (codec 1): the virtual node's entries before the deltas, then the deltas.
+    let compressed = crossdb_page::golden::btree_compressed_examples();
+    for (name, expected) in &compressed {
+        let bytes = read(dir, name)?;
+        let page = crossdb_page::BtreePage::open(&bytes[..], expected.leaf.id, 0)
+            .map_err(|e| page_fail(dir, name, e))?;
+        let found = crossdb_page::golden::summarize_compressed_btree(&page);
+        if &found != expected {
+            return Err(fail(
+                dir,
+                name,
+                0,
+                "page",
+                format!("decodes to {found:?}, expected {expected:?}"),
+            ));
+        }
+    }
+    Ok(examples.len() + compressed.len())
+}
+
+/// Every `lz4-block/1` block `<name>.lz4` decodes under the strict rules to `<name>.raw`, and the encoder still
+/// writes it from `<name>.raw` (wiki: CrossDB-Storage-Format, "LZ4 blocks").
+fn check_lz4_block(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .map_err(|e| fail(dir, ".", 0, "directory", e.to_string()))?
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter_map(|n| n.strip_suffix(".lz4").map(str::to_owned))
+        .collect();
+    names.sort();
+    for name in &names {
+        let block_name = format!("{name}.lz4");
+        let block = read(dir, &block_name)?;
+        let raw = read(dir, &format!("{name}.raw"))?;
+        let found = crossdb_compress::lz4::decompress(&block, raw.len())
+            .map_err(|e| fail(dir, &block_name, e.offset as u64, "block", e.what))?;
+        if found != raw {
+            return Err(fail(dir, &block_name, 0, "block", "decodes to other bytes"));
+        }
+        if crossdb_compress::lz4::compress(&raw) != block {
+            return Err(fail(
+                dir,
+                &block_name,
+                0,
+                "block",
+                "re-encodes to other bytes",
+            ));
+        }
+    }
+    Ok(names.len())
+}
+
+/// Every `page-alloc/1` example decodes to its summary (wiki: CrossDB-Storage-Format, "ALLOC pages").
+fn check_page_alloc(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    use crossdb_page::golden::{alloc_examples, summarize_alloc};
+    let examples = alloc_examples();
+    for (name, expected) in &examples {
+        let bytes = read(dir, name)?;
+        let page = crossdb_page::AllocPage::open(&bytes[..], expected.id, 0)
+            .map_err(|e| page_fail(dir, name, e))?;
+        let found = summarize_alloc(&page);
+        if &found != expected {
+            return Err(fail(
+                dir,
+                name,
+                0,
+                "page",
+                format!("decodes to {found:?}, expected {expected:?}"),
+            ));
+        }
+    }
+    Ok(examples.len())
+}
+
+/// Every `page-locator/1` example decodes to its summary (wiki: CrossDB-Storage-Format, "LOCATOR pages").
+fn check_page_locator(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    use crossdb_page::golden::{locator_examples, summarize_locator};
+    let examples = locator_examples();
+    for (name, expected) in &examples {
+        let bytes = read(dir, name)?;
+        let page = crossdb_page::LocatorPage::open(&bytes[..], expected.id, 0)
+            .map_err(|e| page_fail(dir, name, e))?;
+        let found = summarize_locator(&page);
+        if &found != expected {
+            return Err(fail(
+                dir,
+                name,
+                0,
+                "page",
+                format!("decodes to {found:?}, expected {expected:?}"),
+            ));
+        }
+    }
+    Ok(examples.len())
+}
+
+/// Every `page-anchor/1` example decodes to its summary (wiki: CrossDB-Storage-Format, "ANCHOR pages").
+fn check_page_anchor(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    use crossdb_page::golden::{anchor_examples, summarize_anchor};
+    let examples = anchor_examples();
+    for (name, expected) in &examples {
+        let bytes = read(dir, name)?;
+        let page = crossdb_page::AnchorPage::open(&bytes[..], crossdb_page::anchor::anchor_id(), 0)
+            .map_err(|e| page_fail(dir, name, e))?;
+        let found = summarize_anchor(&page);
+        if &found != expected {
+            return Err(fail(
+                dir,
+                name,
+                0,
+                "page",
+                format!("decodes to {found:?}, expected {expected:?}"),
+            ));
+        }
+    }
+    Ok(examples.len())
+}
+
+/// Every `page-doc/1` example decodes to its summary (wiki: CrossDB-Storage-Format, "DOC pages").
+fn check_page_doc(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    use crossdb_page::golden::{doc_examples, summarize_doc};
+    let examples = doc_examples();
+    for (name, expected) in &examples {
+        let bytes = read(dir, name)?;
+        let page = crossdb_page::DocPage::open(&bytes[..], expected.id, 0)
+            .map_err(|e| page_fail(dir, name, e))?;
+        let found = summarize_doc(&page);
+        if &found != expected {
+            return Err(fail(
+                dir,
+                name,
+                0,
+                "page",
+                format!("decodes to {found:?}, expected {expected:?}"),
+            ));
+        }
+    }
+    Ok(examples.len())
+}
+
+/// Every `page-csr/1` example decodes to its summary (wiki: CrossDB-Storage-Format, "CSR pages").
+fn check_page_csr(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    use crossdb_page::golden::{csr_examples, summarize_csr};
+    let examples = csr_examples();
+    for (name, expected) in &examples {
+        let bytes = read(dir, name)?;
+        let page = crossdb_page::CsrPage::open(&bytes[..], expected.id, 0)
+            .map_err(|e| page_fail(dir, name, e))?;
+        let found = summarize_csr(&page);
+        if &found != expected {
+            return Err(fail(
+                dir,
+                name,
+                0,
+                "page",
+                format!("decodes to {found:?}, expected {expected:?}"),
+            ));
+        }
+    }
+    Ok(examples.len())
+}
+
+/// doc-binary/1 (DB 18): every image in `docs.txt` decodes to its document and encodes back to its bytes.
+fn check_doc_binary(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let text = String::from_utf8(read(dir, "docs.txt")?)
+        .map_err(|_| fail(dir, "docs.txt", 0, "file", "not UTF-8"))?;
+    crossdb_types::vectors::check_doc_binary_file(&text)
+        .map_err(|e| fail(dir, "docs.txt", e.line as u64, "vector", e.problem))
+}
+
+/// row-record/2 (DB 18): every record in `rows.txt` decodes, with its overflow chains, to its row, and encodes back
+/// to its bytes and chains.
+fn check_row_record_v2(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+    let text = String::from_utf8(read(dir, "rows.txt")?)
+        .map_err(|_| fail(dir, "rows.txt", 0, "file", "not UTF-8"))?;
+    crossdb_types::vectors::check_row_record_v2_file(&text)
+        .map_err(|e| fail(dir, "rows.txt", e.line as u64, "vector", e.problem))
+}
+
 /// The `data-file/1` example decodes to its summary (wiki: CrossDB-Storage-Format, "Data files").
 fn check_data_file(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     let (name, expected) = crossdb_page::golden::data_file_example();
@@ -1007,11 +1206,11 @@ fn check_spill(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     Ok(examples.len())
 }
 
-/// Every `version-record/1` example decodes to its record, and the encoder still writes its bytes (wiki:
-/// CrossDB-Storage-Format, "Version records (DB 28)").
-fn check_version_record(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
+/// Every `version-record/1` and `/2` example decodes to its record with the current reader, and the encoder still
+/// writes its bytes (wiki: CrossDB-Storage-Format, "Version records (DB 28)").
+fn check_version_record(g: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     use crossdb_mvcc::VersionRecord;
-    let examples = crossdb_mvcc::golden::examples();
+    let examples = crossdb_mvcc::golden::examples_for(g.version);
     for (name, expected) in &examples {
         let bytes = read(dir, name)?;
         let found = VersionRecord::decode(&bytes, 0)
@@ -1069,16 +1268,17 @@ fn check_exec_spill(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     Ok(examples.len())
 }
 
-/// The `wal-segment/1` and `/2` examples' two segments decode to them (wiki: CrossDB-Storage-Format, "Write-ahead log
-/// (DB 16)" and "Checkpoint records (DB 17)").
+/// The `wal-segment/1` to `/3` examples' two segments decode to them (wiki: CrossDB-Storage-Format, "Write-ahead log
+/// (DB 16)", "Checkpoint records (DB 17)" and "BTREE operations (DB 18)").
 fn check_wal_segment(g: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     use crossdb_wal::golden::{
-        build_segments, segments_example, segments_example_v2, summarize_segments,
+        build_segments, segments_example, segments_example_v2, segments_example_v3,
+        summarize_segments,
     };
-    let expected = if g.version == 1 {
-        segments_example()
-    } else {
-        segments_example_v2()
+    let expected = match g.version {
+        1 => segments_example(),
+        2 => segments_example_v2(),
+        _ => segments_example_v3(),
     };
     let mut files = Vec::new();
     for (name, _) in build_segments(&expected) {
@@ -1142,7 +1342,8 @@ fn check_row_record(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     Ok(rows.len())
 }
 
-/// row-key/1 (DB 23): every vector in `keys.txt` encodes to its bytes and its bytes decode back to the same key.
+/// row-key/1 and row-key/2 (DB 23 and DB 18): every key in `keys.txt` is what the encoder writes for its values,
+/// and decodes to values with the same key.
 fn check_row_key(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     let text = String::from_utf8(read(dir, "keys.txt")?)
         .map_err(|_| fail(dir, "keys.txt", 0, "file", "not UTF-8"))?;
@@ -1415,6 +1616,11 @@ pub const GOLDEN: &[Golden] = &[
         check: check_row_key,
     },
     Golden {
+        id: "row-key",
+        version: 2,
+        check: check_row_key,
+    },
+    Golden {
         id: "quarantine-log",
         version: 1,
         check: check_quarantine_log,
@@ -1428,6 +1634,26 @@ pub const GOLDEN: &[Golden] = &[
         id: "page-row",
         version: 1,
         check: check_page_row,
+    },
+    Golden {
+        id: "page-btree",
+        version: 1,
+        check: check_page_btree,
+    },
+    Golden {
+        id: "page-alloc",
+        version: 1,
+        check: check_page_alloc,
+    },
+    Golden {
+        id: "page-locator",
+        version: 1,
+        check: check_page_locator,
+    },
+    Golden {
+        id: "page-anchor",
+        version: 1,
+        check: check_page_anchor,
     },
     Golden {
         id: "data-file",
@@ -1460,6 +1686,11 @@ pub const GOLDEN: &[Golden] = &[
         check: check_wal_segment,
     },
     Golden {
+        id: "wal-segment",
+        version: 3,
+        check: check_wal_segment,
+    },
+    Golden {
         id: "wal-control",
         version: 2,
         check: check_wal_control,
@@ -1473,6 +1704,36 @@ pub const GOLDEN: &[Golden] = &[
         id: "version-record",
         version: 1,
         check: check_version_record,
+    },
+    Golden {
+        id: "version-record",
+        version: 2,
+        check: check_version_record,
+    },
+    Golden {
+        id: "lz4-block",
+        version: 1,
+        check: check_lz4_block,
+    },
+    Golden {
+        id: "page-doc",
+        version: 1,
+        check: check_page_doc,
+    },
+    Golden {
+        id: "page-csr",
+        version: 1,
+        check: check_page_csr,
+    },
+    Golden {
+        id: "doc-binary",
+        version: 1,
+        check: check_doc_binary,
+    },
+    Golden {
+        id: "row-record",
+        version: 2,
+        check: check_row_record_v2,
     },
     Golden {
         id: "exec-spill",

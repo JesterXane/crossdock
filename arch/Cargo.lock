@@ -35,8 +35,14 @@ dependencies = [
  "arch-descriptor",
  "arch-http",
  "arch-json",
+ "arch-rpc",
+ "arch-wire",
+ "arch-wire-compile",
+ "arch-wire-compile-kernel",
+ "arch-wire-compile-sample",
  "crossdb-rt",
  "crossdb-sys",
+ "crossdb-types",
 ]
 
 [[package]]
@@ -48,6 +54,13 @@ dependencies = [
  "arch-json",
  "arch-problems",
  "crossdb-rt",
+]
+
+[[package]]
+name = "arch-chatty"
+version = "0.1.0"
+dependencies = [
+ "crossdb-policy",
 ]
 
 [[package]]
@@ -75,7 +88,9 @@ dependencies = [
  "arch-chassis",
  "arch-descriptor",
  "arch-msbuild",
+ "arch-policy",
  "arch-problems",
+ "arch-topology",
  "crossdb-policy",
 ]
 
@@ -153,10 +168,130 @@ dependencies = [
 ]
 
 [[package]]
+name = "arch-policy"
+version = "0.1.0"
+dependencies = [
+ "decl-lex",
+]
+
+[[package]]
+name = "arch-policygen"
+version = "0.1.0"
+dependencies = [
+ "arch-policy",
+ "arch-resilience",
+]
+
+[[package]]
 name = "arch-problems"
 version = "0.1.0"
 dependencies = [
  "decl-lex",
+]
+
+[[package]]
+name = "arch-resilience"
+version = "0.1.0"
+dependencies = [
+ "arch-chassis",
+ "arch-http",
+ "arch-policy",
+ "arch-rpc",
+ "arch-wire",
+ "arch-wire-compile",
+ "arch-wire-compile-kernel",
+ "arch-wire-compile-sample",
+ "crossdb-prims",
+ "crossdb-rt",
+ "crossdb-sys",
+ "crossdb-types",
+]
+
+[[package]]
+name = "arch-resilience-demo"
+version = "0.1.0"
+dependencies = [
+ "arch-chassis",
+ "arch-resilience",
+ "arch-rpc",
+ "arch-wire",
+ "arch-wire-compile",
+ "arch-wire-compile-kernel",
+ "arch-wire-compile-sample",
+ "crossdb-rt",
+ "crossdb-types",
+]
+
+[[package]]
+name = "arch-router"
+version = "0.1.0"
+dependencies = [
+ "arch-chassis",
+ "arch-http",
+ "arch-problems",
+ "arch-topology",
+ "crossdb-rt",
+ "crossdb-sys",
+]
+
+[[package]]
+name = "arch-rpc"
+version = "0.1.0"
+dependencies = [
+ "arch-http",
+ "arch-json",
+ "arch-wire",
+ "crossdb-rt",
+]
+
+[[package]]
+name = "arch-rpc-demo"
+version = "0.1.0"
+dependencies = [
+ "arch-chassis",
+ "arch-http",
+ "arch-rpc",
+ "arch-wire",
+ "arch-wire-compile",
+ "arch-wire-compile-kernel",
+ "arch-wire-compile-next",
+ "arch-wire-compile-sample",
+ "arch-wire-compile-sample-next",
+ "contract-kernel",
+ "contract-kernel-wire",
+ "contract-pim",
+ "contract-pim-wire",
+ "crossdb-rt",
+ "crossdb-types",
+]
+
+[[package]]
+name = "arch-rpc-demo-native"
+version = "0.1.0"
+dependencies = [
+ "arch-rpc-demo",
+ "arch-rpc-ffi",
+ "contract-pim-wire",
+]
+
+[[package]]
+name = "arch-rpc-demo-sample-native"
+version = "0.1.0"
+dependencies = [
+ "arch-rpc-demo",
+ "arch-rpc-ffi",
+ "arch-wire-compile",
+]
+
+[[package]]
+name = "arch-rpc-ffi"
+version = "0.1.0"
+dependencies = [
+ "arch-http",
+ "arch-wire",
+ "crossdb-rt",
+ "crossdb-sys",
+ "crossdb-types",
 ]
 
 [[package]]
@@ -216,9 +351,138 @@ dependencies = [
 ]
 
 [[package]]
+name = "arch-topology"
+version = "0.1.0"
+dependencies = [
+ "arch-catalog-model",
+ "arch-descriptor",
+ "decl-lex",
+]
+
+[[package]]
+name = "arch-topology-cli"
+version = "0.1.0"
+dependencies = [
+ "arch-catalog-model",
+ "arch-fitness",
+ "arch-http",
+ "arch-topology",
+ "crossdb-rt",
+ "crossdb-sys",
+]
+
+[[package]]
+name = "arch-topology-demo"
+version = "0.1.0"
+dependencies = [
+ "arch-http",
+ "arch-topology",
+ "crossdb-rt",
+]
+
+[[package]]
+name = "arch-topology-ffi"
+version = "0.1.0"
+dependencies = [
+ "arch-topology",
+ "crossdb-abigen",
+]
+
+[[package]]
+name = "arch-wire"
+version = "0.1.0"
+dependencies = [
+ "arch-json",
+ "crossdb-types",
+]
+
+[[package]]
+name = "arch-wire-compile"
+version = "0.1.0"
+dependencies = [
+ "arch-http",
+ "arch-idl",
+ "arch-json",
+ "arch-rpc",
+ "arch-rpc-ffi",
+ "arch-wire",
+ "arch-wire-compile-kernel",
+ "arch-wire-compile-kernel-wire",
+ "arch-wire-compile-sample",
+ "arch-wire-ref",
+ "crossdb-abigen",
+ "crossdb-rt",
+ "crossdb-types",
+]
+
+[[package]]
+name = "arch-wire-compile-kernel"
+version = "0.1.0"
+dependencies = [
+ "crossdb-types",
+]
+
+[[package]]
+name = "arch-wire-compile-kernel-wire"
+version = "0.1.0"
+dependencies = [
+ "arch-json",
+ "arch-wire",
+ "arch-wire-compile-kernel",
+ "crossdb-types",
+]
+
+[[package]]
+name = "arch-wire-compile-next"
+version = "0.1.0"
+dependencies = [
+ "arch-json",
+ "arch-wire",
+ "arch-wire-compile-kernel",
+ "arch-wire-compile-kernel-wire",
+ "arch-wire-compile-sample-next",
+ "crossdb-types",
+]
+
+[[package]]
+name = "arch-wire-compile-sample"
+version = "0.1.0"
+dependencies = [
+ "arch-wire-compile-kernel",
+ "crossdb-types",
+]
+
+[[package]]
+name = "arch-wire-compile-sample-next"
+version = "0.1.0"
+dependencies = [
+ "arch-wire-compile-kernel",
+ "crossdb-types",
+]
+
+[[package]]
+name = "arch-wire-ref"
+version = "0.1.0"
+dependencies = [
+ "arch-idl",
+ "arch-json",
+ "arch-wire",
+]
+
+[[package]]
 name = "contract-kernel"
 version = "0.1.0"
 dependencies = [
+ "crossdb-types",
+]
+
+[[package]]
+name = "contract-kernel-wire"
+version = "0.1.0"
+dependencies = [
+ "arch-json",
+ "arch-wire",
+ "contract-kernel",
  "crossdb-types",
 ]
 
@@ -231,11 +495,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "contract-pim-wire"
+version = "0.1.0"
+dependencies = [
+ "arch-json",
+ "arch-wire",
+ "contract-kernel",
+ "contract-kernel-wire",
+ "contract-pim",
+ "crossdb-types",
+]
+
+[[package]]
 name = "contract-sample-base"
 version = "0.1.0"
 dependencies = [
  "crossdb-types",
 ]
+
+[[package]]
+name = "crossdb-abigen"
+version = "0.1.0"
 
 [[package]]
 name = "crossdb-bind"
@@ -244,6 +524,7 @@ dependencies = [
  "crossdb-catalog",
  "crossdb-crossql",
  "crossdb-diag",
+ "crossdb-jsonpath",
  "crossdb-types",
  "crossdb-unicode",
 ]
@@ -284,6 +565,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossdb-jsonpath"
+version = "0.1.0"
+dependencies = [
+ "crossdb-types",
+]
+
+[[package]]
 name = "crossdb-lower"
 version = "0.1.0"
 dependencies = [
@@ -304,6 +592,8 @@ dependencies = [
  "crossdb-crossql",
  "crossdb-diag",
  "crossdb-ir",
+ "crossdb-jsonpath",
+ "crossdb-types",
 ]
 
 [[package]]

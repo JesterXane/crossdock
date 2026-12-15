@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- ARCH 8 (JAM-675): the native binding of the internal RPC protocol (wiki ARCH-RPC-FFI-Format). NativeRpcChannel
+       loads a Rust service's library, built with arch_rpc_ffi::export!, and calls it through rpc-ffi/1's exports, read
+       into a generated function-pointer table (decision 33). It loads the library at run time; it builds no Rust. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Crossdock.Rpc\Crossdock.Rpc.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Crossdock.Rpc.Native.Tests" />
+  </ItemGroup>
+
+</Project>

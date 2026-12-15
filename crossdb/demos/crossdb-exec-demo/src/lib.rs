@@ -33,7 +33,7 @@ use crossdb_exec::exec::{Options, execute};
 use crossdb_exec::grant::QueryMemory;
 use crossdb_exec::progress::{OpStats, Progress, QueryStats};
 use crossdb_exec::sched::{ThreadWorkers, block_on};
-use crossdb_exec::source::{IndexRead, MemTable, MemTables, TableSource, Tables};
+use crossdb_exec::source::{IndexRead, MemTable, MemTables, RowId, TableSource, Tables};
 use crossdb_exec::spill::SpillDir;
 use crossdb_exec::{Batch, ExecError};
 use crossdb_ir::op::QName;
@@ -434,6 +434,9 @@ impl TableSource for Cancelling {
     }
     fn read(&self, read: &IndexRead, cols: &[usize]) -> Result<Vec<Batch>, ExecError> {
         self.inner.read(read, cols)
+    }
+    fn rows(&self, ids: &[RowId], cols: &[usize]) -> Result<Vec<Batch>, ExecError> {
+        self.inner.rows(ids, cols)
     }
 }
 

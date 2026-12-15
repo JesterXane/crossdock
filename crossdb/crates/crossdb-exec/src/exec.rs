@@ -38,7 +38,7 @@ use crate::progress::{Progress, QueryStats};
 use crate::sched::{ThreadWorkers, Workers};
 use crate::sort::{SortSpec, TopN, sort, top_n};
 use crate::sortagg::sorted_aggregate;
-use crate::source::{Changes, IndexRead, ROWID, RangeEnd, Row, RowId, TableSink, Tables};
+use crate::source::{Changes, IndexRead, ROWID, RangeEnd, Row, RowId, Seek, TableSink, Tables};
 use crate::spill::SpillDir;
 use crate::vector::{BatchBuilder, ColumnMeta};
 use crate::window::{Bound, Offset, WinFrame, WinFunc, WindowSpec, window};
@@ -92,7 +92,11 @@ struct Exec<'a> {
     /// The rows each running `RecursiveUnion` gives its `WorkTable` (the work columns, then the rows), innermost
     /// last.
     work: Mutex<Vec<(Vec<ColId>, Arc<Rows>)>>,
+    /// The graphs the plan reads (DB 18 decision 245), when it reads any.
+    graphs: Option<Arc<crate::graph::PlanGraphs>>,
 }
+
+mod graph;
 
 /// Runs every root of `plan`, in order.
 pub async fn execute(
@@ -113,6 +117,18 @@ pub async fn execute(
             at: None,
         });
     }
+    let mut env = env;
+    let graphs = if plan.graphs().is_empty() {
+        None
+    } else {
+        let g = Arc::new(crate::graph::PlanGraphs::new(
+            plan,
+            tables,
+            Arc::clone(&env.graph),
+        )?);
+        env.graph = g.clone();
+        Some(g)
+    };
     let shared = Shared {
         env: Arc::new(env),
         memory: opts.memory,
@@ -130,6 +146,7 @@ pub async fn execute(
         affected: Mutex::new(None),
         counts: opts.analyze,
         work: Mutex::new(Vec::new()),
+        graphs,
     };
     let cx = Cx {
         outer: Arc::new(Vec::new()),
@@ -383,7 +400,9 @@ impl<'a> Exec<'a> {
                         Ok(f)
                     }
                 }
-                PlanOp::ElementScan { .. } => Err(not_supported("a graph MATCH")),
+                PlanOp::ElementScan { .. } => Err(ExecError::internal(
+                    "an element scan outside its graph match",
+                )),
                 PlanOp::Logical(n) => self.logical(*n, &pn.inputs, cx).await,
             }
         })
@@ -463,22 +482,40 @@ impl<'a> Exec<'a> {
         table_types: &[Type],
         cx: &Cx<'_>,
     ) -> Result<Option<IndexRead>> {
+        let ir = self.ir;
+        let col_pos = |e: ExprId| match ir.expr(e) {
+            Expr::Col(c) => cols.iter().position(|x| x == c),
+            _ => None,
+        };
+        self.index_read_by(access, &col_pos, table_types, cx)
+    }
+
+    /// [`Exec::index_read`] with `col_pos` giving the table position an expression reads (a column, or a graph
+    /// element's property).
+    fn index_read_by(
+        &self,
+        access: &crossdb_opt::Access,
+        col_pos: &dyn Fn(ExprId) -> Option<usize>,
+        table_types: &[Type],
+        cx: &Cx<'_>,
+    ) -> Result<Option<IndexRead>> {
         if access.method == Method::IndexScan {
             return Ok(Some(IndexRead {
                 columns: access.index_columns.clone(),
                 index: access.index_columns.clone(),
                 equal: Vec::new(),
                 range: None,
+                name: None,
+                seeks: Vec::new(),
             }));
+        }
+        if let Some(d) = &access.doc {
+            return self.doc_read(access, d, col_pos, table_types, cx);
         }
         if access.method == Method::FullScan || access.seek_columns.is_empty() {
             return Ok(None);
         }
         let ir = self.ir;
-        let col_pos = |e: ExprId| match ir.expr(e) {
-            Expr::Col(c) => cols.iter().position(|x| x == c),
-            _ => None,
-        };
         // The known side's value, cast to the column's type when `exact` allows it.
         let known = |e: ExprId, col: usize, exact: bool| -> Option<Option<Value>> {
             let v = self.constant(e, cx).ok()?;
@@ -561,6 +598,8 @@ impl<'a> Exec<'a> {
                                 index: access.index_columns.clone(),
                                 equal: vec![None],
                                 range: None,
+                                name: None,
+                                seeks: Vec::new(),
                             }));
                         };
                         match f {
@@ -588,6 +627,178 @@ impl<'a> Exec<'a> {
             index: access.index_columns.clone(),
             equal,
             range,
+            name: None,
+            seeks: Vec::new(),
+        }))
+    }
+
+    /// The read of a path or inverted index (DB 18 decisions 280 to 282 and 287): equalities on its column parts,
+    /// then its document key part sought with the value of the conjunct the planner matched. `None` (a full scan,
+    /// which the filters above narrow) when a value can't be evaluated here or converted to the key's type.
+    ///
+    /// A `JSON_EXISTS` literal compares as JSON, so a path index's range on it is widened to include its ends (the
+    /// conversion to the key's type may round), and an inverted index seeks a number range in both the `DECIMAL`
+    /// and the `FLOAT64` key groups its leaves can be in. Every row the conjunct can be true for is read; the
+    /// `Filter` above decides.
+    fn doc_read(
+        &self,
+        access: &crossdb_opt::Access,
+        d: &crossdb_opt::DocSeek,
+        col_pos: &dyn Fn(ExprId) -> Option<usize>,
+        table_types: &[Type],
+        cx: &Cx<'_>,
+    ) -> Result<Option<IndexRead>> {
+        use crossdb_jsonpath::index::Op;
+        use crossdb_opt::DocValue;
+        use crossdb_types::document::Document;
+        let ir = self.ir;
+        let env = cx.shared.env.cast_env();
+        // The column parts: each an equality conjunct's known side, cast to the column's type.
+        let mut equal = Vec::with_capacity(access.seek_columns.len());
+        'cols: for &col in &access.seek_columns {
+            for &c in &access.predicate {
+                let Expr::Call {
+                    func: Func::Eq,
+                    args,
+                    ..
+                } = ir.expr(c)
+                else {
+                    continue;
+                };
+                let vals: Vec<ExprId> = args.iter().filter_map(Arg::expr).collect();
+                let [a, b] = vals.as_slice() else { continue };
+                let k = if col_pos(*a) == Some(col) {
+                    *b
+                } else if col_pos(*b) == Some(col) {
+                    *a
+                } else {
+                    continue;
+                };
+                let Ok(v) = self.constant(k, cx) else {
+                    return Ok(None);
+                };
+                let from = ir.expr_type(k);
+                let v = match v {
+                    Some(v) if from != table_types[col] => {
+                        match crate::eval::cast::cast(&v, &from, &table_types[col], &env) {
+                            Ok(v) => Some(v),
+                            Err(_) => return Ok(None),
+                        }
+                    }
+                    v => v,
+                };
+                equal.push(v);
+                continue 'cols;
+            }
+            return Ok(None);
+        }
+        let range = |op: Op, v: Value, widen: bool| -> (RangeEnd, RangeEnd) {
+            let end = |strict: bool| {
+                if strict && !widen {
+                    RangeEnd::Excluded(v.clone())
+                } else {
+                    RangeEnd::Included(v.clone())
+                }
+            };
+            match op {
+                Op::Lt => (RangeEnd::Unbounded, end(true)),
+                Op::Le | Op::Eq => (RangeEnd::Unbounded, end(false)),
+                Op::Gt => (end(true), RangeEnd::Unbounded),
+                Op::Ge => (end(false), RangeEnd::Unbounded),
+            }
+        };
+        let mut seeks = Vec::new();
+        if d.paths.is_empty() {
+            // A path index: the value converted to the key part's type, as its entries are.
+            let (v, widen) = match &d.value {
+                DocValue::Literal(lit) => match crate::eval::doc::from_doc(lit, &d.ty) {
+                    Ok(v) => (v, true),
+                    Err(_) => return Ok(None),
+                },
+                DocValue::Expr(e) => {
+                    let Ok(v) = self.constant(*e, cx) else {
+                        return Ok(None);
+                    };
+                    let from = ir.expr_type(*e);
+                    match v {
+                        Some(v) if from != d.ty => {
+                            match crate::eval::cast::cast(&v, &from, &d.ty, &env) {
+                                Ok(v) => (Some(v), d.op == Op::Eq),
+                                Err(_) => return Ok(None),
+                            }
+                        }
+                        v => (v, false),
+                    }
+                }
+            };
+            // A comparison with NULL is true for no row.
+            if let Some(v) = v {
+                if d.op == Op::Eq {
+                    let mut eq = equal.clone();
+                    eq.push(Some(v));
+                    seeks.push(Seek {
+                        equal: eq,
+                        range: None,
+                    });
+                } else {
+                    seeks.push(Seek {
+                        equal: equal.clone(),
+                        range: Some(range(d.op, v, widen)),
+                    });
+                }
+            }
+        } else {
+            let DocValue::Literal(lit) = &d.value else {
+                return Ok(None);
+            };
+            let Some(v) = crate::pathkey::leaf_value(lit).map_err(|e| match e {
+                crate::filter::FilterError::Exec(e) => e,
+                other => ExecError::internal(other.to_string()),
+            })?
+            else {
+                return Ok(None);
+            };
+            // A number range also covers the FLOAT64 group, where a leaf past 38 digits is. A literal past 38
+            // digits can't bound the DECIMAL group exactly, so that range is read in full.
+            let mut values = vec![(v, false)];
+            if d.op != Op::Eq
+                && let Document::Number(n) = lit
+                && let Value::Any(a) = &values[0].0
+            {
+                if a.ty == Type::Float64 {
+                    return Ok(None);
+                }
+                let f = n.to_text().parse::<f64>().unwrap_or(f64::NAN);
+                if let Ok(f) = crate::pathkey::any(Type::Float64, Value::Float64(f)) {
+                    values.push((f, true));
+                }
+            }
+            for p in &d.paths {
+                for (v, widen) in &values {
+                    let mut eq = equal.clone();
+                    eq.push(Some(Value::Text(p.clone())));
+                    if d.op == Op::Eq {
+                        eq.push(Some(v.clone()));
+                        seeks.push(Seek {
+                            equal: eq,
+                            range: None,
+                        });
+                    } else {
+                        seeks.push(Seek {
+                            equal: eq,
+                            range: Some(range(d.op, v.clone(), *widen)),
+                        });
+                    }
+                }
+            }
+        }
+        Ok(Some(IndexRead {
+            columns: Vec::new(),
+            index: Vec::new(),
+            equal: Vec::new(),
+            range: None,
+            name: access.index.clone(),
+            seeks,
         }))
     }
 
@@ -747,6 +958,9 @@ impl<'a> Exec<'a> {
                 self.recursive_union(n, *all, work, map, inputs, cx).await
             }
             Op::WorkTable { cols } => self.work_table(n, cols, cx),
+            Op::Match { .. } => self.graph_match(n, inputs, cx).await,
+            Op::Expand { .. } => self.expand(n, inputs, cx).await,
+            Op::PathSearch { .. } => self.path_search(n, inputs, cx).await,
             other => Err(not_supported(format!("the {} operator", other.name()))),
         }
     }
@@ -1057,7 +1271,10 @@ impl<'a> Exec<'a> {
         let def = sink.definition(table).ok_or_else(|| {
             ExecError::internal(format!("the table {} has no definition", table.0.join(".")))
         })?;
-        Ok((sink, TableRules::compile(table, &def)?))
+        Ok((
+            sink,
+            TableRules::compile(table, &def, &sink.json_schemas())?,
+        ))
     }
 
     /// A data change's input rows, with their layout and types.

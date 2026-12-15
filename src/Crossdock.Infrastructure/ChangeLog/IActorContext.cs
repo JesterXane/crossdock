@@ -26,6 +26,16 @@ public sealed class ActorContext : IActorContext
             CorrelationId = correlationId;
         }
     }
+
+    /// <summary>
+    /// Continues a correlation that started elsewhere, keeping the actor: what an incoming call with a correlation ID
+    /// and no actor sets (ARCH 8, decision 13).
+    /// </summary>
+    public void SetCorrelationId(string correlationId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(correlationId);
+        CorrelationId = correlationId;
+    }
 }
 
 /// <summary>Actor names used by the system itself.</summary>

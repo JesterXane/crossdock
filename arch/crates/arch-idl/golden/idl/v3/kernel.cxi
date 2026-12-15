@@ -1,0 +1,20 @@
+/// The Kernel's shared types, as the wiki example uses them.
+@owner(team: "crossdock-core")
+package kernel 1.0.0;
+
+/// An amount in one currency.
+record Money {
+  1: amount: decimal(18, 4);
+  2: currency_code: text;
+}
+
+/// One page of a listing.
+record Page<T> {
+  1: items: list<T>;
+  2: next_cursor: text?;
+}
+
+/// The key that makes a command idempotent.
+record IdempotencyKey {
+  1: value: uuid;
+}

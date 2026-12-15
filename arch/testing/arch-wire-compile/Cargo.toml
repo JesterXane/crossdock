@@ -1,0 +1,33 @@
+[package]
+name = "arch-wire-compile"
+description = "Compiles the wire code generated from the rpc/v1 golden sample.cxi and runs every rpc/v1 golden file through it (ARCH 7, JAM-674; decision 32)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "test"
+
+[lib]
+doctest = false
+
+[dependencies]
+arch-json = { path = "../../crates/arch-json" }
+arch-wire = { path = "../../crates/arch-wire" }
+crossdb-types = { path = "../../../crossdb/crates/crossdb-types" }
+contract-kernel = { package = "arch-wire-compile-kernel", path = "../arch-wire-compile-kernel" }
+contract-kernel-wire = { package = "arch-wire-compile-kernel-wire", path = "../arch-wire-compile-kernel-wire" }
+contract-sample = { package = "arch-wire-compile-sample", path = "../arch-wire-compile-sample" }
+
+[dev-dependencies]
+# The rpc-ffi/1 exports, called directly in tests/ffi.rs (ARCH 8).
+arch-rpc-ffi = { path = "../../crates/arch-rpc-ffi" }
+# rpc-ffi/1's snapshot compatibility check, tests/ffi_golden.rs (ARCH 8).
+crossdb-abigen = { path = "../../../crossdb/testing/crossdb-abigen" }
+arch-http = { path = "../../crates/arch-http" }
+arch-rpc = { path = "../../crates/arch-rpc" }
+crossdb-rt = { path = "../../../crossdb/crates/crossdb-rt" }
+arch-idl = { path = "../../crates/arch-idl" }
+arch-wire-ref = { path = "../arch-wire-ref" }
