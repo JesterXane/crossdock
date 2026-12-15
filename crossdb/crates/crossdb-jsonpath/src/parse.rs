@@ -6,12 +6,12 @@
 //! variables, and lower-case keywords. The grammar is `jsonpath_gram.y`'s without PostgreSQL's extensions: no `.**`,
 //! no string methods, no predicate as a whole path, no comments.
 
+use std::any::Any;
 use std::sync::Arc;
 
 use super::num::BigDec;
 use super::template::Template;
-use crate::error::{ExecError, Result};
-use crate::regex::Regex;
+use crate::{PathError, Result};
 
 /// The deepest nesting a path may have (parentheses, filters, subscripts), against stack exhaustion.
 pub const MAX_DEPTH: usize = 200;
@@ -88,7 +88,7 @@ pub enum Pred {
     IsUnknown(Box<Pred>),
     Exists(Box<Expr>),
     Cmp(Cmp, Box<Expr>, Box<Expr>),
-    LikeRegex(Box<Expr>, Arc<Regex>),
+    LikeRegex(Box<Expr>, Arc<LikeRegex>),
     StartsWith(Box<Expr>, Box<Expr>),
 }
 
@@ -144,10 +144,43 @@ impl Method {
     }
 }
 
-/// Parses path text.
+/// A `like_regex` predicate's pattern and flags, as written, and the regex the parser's caller compiled from them.
+/// The regex engine is the executor's, so this crate holds what it compiled as `Any` (decision 283).
+#[derive(Clone)]
+pub struct LikeRegex {
+    pub pattern: String,
+    pub flags: String,
+    /// What [`parse_with`]'s compiler returned; `None` from [`parse`], which only checks the path's syntax.
+    pub compiled: Option<Arc<dyn Any + Send + Sync>>,
+}
+
+impl std::fmt::Debug for LikeRegex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LikeRegex")
+            .field("pattern", &self.pattern)
+            .field("flags", &self.flags)
+            .field("compiled", &self.compiled.is_some())
+            .finish()
+    }
+}
+
+/// Compiles a `like_regex` pattern with its flags: the executor's regex engine.
+pub type RegexCompiler<'a> = &'a dyn Fn(&str, &str) -> Result<Arc<dyn Any + Send + Sync>>;
+
+/// Parses path text. A `like_regex` predicate keeps its pattern and flags uncompiled.
 pub fn parse(text: &str) -> Result<Path> {
+    parse_inner(text, None)
+}
+
+/// Parses path text, compiling each `like_regex` pattern with `compile`: a pattern it refuses refuses the path.
+pub fn parse_with(text: &str, compile: RegexCompiler<'_>) -> Result<Path> {
+    parse_inner(text, Some(compile))
+}
+
+fn parse_inner(text: &str, compile: Option<RegexCompiler<'_>>) -> Result<Path> {
     let toks = lex(text)?;
     let mut p = Parser {
+        compile,
         toks,
         at: 0,
         depth: 0,
@@ -170,8 +203,8 @@ pub fn parse(text: &str) -> Result<Path> {
     Ok(Path { strict, expr })
 }
 
-fn err(msg: impl Into<String>) -> ExecError {
-    ExecError::json_path_invalid(format!("invalid SQL/JSON path: {}", msg.into()))
+fn err(msg: impl Into<String>) -> PathError {
+    PathError::json_path_invalid(format!("invalid SQL/JSON path: {}", msg.into()))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -485,7 +518,8 @@ fn word(cs: &[char]) -> Result<(String, usize)> {
     Ok((s, i))
 }
 
-struct Parser {
+struct Parser<'c> {
+    compile: Option<RegexCompiler<'c>>,
     toks: Vec<Tok>,
     at: usize,
     depth: usize,
@@ -515,7 +549,7 @@ const METHODS: &[&str] = &[
     "timestamp_tz",
 ];
 
-impl Parser {
+impl Parser<'_> {
     fn peek(&self) -> &Tok {
         &self.toks[self.at]
     }
@@ -554,7 +588,7 @@ impl Parser {
         }
     }
 
-    fn unexpected(&self) -> ExecError {
+    fn unexpected(&self) -> PathError {
         match self.peek() {
             Tok::End => err("syntax error at end of path"),
             Tok::Word(w) => err(format!("syntax error at or near \"{w}\"")),
@@ -932,8 +966,18 @@ impl Parser {
             } else {
                 String::new()
             };
-            let r = Regex::xquery(&pattern, &flags).map_err(|e| err(e.message))?;
-            return Ok(Pred::LikeRegex(Box::new(l), Arc::new(r)));
+            let compiled = match self.compile {
+                Some(c) => Some(c(&pattern, &flags)?),
+                None => None,
+            };
+            return Ok(Pred::LikeRegex(
+                Box::new(l),
+                Arc::new(LikeRegex {
+                    pattern,
+                    flags,
+                    compiled,
+                }),
+            ));
         }
         Err(self.unexpected())
     }
@@ -1046,8 +1090,6 @@ mod tests {
         bad("\"\\u00\"");
         bad("\"\\u0000\"");
         bad("\"\\uDE00\"");
-        bad("$ ? (@ like_regex \"(\")");
-        bad("$ ? (@ like_regex \"a\" flag \"z\")");
         bad("$.datetime(\"HH24xMI\")");
         bad("$ /* comment */");
         bad("STRICT $");

@@ -881,6 +881,8 @@ pub enum Op {
         if_not_exists: bool,
         include: Vec<String>,
         filter: Option<String>,
+        /// `CREATE INVERTED INDEX` (DB 18): `keys` is the one document column.
+        inverted: bool,
     },
     CreatePropertyGraph {
         name: QName,

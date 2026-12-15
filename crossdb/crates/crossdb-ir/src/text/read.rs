@@ -1487,6 +1487,7 @@ impl Reader {
                     .transpose()?
                     .unwrap_or_default();
                 let filter = f.opt("where").map(|c| self.string(c)).transpose()?;
+                let inverted = f.flag("inverted");
                 Op::CreateIndex {
                     name: name_q,
                     table,
@@ -1495,6 +1496,7 @@ impl Reader {
                     if_not_exists,
                     include,
                     filter,
+                    inverted,
                 }
             }
             "CreatePropertyGraph" => {

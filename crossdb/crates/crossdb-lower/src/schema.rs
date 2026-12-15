@@ -94,6 +94,7 @@ impl Lowerer<'_> {
                     if_not_exists: *if_not_exists,
                     include: vec![],
                     filter: None,
+                    inverted: matches!(index.kind, crossdb_catalog::IndexKind::Inverted { .. }),
                 },
                 vec![],
             ),

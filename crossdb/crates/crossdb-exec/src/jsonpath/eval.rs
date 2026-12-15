@@ -619,16 +619,23 @@ where
                     _ => Tri::U,
                 }
             }),
-            Pred::LikeRegex(l, re) => self.predicate(l, None, f, |a, _| match a.json() {
-                Some(Document::String(s)) => {
-                    if re.is_match(s) {
-                        Tri::T
-                    } else {
-                        Tri::F
+            Pred::LikeRegex(l, re) => {
+                // Every path the executor evaluates comes from its own `parse`, which compiles each pattern; an
+                // uncompiled one is unknown, as an error inside a predicate is.
+                let Some(re) = super::parse::regex(re) else {
+                    return Tri::U;
+                };
+                self.predicate(l, None, f, |a, _| match a.json() {
+                    Some(Document::String(s)) => {
+                        if re.is_match(s) {
+                            Tri::T
+                        } else {
+                            Tri::F
+                        }
                     }
-                }
-                _ => Tri::U,
-            }),
+                    _ => Tri::U,
+                })
+            }
         }
     }
 

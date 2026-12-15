@@ -346,6 +346,7 @@ mod tests {
             table: Name::simple("orders"),
             unique: true,
             columns: vec![(0, true)],
+            kind: crate::object::IndexKind::Columns,
         };
         c.create_index(ix.clone()).unwrap();
         assert_eq!(

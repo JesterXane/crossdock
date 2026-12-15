@@ -25,3 +25,4 @@ plan-01.cqc len=1735 xxh64=229b1583782112cb
 match-03.cqc len=1723 xxh64=91b5c06ccdd2d8f7
 ddl-04.cqc len=2387 xxh64=90777237d74a664b
 ddl-05.cqc len=3968 xxh64=225158cd10814784
+ddl-06.cqc len=2189 xxh64=e55662df17b9ed40

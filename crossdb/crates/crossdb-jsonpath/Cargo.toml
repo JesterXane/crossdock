@@ -1,0 +1,15 @@
+[package]
+name = "crossdb-jsonpath"
+description = "CrossDB query: the SQL/JSON path parser, its numbers and datetime templates (DB 41; moved out of crossdb-exec in DB 18, decision 283)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "query"
+
+[dependencies]
+# JSON numbers, documents, datetime types and values (DB 23). Platform layer.
+crossdb-types = { path = "../crossdb-types" }

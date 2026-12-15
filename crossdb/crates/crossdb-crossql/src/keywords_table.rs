@@ -174,6 +174,7 @@ pub enum Kw {
     Intersect,
     Interval,
     Into,
+    Inverted,
     Is,
     Isolation,
     Join,
@@ -393,7 +394,7 @@ pub enum Kw {
 }
 
 /// The number of keywords.
-pub const COUNT: usize = 385;
+pub const COUNT: usize = 386;
 
 /// The keywords in [`Kw`] order: text and whether the word is reserved.
 pub(crate) const TABLE: [(&str, Kw, bool); COUNT] = [
@@ -566,6 +567,7 @@ pub(crate) const TABLE: [(&str, Kw, bool); COUNT] = [
     ("INTERSECT", Kw::Intersect, true),
     ("INTERVAL", Kw::Interval, true),
     ("INTO", Kw::Into, false),
+    ("INVERTED", Kw::Inverted, false),
     ("IS", Kw::Is, true),
     ("ISOLATION", Kw::Isolation, false),
     ("JOIN", Kw::Join, true),

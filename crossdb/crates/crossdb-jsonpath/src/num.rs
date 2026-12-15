@@ -8,7 +8,7 @@ use std::cmp::Ordering;
 
 use crossdb_types::document::JsonNumber;
 
-use crate::error::{ExecError, Result};
+use crate::{PathError, Result};
 
 /// The largest scale a quotient gets (PostgreSQL's `NUMERIC_MAX_DISPLAY_SCALE`, 1000).
 pub const MAX_DIV_SCALE: i64 = 1000;
@@ -160,7 +160,7 @@ impl BigDec {
 
     fn check(r: BigDec) -> Result<BigDec> {
         if r.digits.len() > MAX_DIGITS {
-            return Err(ExecError::out_of_range(
+            return Err(PathError::out_of_range(
                 "an SQL/JSON path number has too many digits",
             ));
         }
@@ -176,7 +176,7 @@ impl BigDec {
         }
         let exp = self.exp.min(o.exp);
         if (self.exp - exp).max(o.exp - exp) as usize > MAX_DIGITS {
-            return Err(ExecError::out_of_range(
+            return Err(PathError::out_of_range(
                 "an SQL/JSON path number has too many digits",
             ));
         }
@@ -200,7 +200,7 @@ impl BigDec {
             return Ok(BigDec::zero());
         }
         if self.digits.len() + o.digits.len() > MAX_DIGITS {
-            return Err(ExecError::out_of_range(
+            return Err(PathError::out_of_range(
                 "an SQL/JSON path number has too many digits",
             ));
         }
@@ -239,7 +239,7 @@ impl BigDec {
     /// self ÷ o with PostgreSQL's `select_div_scale` (decision 46), rounded half away from zero.
     pub fn div(&self, o: &BigDec) -> Result<BigDec> {
         if o.is_zero() {
-            return Err(ExecError::division_by_zero("division by zero"));
+            return Err(PathError::division_by_zero("division by zero"));
         }
         let (w1, f1) = self.weight();
         let (w2, f2) = o.weight();
@@ -257,7 +257,7 @@ impl BigDec {
     /// self ÷ o rounded half away from zero to `scale` digits after the point.
     pub fn div_scaled(&self, o: &BigDec, scale: i64) -> Result<BigDec> {
         if o.is_zero() {
-            return Err(ExecError::division_by_zero("division by zero"));
+            return Err(PathError::division_by_zero("division by zero"));
         }
         if self.is_zero() {
             return Ok(BigDec::zero());
@@ -266,7 +266,7 @@ impl BigDec {
         let k = self.exp + scale - o.exp;
         let (num, den) = if k >= 0 {
             if k as usize > MAX_DIGITS {
-                return Err(ExecError::out_of_range(
+                return Err(PathError::out_of_range(
                     "an SQL/JSON path quotient has too many digits",
                 ));
             }
@@ -288,7 +288,7 @@ impl BigDec {
     /// The remainder of truncating division; it takes the dividend's sign (PostgreSQL's `numeric` `%`).
     pub fn rem(&self, o: &BigDec) -> Result<BigDec> {
         if o.is_zero() {
-            return Err(ExecError::division_by_zero("division by zero"));
+            return Err(PathError::division_by_zero("division by zero"));
         }
         if self.is_zero() {
             return Ok(BigDec::zero());

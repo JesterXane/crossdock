@@ -1336,10 +1336,27 @@ pub enum Rule5Declaration {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateIndex {
     pub unique: bool,
+    /// `CREATE INVERTED INDEX` (DB 18): one key part, a column with no path and no direction.
+    pub inverted: bool,
     pub if_not_exists: bool,
     pub name: Ident,
     pub table: Name,
-    pub columns: Vec<(Ident, Option<bool>)>,
+    pub columns: Vec<IndexKeyPart>,
+}
+
+/// One key part of `CREATE INDEX`: a column, or the values a path finds in one (DB 18), and its direction.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IndexKeyPart {
+    pub column: Ident,
+    pub path: Option<IndexPath>,
+    pub asc: Option<bool>,
+}
+
+/// `PATH '<SQL/JSON path>' AS <type>`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IndexPath {
+    pub path: Literal,
+    pub ty: Id<Type>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

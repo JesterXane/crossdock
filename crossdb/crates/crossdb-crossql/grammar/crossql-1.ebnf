@@ -303,6 +303,7 @@ TruncateStatement ::= 'TRUNCATE' 'TABLE'? Name
 CreateStatement ::= 'CREATE' ( TemporaryWord? 'TABLE' IfNotExists? Name '(' TableElement (',' TableElement)* ')' TableOptions? OnCommit?
                              | 'UNIQUE' 'INDEX' IndexRest
                              | 'INDEX' IndexRest
+                             | 'INVERTED' 'INDEX' InvertedIndexRest
                              | 'PROPERTY' 'GRAPH' ('TYPE' GraphTypeRest | (IfNotExists CatalogName | NewGraphName) (PropertyGraphTables | GqlGraphSpecification))
                              | 'GRAPH' ('TYPE' GraphTypeRest | (IfNotExists CatalogName | NewGraphName) GqlGraphSpecification)
                              | 'OR' 'REPLACE' ( TemporaryWord? 'TABLE' Name '(' TableElement (',' TableElement)* ')' TableOptions? OnCommit?
@@ -324,8 +325,14 @@ TableOption ::= Identifier '=' (Identifier | EXACT_NUMBER)
    named type needs quotes. TYPE is a name everywhere else. */
 NewGraphName ::= (Identifier - 'TYPE') ('.' Identifier)* | '/' Identifier ('/' Identifier)*
 IfExists ::= 'IF' 'EXISTS'
-IndexRest ::= IfNotExists? Identifier 'ON' Name '(' IndexColumn (',' IndexColumn)* ')'
+IndexRest ::= IfNotExists? Identifier 'ON' Name '(' IndexKeyPart (',' IndexKeyPart)* ')'
+IndexKeyPart ::= Identifier IndexPath? ('ASC' | 'DESC')?
 IndexColumn ::= Identifier ('ASC' | 'DESC')?
+/* A path key part (DB 18, JAM-745): one key column holding each value the SQL/JSON path finds in a DOCUMENT or JSON
+   column, converted to the type. An index has at most one; the binder checks that, the path and the type. */
+IndexPath ::= 'PATH' CHARACTER_STRING 'AS' Type
+/* An inverted index (DB 18, JAM-745) keys every leaf of one DOCUMENT or JSON column by its path and value. */
+InvertedIndexRest ::= IfNotExists? Identifier 'ON' Name '(' Identifier ')'
 
 TableElement ::= ColumnDefinition | TableConstraint
 ColumnDefinition ::= Identifier Type ColumnOption*
@@ -741,7 +748,7 @@ NonReservedWord ::= 'ABSENT' | 'ACTION' | 'ADD' | 'AFTER' | 'AGGREGATE' | 'ALLOW
                   | 'DESCENDANTS' | 'DESCENDING' | 'DESCRIBE' | 'DESTINATION' | 'DIALECT' | 'DIRECTED' | 'EDGES'
                   | 'ELEMENT' | 'ELEMENTS' | 'ELSEIF' | 'EMPTY' | 'ERROR' | 'EXCLUDE' | 'EXPLAIN' | 'EXPORT' | 'EXTEND'
                   | 'FIRST' | 'FOLLOWING' | 'FORBID' | 'FOREIGN' | 'FORK' | 'FORMAT' | 'FUNCTIONAL' | 'GENERATED' | 'GQL' | 'HOME_SCHEMA'
-                  | 'IDENTITY' | 'INCLUDE' | 'INCLUSIVE' | 'INDEX' | 'INTO' | 'ISOLATION' | 'KEEP' | 'LABELED'
+                  | 'IDENTITY' | 'INCLUDE' | 'INCLUSIVE' | 'INDEX' | 'INTO' | 'INVERTED' | 'ISOLATION' | 'KEEP' | 'LABELED'
                   | 'LARGE' | 'LAST' | 'LEVEL' | 'MATCHED' | 'MATCHES' | 'MATCH_RECOGNIZE' | 'MAX' | 'MERGE'
                   | 'MULTIVALUED' | 'NAME' | 'NAVIGATE' | 'NEXT' | 'NO' | 'NULLABLE' | 'OMIT' | 'ONLY' | 'ORDINALITY'
                   | 'OTHERS' | 'OTHERWISE' | 'OUTER' | 'OVER' | 'OVERWRITE' | 'PARAMETER' | 'PARAMETERS' | 'PASSING'

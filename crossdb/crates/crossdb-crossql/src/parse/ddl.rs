@@ -255,6 +255,11 @@ impl Parser<'_> {
                 self.bump();
                 Ok(StatementBody::CreateIndex(self.index_rest(false)?))
             }
+            Tok::Kw(Kw::Inverted) => {
+                self.bump();
+                self.expect_kw(Kw::Index)?;
+                Ok(StatementBody::CreateIndex(self.inverted_index_rest()?))
+            }
             Tok::Kw(Kw::Property | Kw::Graph) => {
                 let property = self.eat_kw(Kw::Property);
                 self.expect_kw(Kw::Graph)?;
@@ -787,8 +792,23 @@ impl Parser<'_> {
         self.expect_p(P::LParen)?;
         let mut columns = Vec::new();
         loop {
-            let c = self.ident()?;
-            columns.push((c, self.direction()));
+            let column = self.ident()?;
+            // `IndexPath ::= 'PATH' CHARACTER_STRING 'AS' Type`.
+            let path = if self.eat_kw(Kw::Path) {
+                let path = self.character_string()?;
+                self.expect_kw(Kw::As)?;
+                Some(IndexPath {
+                    path,
+                    ty: self.ty()?,
+                })
+            } else {
+                None
+            };
+            columns.push(IndexKeyPart {
+                column,
+                path,
+                asc: self.direction(),
+            });
             if !self.eat_p(P::Comma) {
                 break;
             }
@@ -796,10 +816,34 @@ impl Parser<'_> {
         self.expect_p(P::RParen)?;
         Ok(CreateIndex {
             unique,
+            inverted: false,
             if_not_exists,
             name,
             table,
             columns,
+        })
+    }
+
+    /// `InvertedIndexRest ::= IfNotExists? Identifier 'ON' Name '(' Identifier ')'`.
+    fn inverted_index_rest(&mut self) -> R<CreateIndex> {
+        let if_not_exists = self.if_not_exists_opt()?;
+        let name = self.ident()?;
+        self.expect_kw(Kw::On)?;
+        let table = self.name()?;
+        self.expect_p(P::LParen)?;
+        let column = self.ident()?;
+        self.expect_p(P::RParen)?;
+        Ok(CreateIndex {
+            unique: false,
+            inverted: true,
+            if_not_exists,
+            name,
+            table,
+            columns: vec![IndexKeyPart {
+                column,
+                path: None,
+                asc: None,
+            }],
         })
     }
 

@@ -193,8 +193,45 @@ pub struct Index {
     pub name: Name,
     pub table: Name,
     pub unique: bool,
-    /// Each key column and whether it is ascending.
+    /// Each key column and whether it is ascending. A path part is not among them: [`IndexKind::Path`] says where
+    /// it goes. An inverted index has none.
     pub columns: Vec<(usize, bool)>,
+    pub kind: IndexKind,
+}
+
+/// What an index's key holds (DB 18 decisions 278 and 279).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum IndexKind {
+    /// Only the columns.
+    #[default]
+    Columns,
+    /// The columns, and one key part of the values a SQL/JSON path finds in a document.
+    Path(PathPart),
+    /// An inverted index on one DOCUMENT or JSON column: each leaf of a document as `(path TEXT, value ANY)`
+    /// (decisions 205 to 209).
+    Inverted { column: usize },
+}
+
+/// `<column> PATH '<path>' AS <type>`: a key part of each value the path finds in the column, converted to the type
+/// (decisions 45 and 199 to 204).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathPart {
+    /// Its position among the key parts: 0 is before the first column.
+    pub at: usize,
+    /// The DOCUMENT or JSON column the path reads.
+    pub column: usize,
+    /// The path text as written.
+    pub path: String,
+    pub ty: Type,
+    pub asc: bool,
+}
+
+impl Index {
+    /// Whether every key part is a column, so the key columns are all there is to match (the planner's ordinary
+    /// access paths).
+    pub fn is_plain(&self) -> bool {
+        self.kind == IndexKind::Columns
+    }
 }
 
 /// A property of a label: its name, type, and the column it reads when it is one.

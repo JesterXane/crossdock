@@ -23,6 +23,7 @@ CQ-DDL-0008 2BP01 run document a column declares the JSON Schema: DROP JSON SCHE
 CQ-DDL-0009 42804 bind document JSON SCHEMA is only for a DOCUMENT or JSON column
 CQ-DDL-0010 42P16 bind relational a KEY_VALUE table has only its primary key and values: it needs a PRIMARY KEY, and takes no index, no UNIQUE constraint or business key beyond its key, and no part in a property graph
 CQ-DDL-0011 22023 bind relational an unknown or repeated table option, or an unknown MODEL: WITH takes MODEL = RELATIONAL or KEY_VALUE
+CQ-DDL-0012 42P16 bind document a path or inverted index needs a DOCUMENT or JSON column, at most one PATH part and a key-able type
 CQ-DIAL-0001 0A000 bind - this CrossQL version doesn't exist; DIALECT CROSSQL 1 is the only version
 CQ-DIAL-0002 0A000 bind - the T-SQL dialect isn't available yet (DB 50)
 CQ-DML-0001 42601 bind relational INSERT has a different number of values than target columns
@@ -60,7 +61,7 @@ CQ-HIER-0001 42804 bind hierarchy the operand isn't a HIERARCHY value
 CQ-HIER-0002 22023 run hierarchy MAX DEPTH is negative
 CQ-JSON-0001 22030 run document a JSON object would have a duplicate key WITH UNIQUE KEYS
 CQ-JSON-0002 22032 run document the text isn't valid JSON
-CQ-JSON-0003 42601 run document the SQL/JSON path text isn't valid
+CQ-JSON-0003 42601 bind document the SQL/JSON path text isn't valid
 CQ-JSON-0004 2203G run document a strict SQL/JSON path found an item of the wrong type, or its item method can't apply
 CQ-LEX-0001 42601 lex - the character string has no closing quote
 CQ-LEX-0002 42601 lex - the delimited identifier has no closing quote

@@ -18,7 +18,7 @@ use crossdb_types::time::{
 };
 use crossdb_types::value::Value;
 
-use crate::error::{ExecError, Result};
+use crate::{PathError, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 enum Mode {
@@ -263,12 +263,12 @@ pub struct Template {
     flags: u8,
 }
 
-fn bad_format(msg: impl Into<String>) -> ExecError {
-    ExecError::invalid_datetime(msg.into())
+fn bad_format(msg: impl Into<String>) -> PathError {
+    PathError::invalid_datetime(msg.into())
 }
 
-fn overflow(msg: impl Into<String>) -> ExecError {
-    ExecError::datetime_field(msg.into())
+fn overflow(msg: impl Into<String>) -> PathError {
+    PathError::datetime_field(msg.into())
 }
 
 impl Template {
@@ -333,7 +333,7 @@ impl Template {
                 continue;
             }
             if !"-./,':; ".contains(c) {
-                return Err(ExecError::json_path_invalid(format!(
+                return Err(PathError::json_path_invalid(format!(
                     "invalid datetime format separator: \"{c}\""
                 )));
             }

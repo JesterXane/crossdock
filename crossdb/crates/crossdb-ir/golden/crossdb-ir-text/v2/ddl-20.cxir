@@ -1,0 +1,4 @@
+crossdb-ir-text 2
+%1 = CreateIndex name(pim.order_doc) table(pim.orders) keys('doc') inverted
+  {card: 0..0}
+return %1

@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use crossdb_catalog::{
-    Check, Column as CatColumn, ElementTable, Endpoint, ForeignKey, Generated, Ident, Index, Key,
-    Label, Name, Property, PropertyGraph, QueryPath, Table, TableModel,
+    Check, Column as CatColumn, ElementTable, Endpoint, ForeignKey, Generated, Ident, Index,
+    IndexKind, Key, Label, Name, PathPart, Property, PropertyGraph, QueryPath, Table, TableModel,
 };
 use crossdb_crossql::ast::{self, ColumnConstraint, ColumnOption, TableConstraintKind};
 use crossdb_crossql::keywords::Kw;
@@ -1099,8 +1099,48 @@ impl Binder<'_> {
         let t = self.table_named(&c.table)?;
         self.not_key_value(&t, c.table.span, "takes no index")?;
         let mut columns = Vec::new();
-        for (n, asc) in &c.columns {
-            columns.push((self.table_column(&t, n)?, asc.unwrap_or(true)));
+        let mut kind = IndexKind::Columns;
+        for (at, k) in c.columns.iter().enumerate() {
+            let col = self.table_column(&t, &k.column)?;
+            let asc = k.asc.unwrap_or(true);
+            if c.inverted {
+                self.document_column(&t, col, k.column.span, "an inverted index")?;
+                kind = IndexKind::Inverted { column: col };
+                continue;
+            }
+            let Some(p) = &k.path else {
+                columns.push((col, asc));
+                continue;
+            };
+            // Decisions 278, 284 and 285: a DOCUMENT or JSON column, one path part, a valid path, a key-able type.
+            let span = literal_span(&p.path);
+            self.document_column(&t, col, k.column.span, "a PATH key part")?;
+            if kind != IndexKind::Columns {
+                return Err(self.err(
+                    Code::Ddl0012,
+                    span,
+                    "an index has at most one PATH key part".to_owned(),
+                ));
+            }
+            let path = string_value(self.src, &p.path);
+            if let Err(e) = crossdb_jsonpath::parse::parse(&path) {
+                return Err(self.err(Code::Json0003, span, e.message));
+            }
+            let ty = self.ast_type(p.ty)?;
+            if !ty.is_keyable() {
+                return Err(self.err(
+                    Code::Ddl0012,
+                    span,
+                    format!("a PATH key part's type must be key-able, and {ty} isn't"),
+                ));
+            }
+            kind = IndexKind::Path(PathPart {
+                at,
+                column: col,
+                path,
+                ty,
+                asc,
+            });
         }
         let iname = Name::new(vec![ident(&c.name)]);
         if !c.if_not_exists && self.catalog.index(&iname).is_some() {
@@ -1122,12 +1162,13 @@ impl Binder<'_> {
                 table: t.name.clone(),
                 unique: c.unique,
                 columns,
+                kind,
             },
             if_not_exists: c.if_not_exists,
             keys: c
                 .columns
                 .iter()
-                .map(|(n, asc)| self.clause(Clause::IndexKey(n, *asc)))
+                .map(|k| self.clause(Clause::IndexKey(k)))
                 .collect(),
         })
     }
@@ -1704,6 +1745,22 @@ impl Binder<'_> {
                 }
             }
         })
+    }
+
+    /// Refuses a column that isn't DOCUMENT or JSON for a path or inverted index (decision 284).
+    fn document_column(&self, t: &Table, col: usize, span: Span, what: &str) -> Result<()> {
+        let ty = &t.columns[col].ty;
+        if matches!(ty, Type::Document | Type::Json) {
+            return Ok(());
+        }
+        Err(self.err(
+            Code::Ddl0012,
+            span,
+            format!(
+                "{what} reads a DOCUMENT or JSON column, and {} is {ty}",
+                t.columns[col].name
+            ),
+        ))
     }
 
     /// A column's `JSON SCHEMA '<$id>'` (DB 18 decision 227): only on a `DOCUMENT` or `JSON` column, and naming a

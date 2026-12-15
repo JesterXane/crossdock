@@ -40,6 +40,7 @@ codes! {
     Ddl0009 "CQ-DDL-0009" "42804" "document" "JSON SCHEMA is only for a DOCUMENT or JSON column";
     Ddl0010 "CQ-DDL-0010" "42P16" "relational" "a KEY_VALUE table has only its primary key and values: it needs a PRIMARY KEY, and takes no index, no UNIQUE constraint or business key beyond its key, and no part in a property graph";
     Ddl0011 "CQ-DDL-0011" "22023" "relational" "an unknown or repeated table option, or an unknown MODEL: WITH takes MODEL = RELATIONAL or KEY_VALUE";
+    Ddl0012 "CQ-DDL-0012" "42P16" "document" "a path or inverted index needs a DOCUMENT or JSON column, at most one PATH part and a key-able type";
     Dial0001 "CQ-DIAL-0001" "0A000" "-" "this CrossQL version doesn't exist; DIALECT CROSSQL 1 is the only version";
     Dial0002 "CQ-DIAL-0002" "0A000" "-" "the T-SQL dialect isn't available yet (DB 50)";
     Dml0001 "CQ-DML-0001" "42601" "relational" "INSERT has a different number of values than target columns";
@@ -55,6 +56,7 @@ codes! {
     Graph0008 "CQ-GRAPH-0008" "42601" "graph" "a graph quantifier's lower bound is greater than its upper bound";
     Graph0009 "CQ-GRAPH-0009" "42601" "graph" "an unbounded graph quantifier needs a search prefix (ANY, SHORTEST) or a restrictive path mode (TRAIL, ACYCLIC, SIMPLE)";
     Hier0001 "CQ-HIER-0001" "42804" "hierarchy" "the operand isn't a HIERARCHY value";
+    Json0003 "CQ-JSON-0003" "42601" "document" "the SQL/JSON path text isn't valid";
     Name0001 "CQ-NAME-0001" "42P01" "relational" "no table has this name";
     Name0002 "CQ-NAME-0002" "42703" "-" "no column has this name";
     Name0003 "CQ-NAME-0003" "42702" "-" "the column name matches more than one column";

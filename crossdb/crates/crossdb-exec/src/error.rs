@@ -20,6 +20,17 @@ impl fmt::Display for ExecError {
 
 impl std::error::Error for ExecError {}
 
+impl From<crossdb_jsonpath::PathError> for ExecError {
+    /// The path crate's codes are the catalogue's, so they carry over unchanged.
+    fn from(e: crossdb_jsonpath::PathError) -> ExecError {
+        ExecError {
+            code: e.code,
+            sqlstate: e.sqlstate,
+            message: e.message,
+        }
+    }
+}
+
 macro_rules! codes {
     ($( $(#[$m:meta])* $fn:ident = $code:literal, $state:literal; )+) => {
         impl ExecError {
@@ -148,14 +159,23 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/../crossdb-crossql/grammar/errors-1.txt"
         ));
-        for (code, state) in CODES.iter().filter(|(c, _)| *c != "XX000") {
+        // The path crate's codes reach callers as the executor's, so they are checked here too.
+        let all = CODES.iter().chain(crossdb_jsonpath::CODES.iter());
+        for (code, state) in all.filter(|(c, _)| *c != "XX000") {
             let line = cat
                 .lines()
                 .find(|l| l.split_whitespace().next() == Some(code))
                 .unwrap_or_else(|| panic!("{code} isn't in errors-1.txt"));
             let f: Vec<&str> = line.split_whitespace().collect();
             assert_eq!(f[1], *state, "{code}");
-            assert_eq!(f[2], "run", "{code}");
+            // CQ-JSON-0003 is caught at bind for an index's path (DB 18 decision 285) and still raised at run for a
+            // path given as a value; the catalogue lists one stage, the first.
+            let stage = if *code == "CQ-JSON-0003" {
+                "bind"
+            } else {
+                "run"
+            };
+            assert_eq!(f[2], stage, "{code}");
         }
     }
 }

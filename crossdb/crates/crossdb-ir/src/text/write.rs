@@ -1310,6 +1310,7 @@ impl Printer<'_> {
                 if_not_exists,
                 include,
                 filter,
+                inverted,
             } => {
                 parts.push(format!("name({name})"));
                 parts.push(format!("table({table})"));
@@ -1322,6 +1323,7 @@ impl Printer<'_> {
                 if let Some(w) = filter {
                     parts.push(format!("where({})", Self::squote(w)));
                 }
+                flag(&mut parts, *inverted, "inverted");
             }
             Op::CreatePropertyGraph {
                 name,
