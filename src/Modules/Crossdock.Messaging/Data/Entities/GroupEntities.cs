@@ -59,7 +59,7 @@ internal sealed class SubscriptionRetryPolicy
     public long InitialBackoffMs { get; set; }
 
     /// <summary>What the backoff is multiplied by after each further failed attempt (2).</summary>
-    public double BackoffMultiplier { get; set; }
+    public int BackoffMultiplier { get; set; }
 
     /// <summary>The cap on the backoff, in milliseconds (60,000).</summary>
     public long MaxBackoffMs { get; set; }

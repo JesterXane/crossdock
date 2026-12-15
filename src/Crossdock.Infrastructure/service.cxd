@@ -3,3 +3,7 @@ format: 1
 kind: library
 name: infrastructure
 owner: crossdock-core
+
+libraries:
+  - rpc
+  - topology

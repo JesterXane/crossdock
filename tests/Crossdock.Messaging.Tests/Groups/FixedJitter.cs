@@ -1,28 +1,27 @@
-using Crossdock.Messaging.Groups.Retries;
+using Crossdock.Resilience;
 
 namespace Crossdock.Messaging.Tests;
 
-/// <summary>A retry jitter that always returns the same fraction: 0 waits nothing, just under 1 waits the whole backoff.</summary>
-internal sealed class FixedJitter(double fraction) : IRetryJitter
+/// <summary>A jitter source that always draws the same end of its range: the low end waits nothing, the high end the whole backoff.</summary>
+internal sealed class FixedJitter(bool high) : IJitterSource
 {
     /// <summary>No wait: a failed message is delivered again at once.</summary>
-    public static FixedJitter None { get; } = new(0);
+    public static FixedJitter None { get; } = new(false);
 
     /// <summary>The whole backoff: 1, 2, 4, 8 s with the default policy.</summary>
-    public static FixedJitter Full { get; } = new(Math.BitDecrement(1.0));
+    public static FixedJitter Full { get; } = new(true);
 
-    public double NextDouble() => fraction;
+    public ulong InRange(ulong low, ulong high1) => high ? high1 : low;
 }
 
-/// <summary>A seeded random jitter that records every fraction it returned.</summary>
-internal sealed class SeededJitter(int seed) : IRetryJitter
+/// <summary>The shared jitter generator (Xoshiro256**), seeded, drawn from under a lock.</summary>
+internal sealed class SeededJitter(ulong seed) : IJitterSource
 {
-    private readonly Random _random = new(seed);
-    private readonly Lock _lock = new();
+    private readonly Xoshiro256StarStar _random = Xoshiro256StarStar.FromSeed(seed);
 
-    public double NextDouble()
+    public ulong InRange(ulong low, ulong high)
     {
-        lock (_lock)
-            return _random.NextDouble();
+        lock (_random)
+            return _random.InRange(low, high);
     }
 }

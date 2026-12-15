@@ -132,6 +132,11 @@ impl ProblemDetails {
 
     /// The canonical text: type, title, status, detail (if any), code.
     pub fn to_text(&self) -> String {
+        self.to_value().to_text()
+    }
+
+    /// The object, members in the canonical order.
+    pub fn to_value(&self) -> Value {
         let mut m = vec![
             ("type".to_string(), Value::str(self.type_uri())),
             ("title".to_string(), Value::str(&self.title)),
@@ -141,7 +146,7 @@ impl ProblemDetails {
             m.push(("detail".into(), Value::str(d)));
         }
         m.push(("code".into(), Value::str(&self.code)));
-        Value::Object(m).to_text()
+        Value::Object(m)
     }
 
     /// Reads a problem details body. Unknown members are ignored (RFC 9457 §3.2).

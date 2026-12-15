@@ -221,9 +221,14 @@ jobs:
       - name: Format
         run: cargo fmt --all --check
 
-      # DB 27 (JAM-754): crossdb.h, the Rust abi.rs and the C# CrossDbNative.g.cs match crossdb.abi.
-      - name: C ABI generated files match crossdb.abi
-        run: cargo run -p crossdb-abigen --locked -- check
+      # DB 27 (JAM-754): crossdb.h, the Rust abi.rs and the C# CrossDbNative.g.cs match crossdb.abi. ARCH 8 (JAM-675,
+      # decision 29): archrpc.h, arch-rpc-ffi's abi.rs and the C# ArchRpcNative.g.cs match arch-rpc-ffi's archrpc.abi.
+      # ARCH 9 (JAM-676): archtopo.h, arch-topology-ffi's abi.rs and the C# ArchTopoNative.g.cs match archtopo.abi.
+      - name: C ABI generated files match crossdb.abi, archrpc.abi and archtopo.abi
+        run: |
+          cargo run -p crossdb-abigen --locked -- check
+          cargo run -p crossdb-abigen --locked -- check archrpc
+          cargo run -p crossdb-abigen --locked -- check archtopo
 
       # nfs-kernel-server is a CrossDB test-only tool (CLAUDE.md rule 12): it exports a folder of this runner over
       # NFS to 127.0.0.1, and the runner mounts it back. Nothing here ships.

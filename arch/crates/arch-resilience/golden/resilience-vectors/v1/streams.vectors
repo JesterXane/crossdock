@@ -1,0 +1,24 @@
+# A stream is retried before its first message; after it the breaker has a success, the attempt timeout stops and an end is the call's end.
+resilience-vectors: 1
+policy: timeout
+seed: 20
+
+0 start a stream
+  attempt a 1
+10 end a 1 UNAVAILABLE
+  wait a 7
+30 tick
+  attempt a 2
+40 message a 2
+200 end a 2 OK
+  done a OK
+201 start b stream
+  attempt b 1
+210 message b 1
+220 end b 1 UNAVAILABLE
+  done b UNAVAILABLE
+300 start c stream
+  attempt c 1
+350 tick
+  timeout c 1
+  done c DEADLINE_EXCEEDED

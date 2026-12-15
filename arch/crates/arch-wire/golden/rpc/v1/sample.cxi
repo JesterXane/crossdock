@@ -1,0 +1,125 @@
+/// The contract of the rpc/v1 golden files (ARCH 7, JAM-674; wiki ARCH-RPC-Format, "Golden files"): every IDL
+/// type, list, map, optional, enum, generic and nested record, and a service with each method form.
+@owner(team: "crossdock-core")
+package sample 1.0.0;
+
+use kernel.{IdempotencyKey, Money, Page};
+
+/// Every scalar type, and an enum.
+record Scalars {
+  1: flag: boolean;
+  2: tiny: int8;
+  3: small: int16;
+  4: medium: int32;
+  5: large: int64;
+  6: utiny: uint8;
+  7: usmall: uint16;
+  8: umedium: uint32;
+  9: ularge: uint64;
+  10: single: float32;
+  11: double: float64;
+  12: price: decimal(9, 2);
+  13: wide: decimal(28, 4);
+  14: name: text;
+  15: blob: binary;
+  16: id: uuid;
+  17: day: date;
+  18: clock: time;
+  19: at: instant;
+  20: wait: duration;
+  21: kind: Kind;
+}
+
+/// Optional fields of each kind.
+record Optionals {
+  1: flag: boolean?;
+  2: count: int32?;
+  3: name: text?;
+  4: kind: Kind?;
+  5: money: Money?;
+  6: tags: list<text>?;
+  7: scores: map<text, int32>?;
+  8: price: decimal(9, 2)?;
+}
+
+/// Lists and maps of each kind.
+record Collections {
+  1: numbers: list<int32>;
+  2: names: list<text>;
+  3: maybe: list<int32?>;
+  4: grid: list<list<int32>>;
+  5: by_name: map<text, int64>;
+  6: by_id: map<uuid, Money>;
+  7: by_day: map<date, list<text>>;
+  8: flags: map<boolean, int8>;
+  9: tables: list<map<int32, text>>;
+  10: notes: map<int32, text?>;
+  11: kinds: list<Kind>;
+  12: doubles: list<float64>;
+  13: singles: list<float32>;
+  14: wides: list<decimal(28, 0)>;
+  15: blobs: list<binary>;
+  16: maybe_kinds: list<Kind?>;
+}
+
+/// A record that contains itself, for the depth limit.
+record Tree {
+  1: name: text;
+  2: children: list<Tree>;
+}
+
+/// A generic record of this package.
+record Pair<A, B> {
+  1: first: A;
+  2: second: B;
+}
+
+/// Generic records with their type arguments.
+record Holder {
+  1: page: Page<Money>;
+  2: pair: Pair<int32?, list<text>>;
+  3: maybe_page: Page<int32?>?;
+}
+
+/// A record with no fields.
+record Empty {
+}
+
+enum Kind {
+  1: stock;
+  2: labor;
+}
+
+/// Why a call failed.
+record CatalogError {
+  1: reason: text;
+}
+
+/// Each method form.
+service Catalog {
+  /// `-> T ! E` with a record error.
+  get(1: id: uuid) -> Money ! CatalogError;
+
+  /// `-> T?`, with an optional parameter.
+  find(1: name: text, 2: limit: int32?) -> Money?;
+
+  /// A list result with an enum error.
+  names() -> list<text> ! Kind;
+
+  /// A scalar result.
+  count(1: tags: list<text>) -> int64;
+
+  @command
+  put(1: key: IdempotencyKey, 2: money: Money) -> Money ! CatalogError;
+
+  /// Server streaming.
+  watch(1: name: text) -> stream Money;
+
+  /// Server streaming that can fail before its items: a head message first (decision 36).
+  follow(1: name: text) -> stream Money ! CatalogError;
+
+  /// Client streaming.
+  upload(1: items: stream Money) -> int64;
+
+  ping() -> Empty;
+}

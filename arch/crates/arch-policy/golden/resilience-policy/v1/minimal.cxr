@@ -1,0 +1,5 @@
+format: 1
+
+policies:
+  - name: timeout-only
+    attempt-timeout: 200ms

@@ -288,6 +288,11 @@ pub type Handler = Rc<dyn Fn(Request) -> LocalBoxFuture<'static, Response>>;
 /// Builds the response for a [`ProtocolError`]; the chassis renders problem details.
 pub type ErrorRenderer = Rc<dyn Fn(&ProtocolError) -> Response>;
 
+/// A request's content limit from its method, path (without the query) and header fields: `Some(bytes)`, or `None`
+/// for no total limit (JAM-674 decision 43). The chassis gives RPC calls no total limit; their messages are limited
+/// one by one.
+pub type BodyLimit = Rc<dyn Fn(&str, &str, &Headers) -> Option<u64>>;
+
 /// A server's configuration.
 #[derive(Clone)]
 pub struct ServerConfig {
@@ -298,6 +303,8 @@ pub struct ServerConfig {
     pub wall_secs: Rc<dyn Fn() -> u64>,
     /// How long shutdown waits for connections to close (decision 20: 30 s).
     pub drain: Duration,
+    /// Each request's content limit; without it, every request has [`Limits::body_bytes`].
+    pub body_limit: Option<BodyLimit>,
 }
 
 impl ServerConfig {
@@ -311,6 +318,15 @@ impl ServerConfig {
             }),
             wall_secs,
             drain: Duration::from_secs(30),
+            body_limit: None,
+        }
+    }
+
+    /// The content limit of a request with this method, path and header fields; `u64::MAX` for none.
+    pub fn body_limit_for(&self, method: &str, path: &str, headers: &Headers) -> u64 {
+        match &self.body_limit {
+            None => self.limits.body_bytes,
+            Some(f) => f(method, path, headers).unwrap_or(u64::MAX),
         }
     }
 }

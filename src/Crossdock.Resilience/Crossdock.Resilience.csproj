@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- ARCH 13 (JAM-680): the C# twin of arch-resilience (wiki ARCH-Resilience-Policy-Format): the generated policies,
+       the sans-IO pipeline, Xoshiro256** jitter, the shared backoff and the Crossdock.Resilience meter. Transport
+       neutral (decision 30): Crossdock.Rpc, Crossdock.Eventing and Crossdock.Messaging reference it. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Crossdock.Resilience.Tests" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,6 @@
+format 3
+kind wire
+name pim-wire @3:7
+owner crossdock-core
+library pim-contracts @7:5
+context pim @4:10

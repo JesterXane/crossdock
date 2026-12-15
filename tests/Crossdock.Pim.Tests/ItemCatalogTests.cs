@@ -50,6 +50,7 @@ public class ItemCatalogTests : IAsyncLifetime
     }
 
     [Fact]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Crossdock.Rpc", "CXRPC001", Justification = "Pages through the catalog with its cursor: one call per page is how keyset paging works.")]
     public async Task Keyset_pages_return_all_20_items_once_in_Id_order()
     {
         var seen = new List<Item>();

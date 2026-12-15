@@ -1,0 +1,30 @@
+[package]
+name = "arch-topology-cli"
+description = "arch-topology: checks a topology manifest against the service descriptors and starts every unit and arch-router on this machine (ARCH 9, JAM-676; wiki ARCH-Topology-Format)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "checks"
+
+[lib]
+doctest = false
+
+[[bin]]
+name = "arch-topology"
+path = "src/main.rs"
+
+[dependencies]
+# The manifest reader and its checks (ARCH 9). Catalog layer.
+arch-topology = { path = "../../crates/arch-topology" }
+# The repository's descriptors and projects, for the descriptor checks and to find each unit's program (ARCH 1).
+arch-fitness = { path = "../arch-fitness" }
+arch-catalog-model = { path = "../../crates/arch-catalog-model" }
+# The HTTP/2 client of the readiness probe: every host serves h2c (decision 26). Foundation layer.
+arch-http = { path = "../../crates/arch-http" }
+crossdb-rt = { path = "../../../crossdb/crates/crossdb-rt" }
+# SIGTERM to the units on Linux, and the stop request (Ctrl+C) (DB 3, ARCH 4).
+crossdb-sys = { path = "../../../crossdb/crates/crossdb-sys" }

@@ -435,11 +435,14 @@ CoverageReport/
 # Local SQLite database files (ConnectionStrings:Crossdock), resolved against the app's content root
 crossdock.db
 crossdock.db-*
+**/crossdock.db
+**/crossdock.db-*
 design-time.db
 design-time.db-*
 
 # Messaging partition logs (Messaging:DataDirectory), resolved against the app's content root
 data/messaging/
+src/Hosts/*/data/
 
 # CrossDB build output (crossdb/ Cargo workspace)
 crossdb/target/
@@ -462,3 +465,7 @@ benchmarks/crossdb-unicode-rivals/build/
 # ARCH 59 (JAM-727): NIST's CAVP response files are pinned test data (crossdb/data/README.md), not MSBuild response
 # files, so the *.rsp rule above must not hide them.
 !crossdb/data/nist-cavp/**/*.rsp
+
+# ARCH 9 (JAM-676): what arch-topology up writes next to a manifest.
+topology/data/
+topology/logs/

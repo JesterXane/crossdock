@@ -249,7 +249,7 @@ fn list<'a>(headers: &'a Headers, name: &'a str) -> Vec<&'a [u8]> {
 }
 
 /// The request's framing, its `Host`, and whether it asks for 100-continue.
-pub(crate) fn framing(head: &Head, limits: &Limits) -> Result<Framing, ProtocolError> {
+pub(crate) fn framing(head: &Head, limit: u64) -> Result<Framing, ProtocolError> {
     let hosts: Vec<&[u8]> = head.headers.get_all("host").collect();
     if hosts.len() > 1 || hosts.first().is_some_and(|h| !valid_host(h)) {
         return Err(bad(
@@ -303,10 +303,8 @@ pub(crate) fn framing(head: &Head, limits: &Limits) -> Result<Framing, ProtocolE
             .ok()
             .and_then(|s| s.parse().ok())
             .ok_or_else(|| bad("Content-Length is invalid"))?;
-        if n > limits.body_bytes {
-            return Err(ProtocolError::PayloadTooLarge {
-                limit: limits.body_bytes,
-            });
+        if n > limit {
+            return Err(ProtocolError::PayloadTooLarge { limit });
         }
         return Ok(if n == 0 {
             Framing::None
@@ -723,7 +721,8 @@ pub(crate) async fn serve<R: Runtime>(
             }
         };
         reader.consume(used);
-        let framing = match framing(&head, limits) {
+        let body_limit = cfg.body_limit_for(&head.method, &head.path, &head.headers);
+        let framing = match framing(&head, body_limit) {
             Ok(f) => f,
             Err(e) => return answer_error(&rt, &mut reader, &writer, &cfg, &e).await,
         };
@@ -741,7 +740,7 @@ pub(crate) async fn serve<R: Runtime>(
             },
             chunk: Chunk::Size,
             received: 0,
-            limit: limits.body_bytes,
+            limit: body_limit,
             send_continue,
             final_sent: false,
             done: framing == Framing::None,
@@ -936,7 +935,7 @@ mod tests {
     #[test]
     fn framing_rules() {
         let l = Limits::default();
-        let f = |s: &str| framing(&ok(s), &l);
+        let f = |s: &str| framing(&ok(s), l.body_bytes);
         assert_eq!(
             f("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\n"),
             Ok(Framing::Length(5))

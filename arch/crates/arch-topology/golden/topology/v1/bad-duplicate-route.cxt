@@ -1,0 +1,13 @@
+format: 1
+name: t
+router:
+  listen: 127.0.0.1:8080
+units:
+  - service: a
+    listen: 127.0.0.1:1
+    routes:
+      - /api/a
+  - service: b
+    listen: 127.0.0.1:2
+    routes:
+      - /api/a

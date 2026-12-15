@@ -32,3 +32,13 @@ public sealed class CacheHintAttribute(int maxAgeSeconds) : Attribute
 public sealed class CommandAttribute : Attribute
 {
 }
+
+/// <summary>
+/// The IDL's <c>@batch</c> on a contract method (contract IDL format 3, ARCH 8): a unary method that takes a list or
+/// map, made to be called once for many items. The chatty-interface check (<c>Crossdock.Rpc.Analyzers</c>, CXRPC001)
+/// allows calls to it inside a loop. <c>arch-idlgen</c> writes it. Declarations only: no logic lives here.
+/// </summary>
+[AttributeUsage(AttributeTargets.Method, AllowMultiple = false, Inherited = true)]
+public sealed class BatchApiAttribute : Attribute
+{
+}

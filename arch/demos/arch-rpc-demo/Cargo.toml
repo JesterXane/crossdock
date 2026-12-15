@@ -1,0 +1,33 @@
+[package]
+name = "arch-rpc-demo"
+description = "The ARCH 7 visual demo: the internal RPC protocol between generated Rust and C# clients and servers, in binary and JSON, across contract versions, with streams, deadlines and cancellation (JAM-674)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "demo"
+
+[dependencies]
+arch-chassis = { path = "../../crates/arch-chassis" }
+arch-http = { path = "../../crates/arch-http" }
+arch-rpc = { path = "../../crates/arch-rpc" }
+arch-wire = { path = "../../crates/arch-wire" }
+crossdb-rt = { path = "../../../crossdb/crates/crossdb-rt" }
+crossdb-types = { path = "../../../crossdb/crates/crossdb-types" }
+# PIM's real contract and its generated wire package.
+contract-kernel = { path = "../../contracts/kernel" }
+contract-pim = { path = "../../contracts/pim" }
+contract-pim-wire = { path = "../../contracts/pim-wire" }
+# The golden sample contract, version 1.0.0 (sample.cxi) and 1.1.0 (sample-next.cxi).
+sample-kernel = { package = "arch-wire-compile-kernel", path = "../../testing/arch-wire-compile-kernel" }
+sample-v1 = { package = "arch-wire-compile-sample", path = "../../testing/arch-wire-compile-sample" }
+sample-v1-wire = { package = "arch-wire-compile", path = "../../testing/arch-wire-compile" }
+sample-v2 = { package = "arch-wire-compile-sample-next", path = "../../testing/arch-wire-compile-sample-next" }
+sample-v2-wire = { package = "arch-wire-compile-next", path = "../../testing/arch-wire-compile-next" }
+
+[dev-dependencies]
+# tests/contracts.rs: every Kernel type through its generated wire package.
+contract-kernel-wire = { path = "../../contracts/kernel-wire" }

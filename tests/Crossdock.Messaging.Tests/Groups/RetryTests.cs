@@ -27,12 +27,12 @@ public sealed class RetryTests : IAsyncLifetime
     {
         var policy = RetryPolicy.Default;
 
-        Assert.Equal((5, 1_000L, 2.0, 60_000L), (policy.MaxAttempts, policy.InitialBackoffMs, policy.BackoffMultiplier, policy.MaxBackoffMs));
+        Assert.Equal((5, 1_000L, 200, 60_000L), (policy.MaxAttempts, policy.InitialBackoffMs, policy.BackoffMultiplier, policy.MaxBackoffMs));
         Assert.Equal(
             [1_000L, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000, 60_000],
             Enumerable.Range(1, 9).Select(policy.BackoffMs));
         Assert.Equal(60_000, policy.BackoffMs(10_000)); // no overflow far past the cap
-        Assert.Equal(3_000, (policy with { BackoffMultiplier = 1, InitialBackoffMs = 3_000 }).BackoffMs(7));
+        Assert.Equal(3_000, (policy with { BackoffMultiplier = 100, InitialBackoffMs = 3_000 }).BackoffMs(7));
     }
 
     [Fact]
@@ -61,12 +61,12 @@ public sealed class RetryTests : IAsyncLifetime
         Assert.Single((RetryPolicy.Default with { MaxAttempts = 0 }).Validate());
         Assert.Single((RetryPolicy.Default with { MaxAttempts = 1_001 }).Validate());
         Assert.Single((RetryPolicy.Default with { InitialBackoffMs = -1 }).Validate());
-        Assert.Single((RetryPolicy.Default with { BackoffMultiplier = 0.5 }).Validate());
-        Assert.Single((RetryPolicy.Default with { BackoffMultiplier = 10.5 }).Validate());
-        Assert.Single((RetryPolicy.Default with { BackoffMultiplier = double.NaN }).Validate());
+        Assert.Single((RetryPolicy.Default with { BackoffMultiplier = 99 }).Validate());
+        Assert.Single((RetryPolicy.Default with { BackoffMultiplier = 1_001 }).Validate());
+        Assert.Single((RetryPolicy.Default with { BackoffMultiplier = -200 }).Validate());
         Assert.Single((RetryPolicy.Default with { InitialBackoffMs = 5_000, MaxBackoffMs = 4_000 }).Validate());
         Assert.Single((RetryPolicy.Default with { MaxBackoffMs = RetryPolicy.MaxBackoffLimitMs + 1 }).Validate());
-        Assert.Empty((RetryPolicy.Default with { MaxAttempts = 1, InitialBackoffMs = 0, BackoffMultiplier = 1, MaxBackoffMs = 0 }).Validate());
+        Assert.Empty((RetryPolicy.Default with { MaxAttempts = 1, InitialBackoffMs = 0, BackoffMultiplier = 100, MaxBackoffMs = 0 }).Validate());
     }
 
     // ---- The policy per subscription ----
@@ -78,7 +78,7 @@ public sealed class RetryTests : IAsyncLifetime
         await _host.CreateTopicAsync("b", 1);
         await _host.CreateGroupAsync("g", topics: ["a", "b"]);
 
-        var strict = new RetryPolicy { MaxAttempts = 2, InitialBackoffMs = 100, BackoffMultiplier = 3, MaxBackoffMs = 500 };
+        var strict = new RetryPolicy { MaxAttempts = 2, InitialBackoffMs = 100, BackoffMultiplier = 300, MaxBackoffMs = 500 };
         var set = await _host.GroupAsync(c => c.HandleAsync(new SetRetryPolicy("g", new SubscriptionTarget.Topic("a"), strict)));
 
         Assert.True(set.IsSuccess, set.IsFailure ? set.Error.Message : null);

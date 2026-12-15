@@ -1,0 +1,29 @@
+# Service descriptor (format 3): wiki ARCH-Service-Descriptor-Format. Checked by arch-fitness.
+# ARCH 9 (JAM-676): the simulation module's host. arch-topology up runs run.entry from bin/<Configuration>/net10.0 with its
+# unit's plan; the run: section is for arch-run (ARCH 59). Configuration keys are upper case because format 3's
+# environment names are A-Z, 0-9 and _; .NET reads configuration keys case-insensitively.
+format: 3
+kind: host
+name: simulation-host
+owner: crossdock-core
+
+libraries:
+  - infrastructure
+
+services:
+  - simulation
+
+run:
+  runtime: dotnet-self-contained
+  entry: Crossdock.Simulation.Host
+  env:
+    - ASPNETCORE_HTTP_PORTS=8107
+  cpu:
+    weight: 100
+    period: 100ms
+  memory: 1GiB
+  io-weight: 100
+  pids: 256
+  ports:
+    - tcp 8107
+  identity: simulation-host.crossdock

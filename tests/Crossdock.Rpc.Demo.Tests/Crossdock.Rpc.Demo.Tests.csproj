@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" Version="6.0.4" />
+    <PackageReference Include="GitHubActionsTestLogger" Version="3.0.6" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\demos\Crossdock.Rpc.Demo\Crossdock.Rpc.Demo.csproj" />
+    <!-- ARCH 8 (JAM-675): the native binding, for the same test through arch-rpc-demo-native's library. -->
+    <ProjectReference Include="..\..\src\Crossdock.Rpc.Native\Crossdock.Rpc.Native.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The Rust demo binary's runner, shared with tests/Crossdock.Rpc.Tests. -->
+    <Compile Include="..\Crossdock.Rpc.Tests\RustDemo.cs" Link="RustDemo.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+</Project>

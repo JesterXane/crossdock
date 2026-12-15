@@ -1,0 +1,1 @@
+sample.Catalog.get -> Money { amount: 1.5000, currency_code: "EUR" }

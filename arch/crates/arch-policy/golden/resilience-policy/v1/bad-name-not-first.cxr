@@ -1,0 +1,5 @@
+format: 1
+
+policies:
+  - attempt-timeout: 1s
+    name: a

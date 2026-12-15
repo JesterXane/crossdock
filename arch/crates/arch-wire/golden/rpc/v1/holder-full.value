@@ -1,0 +1,1 @@
+sample.Holder { page: Page { items: [] }, pair: Pair { second: [] }, maybe_page: Page { items: [1, absent] } }

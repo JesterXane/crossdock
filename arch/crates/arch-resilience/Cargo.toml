@@ -1,0 +1,27 @@
+[package]
+name = "arch-resilience"
+description = "The unified resilience pipeline: deadline, bulkhead, circuit breaker, retries under a retry budget and the attempt timeout, around any arch-wire Channel (ARCH 13, JAM-680; wiki ARCH-Resilience-Policy-Format)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "runtime"
+
+[dependencies]
+arch-chassis = { path = "../arch-chassis" }
+arch-http = { path = "../arch-http" }
+arch-wire = { path = "../arch-wire" }
+crossdb-prims = { path = "../../../crossdb/crates/crossdb-prims" }
+crossdb-rt = { path = "../../../crossdb/crates/crossdb-rt" }
+crossdb-sys = { path = "../../../crossdb/crates/crossdb-sys" }
+
+[dev-dependencies]
+arch-policy = { path = "../arch-policy" }
+arch-rpc = { path = "../arch-rpc" }
+arch-wire-compile = { path = "../../testing/arch-wire-compile" }
+contract-kernel = { package = "arch-wire-compile-kernel", path = "../../testing/arch-wire-compile-kernel" }
+contract-sample = { package = "arch-wire-compile-sample", path = "../../testing/arch-wire-compile-sample" }
+crossdb-types = { path = "../../../crossdb/crates/crossdb-types" }

@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" Version="6.0.4" />
+    <PackageReference Include="GitHubActionsTestLogger" Version="3.0.6" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+
+  <!-- ARCH 9 (JAM-676): Crossdock.Topology's tests: the plan/1 parser, and the native library on the topology golden
+       manifests, which its build copies next to these tests; and, with trait Topology=full-split, a generated-client call
+       across processes, run by arch-topology up in CI. -->
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Crossdock.Topology\Crossdock.Topology.csproj" />
+    <!-- The cross-process call (trait Topology=full-split): the generated PIM client, over rpc/1. -->
+    <ProjectReference Include="..\..\src\Crossdock.Pim.Contracts.Wire\Crossdock.Pim.Contracts.Wire.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+</Project>

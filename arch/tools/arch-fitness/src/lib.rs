@@ -60,9 +60,13 @@ pub mod code {
     /// service's name, or whose module another catalog or the chassis already uses. A catalog that does not parse
     /// is reported with the format's code (wiki ARCH-Problem-Catalog-Format, Errors).
     pub const PROBLEM_CATALOG: &str = "problem-catalog";
+    /// A `sync` consume whose `policy` is not in the policy catalog `contracts/policies.cxr` (ARCH 13, JAM-680,
+    /// decision 5; wiki ARCH-Resilience-Policy-Format). A catalog that does not parse is reported with the format's
+    /// code.
+    pub const UNKNOWN_POLICY: &str = "unknown-policy";
 
     /// Every code of `arch-fitness`'s own, in the order above.
-    pub const ALL: [&str; 14] = [
+    pub const ALL: [&str; 15] = [
         MISSING_DESCRIPTOR,
         ORPHAN_DESCRIPTOR,
         DUPLICATE_NAME,
@@ -77,6 +81,7 @@ pub mod code {
         PROJECT_FILE,
         STALE_PAGE,
         PROBLEM_CATALOG,
+        UNKNOWN_POLICY,
     ];
 }
 
@@ -116,10 +121,91 @@ impl fmt::Display for Finding {
     }
 }
 
+/// The manifest and descriptor checks of every `topology/*.cxt` (ARCH 9, JAM-676, decision 22; wiki
+/// ARCH-Topology-Format, "Checks"). Only that folder's own files: manifests in its subfolders, such as the demo's
+/// invalid ones, are not checked.
+fn topologies(root: &Path, repo: &discover::Repo) -> Vec<Finding> {
+    let Ok(entries) = std::fs::read_dir(root.join("topology")) else {
+        return Vec::new();
+    };
+    let mut files: Vec<String> = entries
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".cxt"))
+        .collect();
+    files.sort();
+    let descriptors: Vec<arch_catalog_model::ServiceDescriptor> =
+        repo.descriptors.iter().map(|d| d.desc.clone()).collect();
+    let mut out = Vec::new();
+    for name in files {
+        let file = format!("topology/{name}");
+        let errors = match arch_topology::read(&root.join(&file)) {
+            Ok(t) => arch_topology::check_descriptors(&t, &descriptors),
+            Err(e) => vec![e],
+        };
+        out.extend(
+            errors
+                .into_iter()
+                .map(|e| Finding::new(&file, Some(e.pos), e.code, e.message)),
+        );
+    }
+    out
+}
+
+/// The policy catalog, relative to the repository root (ARCH 13, JAM-680; wiki ARCH-Resilience-Policy-Format).
+pub const POLICY_CATALOG: &str = "contracts/policies.cxr";
+
+/// Every `sync` consume names a policy in [`POLICY_CATALOG`] (ARCH 13, JAM-680, decision 5). A missing catalog has
+/// no policies; one that does not parse is reported with the format's code and checks nothing else.
+fn policies(root: &Path, repo: &discover::Repo) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let catalog = match std::fs::read(root.join(POLICY_CATALOG)) {
+        Ok(bytes) => match arch_policy::parse(&bytes) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                out.push(Finding::new(POLICY_CATALOG, Some(e.pos), e.code, e.message));
+                return out;
+            }
+        },
+        Err(_) => None,
+    };
+    for d in &repo.descriptors {
+        let Some(s) = d.desc.service() else { continue };
+        for c in &s.consumes {
+            let arch_catalog_model::Mode::Sync(call) = &c.mode else {
+                continue;
+            };
+            if catalog
+                .as_ref()
+                .is_some_and(|k| k.find(&call.policy).is_some())
+            {
+                continue;
+            }
+            let why = if catalog.is_some() {
+                format!("{POLICY_CATALOG} has no policy of that name")
+            } else {
+                format!("there is no policy catalog {POLICY_CATALOG}")
+            };
+            out.push(Finding::new(
+                &d.file,
+                Some(call.api_pos),
+                code::UNKNOWN_POLICY,
+                format!(
+                    "{} calls {} of {} with the resilience policy {}, but {why}",
+                    d.desc.name.name, call.api, c.from.name, call.policy
+                ),
+            ));
+        }
+    }
+    out
+}
+
 /// Reads the repository at `root` and runs every check. Returns the catalog read and the findings, sorted.
 pub fn check(root: &Path) -> (discover::Repo, Vec<Finding>) {
     let (repo, mut findings) = discover::load(root);
     findings.extend(checks::run(&repo));
+    findings.extend(topologies(root, &repo));
+    findings.extend(policies(root, &repo));
     findings.sort();
     findings.dedup();
     (repo, findings)

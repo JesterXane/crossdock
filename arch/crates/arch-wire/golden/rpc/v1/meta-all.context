@@ -1,0 +1,9 @@
+traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
+crossdock-identity: 7376633a6f7264657273
+baggage: userId=alice,serverNode=DF%2028;p1;p2=x
+crossdock-actor: ops@example
+crossdock-correlation-id: 0192f8a0-7b1c-7cc3-9a4e-2f1d3c5b6a70
+crossdock-tenant: tenant-1
+crossdock-cell: cell-eu-1
+idempotency-key: 0192f8a0-7b1c-7cc3-9a4e-2f1d3c5b6a71
+priority: u=1, i

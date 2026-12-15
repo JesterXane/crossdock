@@ -1,6 +1,6 @@
 # ARCH Service Descriptor Format
 
-_Last updated: 2026-12-11, during JAM-727 (ARCH 59). Format 1 was approved by the user on 2026-12-09 (JAM-668). Format 3, which adds the `run:` section ([Schema, format 3](#schema-format-3)), was approved on 2026-12-09 (JAM-727, option A of the canvas "ARCH 59: service.cxd run section options"). ARCH 2 (JAM-669) added the kinds `contracts` and `kernel` and the new rule 1 check (approved by the user on 2026-12-11); every earlier file reads the same._
+_Last updated: 2026-12-11, during JAM-727 (ARCH 59). Format 1 was approved by the user on 2026-12-09 (JAM-668). Format 3, which adds the `run:` section ([Schema, format 3](#schema-format-3)), was approved on 2026-12-09 (JAM-727, option A of the canvas "ARCH 59: service.cxd run section options"). ARCH 2 (JAM-669) added the kinds `contracts` and `kernel` and the new rule 1 check (approved by the user on 2026-12-11). ARCH 7 (JAM-674) added the kinds `wire` and `kernel-wire` (decisions 21 and 55, approved by the user on 2026-12-13). Every earlier file reads the same._
 
 A service descriptor is a small text file, `service.cxd`, that sits next to a project's `.csproj` or `Cargo.toml`. It declares what the project is: its bounded context, owner, tier, the data it owns, the contracts it publishes and the contracts it consumes. The planned tool `arch-fitness` (`arch/tools/arch-fitness`) reads every descriptor in the repo, checks them against the real project references, and generates the [Context Map](Context-Map) and [Services](Services) pages (both planned).
 
@@ -93,7 +93,7 @@ Every file starts with `format: 1` as its first entry. Any other number is an er
 | Key | `service` | `library` | `host` | `contracts` | `kernel` | Type |
 | -- | -- | -- | -- | -- | -- | -- |
 | `format` | required | required | required | required | required | `1` |
-| `kind` | required | required | required | required | required | `service`, `library`, `host`, `contracts` or `kernel` |
+| `kind` | required | required | required | required | required | `service`, `library`, `host`, `contracts`, `wire`, `kernel` or `kernel-wire` |
 | `name` | required | required | required | required | required | word, unique across the repo |
 | `context` | required | – | – | required | – | `service`: text. `contracts`: word, the name of the `service` whose package it is |
 | `owner` | required | required | required | required | required | word |
@@ -108,7 +108,9 @@ Every file starts with `format: 1` as its first entry. Any other number is an er
 - **`kind: library`** is a shared technical project that is not a bounded context: today Infrastructure, Eventing and Wire. Until ARCH 4 builds the Chassis, every library counts as a **Chassis library** (approved by the user on 2026-12-11). It has no tier and is not a node on the context map.
 - **`kind: contracts`** is a context's contract package, generated from `contracts/<package>.cxi` ([ARCH Contract IDL Format](ARCH-Contract-IDL-Format)), for example `pim-contracts` with `context: pim`. It is not a node on the context map; the Services page lists it under its context.
 - **`kind: kernel`** is the Kernel, `Crossdock.Kernel`: the few types every context shares. There is at most one, named `kernel`, and it uses nothing.
-- **`kind: host`** is a deployable that wires services together: today `Crossdock.App`. Its `services` list is checked against its project references. It is not a node on the context map and is left out of the cycle check.
+- **`kind: wire`** (ARCH 7, JAM-674, decision 21) is a context's wire package, `Crossdock.<Ctx>.Contracts.Wire`, generated with its contract package ([ARCH Contract IDL Format](ARCH-Contract-IDL-Format#wire-packages-arch-7)). It takes the same keys as `contracts`. Its `libraries` may name the Kernel, `contracts`, `library` and other `wire` descriptors, and a `service` or `host` may list it. It holds no business logic and is not a node on the context map. Adding the kind follows ARCH 2's precedent: `kind`'s value list grows, and every earlier file reads the same.
+- **`kind: kernel-wire`** (ARCH 7, JAM-674, decision 55) is the Kernel's wire package, `Crossdock.Kernel.Wire`, generated from `contracts/kernel.cxi`. There is at most one, named `kernel-wire`. It takes the same keys as `library`, and its `libraries` may name only the Kernel and `library` descriptors. A `service`, `host` or `wire` descriptor may list it. It is not a node on the context map.
+- **`kind: host`** is a deployable that runs services: since ARCH 9, one per module in `src/Hosts` (`Crossdock.App`, which ran all seven, was removed). Its `services` list is checked against its project references. It is not a node on the context map and is left out of the cycle check.
 
 **`stores` items.** `- relational: <word>`, `- log: <word>` or `- files: <word>`. The word names the store (for example a database or a topic namespace).
 
@@ -124,7 +126,7 @@ Every file starts with `format: 1` as its first entry. Any other number is an er
 | `events` | – | required | versioned names separated by `, `, each published by `from` |
 | `reason` | required | – | text: why this call is synchronous (rule 10) |
 | `deadline` | required | – | duration |
-| `policy` | required | – | word; the policy catalog is planned in ARCH 13, so format 1 accepts any word |
+| `policy` | required | – | word: the name of a policy in the policy catalog `contracts/policies.cxr` (wiki [ARCH-Resilience-Policy-Format](ARCH-Resilience-Policy-Format)). The parser accepts any word; since ARCH 13, `arch-fitness check` fails a name the catalog does not have |
 | `fallback` | one of the two | – | text: what happens when the call fails |
 | `no-fallback` | one of the two | – | text: why there is none |
 
@@ -136,7 +138,7 @@ There is no format 2, and `format: 2` stays a `format-version` error: a frozen f
 
 Format 3 is format 1 plus one optional block, `run:`, which says how ARCH 59's process runner starts the program: `arch-artifact build` turns it into the manifest of a signed artifact ([ARCH Artifact Format](ARCH-Artifact-Format)). Everything else is exactly as in format 1, and a reader of format 3 reads every format 1 file to the same model. A file says `format: 3` to use `run:`; in a `format: 1` file `run` is an `unknown-key` error.
 
-`run` is allowed for `kind: service` and `kind: host`, never for `kind: library`, `kind: contracts` or `kind: kernel`, which do not run as processes. The artifact's unit name is the descriptor's `name`, and its release comes from `arch-artifact build --release`.
+`run` is allowed for `kind: service` and `kind: host`, never for `kind: library`, `kind: contracts`, `kind: wire`, `kind: kernel` or `kind: kernel-wire`, which do not run as processes. The artifact's unit name is the descriptor's `name`, and its release comes from `arch-artifact build --release`.
 
 ```
 format: 3
@@ -211,7 +213,8 @@ Parsing checks one file. `arch-fitness` then checks the whole set:
 - rule 1 (services own their boundaries; ARCH 2): a service uses only the Kernel, Chassis libraries and contract packages (its own or another context's), never another service. A contract package uses only the Kernel and other contract packages. A Chassis library uses only the Kernel and other Chassis libraries, never a contract package. The Kernel uses nothing. A host may use anything;
 - no cycles between libraries, contract packages and the Kernel through `libraries`;
 - no cycles between services through `consumes`;
-- no `sync` consume from a tier-1 service to a tier-3 service.
+- no `sync` consume from a tier-1 service to a tier-3 service;
+- every `sync` consume's `policy` names a policy in the policy catalog `contracts/policies.cxr` ([ARCH Resilience Policy Format](ARCH-Resilience-Policy-Format); ARCH 13, code `unknown-policy`). A catalog that does not parse is reported with the format's code.
 - every problem catalog, `problems.cxp` ([ARCH Problem Catalog Format](ARCH-Problem-Catalog-Format)), under `arch/`, `msg/`, `orm/` and `crossdb/` parses, sits next to a `Cargo.toml`, and has a `module` that no other catalog uses and that equals the name of the descriptor next to it, if there is one. The module `chassis` is the chassis's own (ARCH 5, code `problem-catalog`).
 
 Each error names the file, line and column, and, for a dependency error, both contexts.

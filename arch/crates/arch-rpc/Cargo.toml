@@ -1,0 +1,18 @@
+[package]
+name = "arch-rpc"
+description = "ARCH's RPC transport: gRPC's HTTP/2 protocol on arch-http, with deadlines, cancellation and the JSON debug mode (ARCH 7, JAM-674; wiki ARCH-RPC-Format)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+# Beside the chassis, which mounts an RpcServer (JAM-674 decisions 6 and 42).
+layer = "runtime"
+
+[dependencies]
+arch-http = { path = "../arch-http" }
+arch-json = { path = "../arch-json" }
+arch-wire = { path = "../arch-wire" }
+crossdb-rt = { path = "../../../crossdb/crates/crossdb-rt" }

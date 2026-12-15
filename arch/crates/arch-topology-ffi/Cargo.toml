@@ -1,0 +1,26 @@
+[package]
+name = "arch-topology-ffi"
+description = "ARCH's topology FFI, topology-ffi/1 (ARCH 9, JAM-676; wiki ARCH-Topology-FFI-Format): the C ABI through which a .NET host reads its plan/1 text from a topology manifest, so the manifest has one parser."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+# Beside arch-rpc-ffi: a C ABI the .NET hosts load.
+layer = "runtime"
+
+[lib]
+# The library's file name: libarch_topology_ffi.so on Linux, arch_topology_ffi.dll on Windows (wiki
+# ARCH-Topology-FFI-Format, "Packaging"). rlib too, so the tests call the exports directly.
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+# The manifest reader and the plan (ARCH 9). Catalog layer.
+arch-topology = { path = "../arch-topology" }
+
+[dev-dependencies]
+# Compatibility of the current declarations with the golden snapshots (DB 27). Test layer.
+crossdb-abigen = { path = "../../../crossdb/testing/crossdb-abigen" }

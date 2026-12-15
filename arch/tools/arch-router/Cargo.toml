@@ -1,0 +1,29 @@
+[package]
+name = "arch-router"
+description = "arch-router: the front router (ARCH 9, JAM-676): HTTP/1.1 and h2c in, h2c out to each unit's host, by the longest route of the topology manifest (wiki ARCH-Topology-Format, \"Routing\")."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+# Node infrastructure like arch-run: it fronts the services and is not one of them, so it has no service.cxd.
+layer = "node"
+
+[lib]
+doctest = false
+
+[dependencies]
+# The manifest and its routes (ARCH 9). Catalog layer.
+arch-topology = { path = "../../crates/arch-topology" }
+# The server (HTTP/1.1 and h2c on one port) and the h2c client to the units (ARCH 4, ARCH 7). Foundation layer.
+arch-http = { path = "../../crates/arch-http" }
+# Problem details (RFC 9457) and the generated problem constants (ARCH 4, ARCH 5). Runtime layer.
+arch-chassis = { path = "../../crates/arch-chassis" }
+crossdb-rt = { path = "../../../crossdb/crates/crossdb-rt" }
+# The stop request (SIGTERM, SIGINT, Ctrl+C) (ARCH 4).
+crossdb-sys = { path = "../../../crossdb/crates/crossdb-sys" }
+
+[build-dependencies]
+arch-problems = { path = "../../crates/arch-problems" }

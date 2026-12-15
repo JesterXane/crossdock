@@ -1,0 +1,12 @@
+format: 1
+
+policies:
+  - name: a
+    breaker:
+      window: count 10
+      minimum-calls: 11
+      failure-rate: 50%
+      slow-call-rate: 100%
+      slow-call-duration: 1s
+      open-wait: 1s
+      half-open-calls: 1

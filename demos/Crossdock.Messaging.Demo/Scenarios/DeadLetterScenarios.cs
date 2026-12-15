@@ -34,12 +34,16 @@ internal sealed record FiltersOutcome(
     int Letters, IReadOnlyList<string> ByKey, IReadOnlyList<string> ByTime, IReadOnlyList<string> ByReason, IReadOnlyList<string> Redriven,
     IReadOnlyList<string> ProcessedAfterRedrive, IReadOnlyList<string> ReleasedHeld, DeadLetterStatus DiscardedStatus, IReadOnlyList<(string Code, string Actor)> Audit);
 
-/// <summary>A jitter from a seeded random source, so a demo run is the same every time.</summary>
-internal sealed class SeededJitter(int seed) : IRetryJitter
+/// <summary>The shared jitter generator (Xoshiro256**) from a seed, so a demo run is the same every time.</summary>
+internal sealed class SeededJitter(ulong seed) : Crossdock.Resilience.IJitterSource
 {
-    private readonly Random _random = new(seed);
+    private readonly Crossdock.Resilience.Xoshiro256StarStar _random = Crossdock.Resilience.Xoshiro256StarStar.FromSeed(seed);
 
-    public double NextDouble() => _random.NextDouble();
+    public ulong InRange(ulong low, ulong high)
+    {
+        lock (_random)
+            return _random.InRange(low, high);
+    }
 }
 
 /// <summary>Shared pieces of the MSG 5 scenarios.</summary>

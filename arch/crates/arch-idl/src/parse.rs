@@ -459,7 +459,7 @@ impl Parser {
                             matches!(self.peek().tok, Tok::Num(_)),
                             "a parameter",
                         )?;
-                        params.push(self.field(pdoc, "a parameter number", "")?);
+                        params.push(self.field_or_stream(pdoc)?);
                         if self.is_punct(",") {
                             self.next();
                         } else {
@@ -469,6 +469,7 @@ impl Parser {
                 }
                 self.punct(")")?;
                 self.punct("->")?;
+                let result_stream = self.stream_word();
                 let result = self.ty()?;
                 let error = if self.is_punct("!") {
                     self.next();
@@ -483,6 +484,7 @@ impl Parser {
                     name: mname,
                     params,
                     result,
+                    result_stream,
                     error,
                 });
             }
@@ -523,7 +525,39 @@ impl Parser {
             number,
             name,
             ty,
+            stream: false,
         })
+    }
+
+    /// A method parameter: `n: name: type`, or in format 2 `n: name: stream T`.
+    fn field_or_stream(&mut self, doc: Vec<String>) -> R<Field> {
+        let number = self.num("a parameter number")?;
+        self.punct(":")?;
+        let name = self.snake("a field name")?;
+        self.punct(":")?;
+        let stream = self.stream_word();
+        let ty = self.ty()?;
+        Ok(Field {
+            doc,
+            number,
+            name,
+            ty,
+            stream,
+        })
+    }
+
+    /// Format 2's contextual word: `stream` directly before a type (an identifier token) in a method's parameter
+    /// or result. Consumes it and returns true; anywhere else `stream` stays an identifier.
+    fn stream_word(&mut self) -> bool {
+        let is_stream = matches!(&self.peek().tok, Tok::Ident(w) if w == "stream")
+            && matches!(
+                self.toks.get(self.i + 1).map(|t| &t.tok),
+                Some(Tok::Ident(_))
+            );
+        if is_stream {
+            self.next();
+        }
+        is_stream
     }
 
     fn ty(&mut self) -> R<Type> {

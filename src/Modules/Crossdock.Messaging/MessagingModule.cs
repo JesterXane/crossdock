@@ -96,7 +96,7 @@ public static class MessagingModule
         services.AddScoped<GroupRegistry>();
         services.AddScoped<GroupCommands>();
         services.AddSingleton<OffsetsStore>();
-        services.TryAddSingleton<IRetryJitter, SharedRandomJitter>();
+        services.TryAddSingleton<Crossdock.Resilience.IJitterSource, SharedRandomJitter>();
         services.AddSingleton<DeadLetterQueues>();
         services.AddSingleton<DeadLetterAuditSink>();
         services.AddScoped<DeadLetterAudit>();
