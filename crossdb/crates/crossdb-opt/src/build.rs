@@ -18,7 +18,7 @@ use crossdb_ir::graph::{EdgeDir, Element, LabelExpr, PathTerm};
 use crossdb_ir::op::{JoinKind, QName};
 use crossdb_ir::{ColId, ColSet, Expr, ExprId, Func, Ir, NodeId, Op};
 
-use crate::access::{Chosen, Usable, candidates, choose, conjuncts};
+use crate::access::{Chosen, Usable, choose, conjuncts, plain_candidates};
 use crate::plan::{Access, Method, Plan, PlanGraph, PlanId, PlanNode, PlanOp, ScanCheck};
 
 /// One column of an [`Order`]: the column, compared under its collation, in a direction with a NULL placement.
@@ -488,19 +488,18 @@ impl Builder<'_> {
     ) -> Result<Option<Access>, PlanError> {
         let (t, pos) = self.scan_positions(n)?;
         let indexes = self.cat.indexes_on(&t.name);
-        for cand in candidates(&t, &indexes) {
-            let order = self.index_order(n, &pos, &cand.columns);
+        for (cand, columns) in plain_candidates(&t, &indexes) {
+            let order = self.index_order(n, &pos, &columns);
             if order.len() >= want.len() && order[..want.len()] == *want {
                 let mut a = access.clone();
                 a.method = Method::IndexScan;
                 a.index = Some(cand.label.clone());
-                a.seek_names = cand
-                    .columns
+                a.seek_names = columns
                     .iter()
                     .map(|c| t.columns[*c].name.text.clone())
                     .collect();
-                a.seek_columns = cand.columns.clone();
-                a.index_columns = cand.columns;
+                a.seek_columns = columns.clone();
+                a.index_columns = columns;
                 return Ok(Some(a));
             }
         }
@@ -543,9 +542,9 @@ impl Builder<'_> {
                         break vec![self.index_order(n, &pos, &access.index_columns)];
                     }
                     let indexes = self.cat.indexes_on(&t.name);
-                    break candidates(&t, &indexes)
+                    break plain_candidates(&t, &indexes)
                         .iter()
-                        .map(|cand| self.index_order(n, &pos, &cand.columns))
+                        .map(|(_, columns)| self.index_order(n, &pos, columns))
                         .collect();
                 }
                 _ => break Vec::new(),

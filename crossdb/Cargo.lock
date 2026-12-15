@@ -505,7 +505,9 @@ dependencies = [
  "crossdb-crossql",
  "crossdb-diag",
  "crossdb-ir",
+ "crossdb-jsonpath",
  "crossdb-lower",
+ "crossdb-types",
 ]
 
 [[package]]

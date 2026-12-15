@@ -170,13 +170,30 @@ fn leaves(
         Document::Object(members) if !members.is_empty() => {
             let len = path.len();
             for (name, item) in members {
-                push_member(path, name);
+                crossdb_jsonpath::index::push_member(path, name);
                 leaves(item, path, out)?;
                 path.truncate(len);
             }
             return Ok(());
         }
-        Document::Null => None,
+        Document::Null | Document::Bool(_) | Document::Number(_) | Document::String(_) => {
+            leaf_value(d)?
+        }
+        Document::Array(_) => Some(any(
+            Type::Array(Box::new(Type::Int64)),
+            Value::Array(Vec::new()),
+        )?),
+        Document::Object(_) => Some(any(Type::Row(Vec::new()), Value::Row(Vec::new()))?),
+    };
+    out.push((path.clone(), value));
+    Ok(())
+}
+
+/// A scalar leaf's value as the inverted index stores it (decision 207): a string as `TEXT`, a number as
+/// `DECIMAL(38, s)` or, past 38 digits, `FLOAT64`, a boolean as `BOOLEAN`, all as `ANY`; JSON `null` as NULL. The
+/// planner's seeks use it for their literals, so a literal and an equal leaf have one key.
+pub(crate) fn leaf_value(d: &Document) -> Result<Option<Value>, FilterError> {
+    Ok(match d {
         Document::Bool(b) => Some(any(Type::Boolean, Value::Boolean(*b))?),
         Document::Number(n) => {
             let v = doc::number_value(n);
@@ -190,33 +207,15 @@ fn leaves(
             Some(any(ty, v)?)
         }
         Document::String(s) => Some(any(Type::Text, Value::Text(s.clone()))?),
-        Document::Array(_) => Some(any(
-            Type::Array(Box::new(Type::Int64)),
-            Value::Array(Vec::new()),
-        )?),
-        Document::Object(_) => Some(any(Type::Row(Vec::new()), Value::Row(Vec::new()))?),
-    };
-    out.push((path.clone(), value));
-    Ok(())
+        _ => None,
+    })
 }
 
-fn any(ty: Type, v: Value) -> Result<Value, FilterError> {
+/// A value as `ANY` of type `ty`.
+pub(crate) fn any(ty: Type, v: Value) -> Result<Value, FilterError> {
     AnyValue::new(ty, v)
         .map(Value::Any)
         .map_err(|e| FilterError::Exec(ExecError::internal(e.to_string())))
-}
-
-/// Appends a member accessor to a SQL/JSON path: `.name` for an identifier, else `."name"` as a JSON string.
-fn push_member(path: &mut String, name: &str) {
-    let mut chars = name.chars();
-    let ident = matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_' || c == '$')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
-    path.push('.');
-    if ident {
-        path.push_str(name);
-    } else {
-        path.push_str(&Document::String(name.to_string()).to_text());
-    }
 }
 
 impl KeyValues for InvertedValues {

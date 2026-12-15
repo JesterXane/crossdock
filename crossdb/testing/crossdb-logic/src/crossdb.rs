@@ -155,6 +155,14 @@ impl CrossDb {
                 continue;
             }
             for i in &indexes {
+                // A path or inverted index (DB 18) is added by name, once.
+                if !i.is_plain() {
+                    if let Some(m) = self.tables.get(&q) {
+                        m.add_catalog_index(i)
+                            .map_err(|e| EngineError::new(e.to_string()))?;
+                    }
+                    continue;
+                }
                 let cols: Vec<usize> = i.columns.iter().map(|c| c.0).collect();
                 if !self.tables.has_index(&q, &cols)
                     && let Some(m) = self.tables.get(&q)

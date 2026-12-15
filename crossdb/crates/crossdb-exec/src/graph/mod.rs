@@ -242,6 +242,8 @@ impl PlanGraphs {
             index: Vec::new(),
             equal: vals.clone(),
             range: None,
+            name: None,
+            seeks: Vec::new(),
         };
         for b in t.source.read(&read, &cols)? {
             for mut r in b.rows()? {
@@ -318,6 +320,8 @@ impl PlanGraphs {
             index: Vec::new(),
             equal: vals.to_vec(),
             range: None,
+            name: None,
+            seeks: Vec::new(),
         };
         let mut out = Vec::new();
         for b in et.source.read(&read, &read_cols)? {

@@ -1,6 +1,6 @@
 //! CrossQL statements through the ABI (wiki CrossDB-C-ABI, "Statements" and "Explain"): parsed and bound against the
 //! database's in-memory catalog (decision 30). DDL changes the catalog when it executes; `EXPLAIN` returns its plan
-//! as `crossdb-plan/1` rows; any other statement is planned under the session's scan policy and then refused with
+//! as `crossdb-plan` rows (version 3); any other statement is planned under the session's scan policy and then refused with
 //! `FeatureNotSupported` until CrossQL runs (DB 167a, JAM-970).
 
 use crossdb_bind::bound::Kind;
@@ -150,7 +150,8 @@ pub fn explain(
     }
 }
 
-/// The plan columns, in `crossdb-plan/1`'s order and types (wiki CrossDB-Plan-Format).
+/// The plan columns, in the order and types of `crossdb-plan`'s current version, 3 (wiki CrossDB-Plan-Format;
+/// DB 18 decision 289).
 pub fn plan_columns() -> Vec<ColumnSpec> {
     let text = |n: &str| ColumnSpec::new(n, Type::Text);
     vec![
@@ -166,6 +167,7 @@ pub fn plan_columns() -> Vec<ColumnSpec> {
         text("exemption"),
         ColumnSpec::new("estimate_rows", Type::Int64),
         ColumnSpec::new("actual_rows", Type::Int64),
+        text("seeks"),
     ]
 }
 
@@ -187,6 +189,7 @@ pub fn plan_rows(rows: &[PlanRow]) -> Vec<Vec<Option<Value>>> {
                 t(&r.exemption),
                 r.estimate_rows.map(Value::Int64),
                 r.actual_rows.map(Value::Int64),
+                t(&r.seeks),
             ]
         })
         .collect()
@@ -241,6 +244,41 @@ mod tests {
         assert_eq!(
             execute(&point, &mut cat, &mut session).unwrap_err().code,
             Code::FeatureNotSupported
+        );
+    }
+
+    /// Decision 289: the batch has `crossdb-plan` version 3's thirteen columns, `seeks` last.
+    #[test]
+    fn the_plan_batch_ends_with_the_seeks_column() {
+        let mut cat = MemoryCatalog::new();
+        let mut session = Session::default();
+        for ddl in [
+            "CREATE TABLE d (id BIGINT PRIMARY KEY, doc DOCUMENT)",
+            "CREATE INVERTED INDEX d_doc ON d (doc)",
+        ] {
+            execute(
+                &prepare(ddl, &cat, &session).expect("prepares"),
+                &mut cat,
+                &mut session,
+            )
+            .expect("runs");
+        }
+        let cols = plan_columns();
+        assert_eq!(cols.len(), 13);
+        assert_eq!(cols[12], ColumnSpec::new("seeks", Type::Text));
+        let rows = explain(
+            "SELECT id FROM d WHERE JSON_EXISTS(doc, 'strict $.a ? (@ == \"x\")')",
+            &cat,
+            &session,
+        )
+        .expect("plans");
+        let batch = plan_rows(&rows);
+        assert!(batch.iter().all(|r| r.len() == 13));
+        assert!(
+            batch
+                .iter()
+                .any(|r| r[12] == Some(Value::Text("'$.a'".to_string()))),
+            "{rows:?}"
         );
     }
 

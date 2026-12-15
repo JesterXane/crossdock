@@ -1,5 +1,6 @@
-//! The plan as `crossdb-plan/2` rows (wiki CrossDB-Plan-Format), and their text form: PostgreSQL's COPY text
-//! format, restricted as the wiki page says (decision 27).
+//! The plan as `crossdb-plan/3` rows (wiki CrossDB-Plan-Format), and their text form: PostgreSQL's COPY text
+//! format, restricted as the wiki page says (decision 27). Versions 1 and 2 have the first twelve columns; version 3
+//! (DB 18 decision 282) adds `seeks`.
 
 use std::fmt;
 
@@ -8,13 +9,18 @@ use crossdb_ir::{ExprId, Ir, NodeId, Op};
 
 use crate::plan::{Plan, PlanOp};
 
-/// The format's first line in a golden file of the version epoch 1 writes (DB 42 decision 16).
-pub const HEADER: &str = "crossdb-plan 2";
+/// The format's first line in a golden file of the version epoch 1 writes (DB 18 decision 282).
+pub const HEADER: &str = "crossdb-plan 3";
+/// The first line of a version 2 golden file.
+pub const HEADER_V2: &str = "crossdb-plan 2";
 /// The first line of a version 1 golden file.
 pub const HEADER_V1: &str = "crossdb-plan 1";
 
-/// The twelve columns, in order.
-pub const COLUMNS: [&str; 12] = [
+/// The format version epoch 1 writes.
+pub const VERSION: u32 = 3;
+
+/// The thirteen columns of version 3, in order; versions 1 and 2 have the first twelve.
+pub const COLUMNS: [&str; 13] = [
     "node",
     "parent",
     "operator",
@@ -27,7 +33,13 @@ pub const COLUMNS: [&str; 12] = [
     "exemption",
     "estimate_rows",
     "actual_rows",
+    "seeks",
 ];
+
+/// The number of columns of format version `version`.
+fn column_count(version: u32) -> usize {
+    if version >= 3 { 13 } else { 12 }
+}
 
 /// The `access` column's domain.
 const ACCESS: [&str; 4] = ["full-scan", "index-seek", "index-range", "index-scan"];
@@ -37,7 +49,7 @@ const V2_ACCESS: &str = "index-scan";
 /// The `scan_check` column's domain.
 const SCAN_CHECK: [&str; 4] = ["indexed", "not-checked", "exempt", "refused"];
 
-/// One row of `crossdb-plan/2`: one plan node.
+/// One row of `crossdb-plan/3`: one plan node.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct PlanRow {
     pub node: i32,
@@ -50,10 +62,17 @@ pub struct PlanRow {
     pub predicate: Option<String>,
     pub scan_check: Option<String>,
     pub exemption: Option<String>,
-    /// Reserved for DB 46a; always `None` in versions 1 and 2.
+    /// Reserved for DB 46a; always `None` in versions 1 to 3.
     pub estimate_rows: Option<i64>,
-    /// Reserved for DB 46b; always `None` in versions 1 and 2.
+    /// Reserved for DB 46b; always `None` in versions 1 to 3.
     pub actual_rows: Option<i64>,
+    /// Since version 3: an inverted index read's stored leaf paths, as CrossQL string literals joined by `, `.
+    pub seeks: Option<String>,
+}
+
+/// `s` as a CrossQL string literal: in single quotes, each quote doubled.
+fn quoted(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
 }
 
 fn qname(q: &crossdb_ir::op::QName) -> String {
@@ -167,6 +186,17 @@ impl Plan {
                         row.predicate = joined(&w, &access.predicate);
                         row.scan_check = Some(access.check.name().into());
                         row.exemption = access.exemption.as_ref().map(|(p, r)| format!("{p}: {r}"));
+                        row.seeks = access
+                            .doc
+                            .as_ref()
+                            .filter(|d| !d.paths.is_empty())
+                            .map(|d| {
+                                d.paths
+                                    .iter()
+                                    .map(|p| quoted(p))
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            });
                     }
                 }
                 row
@@ -194,9 +224,15 @@ fn field(out: &mut String, v: Option<&str>) {
     }
 }
 
-/// The rows in text form: a header line, then one line per row, each ending with LF.
+/// The rows in text form, in the version epoch 1 writes: a header line, then one line per row, each ending with LF.
 pub fn write_rows(rows: &[PlanRow]) -> String {
-    let mut out = COLUMNS.join("\t");
+    write_rows_version(rows, VERSION)
+}
+
+/// The rows in the text form of format version `version` (1 to 3): versions 1 and 2 leave out `seeks`.
+pub fn write_rows_version(rows: &[PlanRow], version: u32) -> String {
+    let n = column_count(version);
+    let mut out = COLUMNS[..n].join("\t");
     out.push('\n');
     for r in rows {
         let ints = [Some(r.node.to_string()), r.parent.map(|p| p.to_string())];
@@ -213,10 +249,12 @@ pub fn write_rows(rows: &[PlanRow]) -> String {
         let tail = [
             r.estimate_rows.map(|n| n.to_string()),
             r.actual_rows.map(|n| n.to_string()),
+            r.seeks.clone(),
         ];
         let mut fields: Vec<Option<String>> = ints.to_vec();
         fields.extend(texts.iter().map(|t| t.cloned()));
         fields.extend(tail);
+        fields.truncate(n);
         for (i, f) in fields.iter().enumerate() {
             if i > 0 {
                 out.push('\t');
@@ -228,11 +266,19 @@ pub fn write_rows(rows: &[PlanRow]) -> String {
     out
 }
 
-/// Checks that rows hold only the values of format version `version` (1 or 2): a version 1 file has no
-/// `MergeJoin`, `SortedAggregate` or `index-scan`. Returns the first row that breaks it and why.
+/// Checks that rows hold only the values of format version `version` (1 to 3): a version 1 file has no
+/// `MergeJoin`, `SortedAggregate` or `index-scan`, and a version 1 or 2 file no `seeks`. Returns the first row that
+/// breaks it and why.
 pub fn check_version(rows: &[PlanRow], version: u32) -> Result<(), String> {
+    if version == 1 || version == 2 {
+        for r in rows {
+            if r.seeks.is_some() {
+                return Err(format!("node {}: `seeks` is a version 3 column", r.node));
+            }
+        }
+    }
     match version {
-        2 => Ok(()),
+        2 | 3 => Ok(()),
         1 => {
             for r in rows {
                 if V2_OPERATORS.contains(&r.operator.as_str()) {
@@ -326,8 +372,15 @@ fn int<T: std::str::FromStr>(
     })
 }
 
-/// Reads rows text: the header, then the rows. Every rule of the wiki page's "Text form" is checked.
+/// Reads rows text of the version epoch 1 writes: the header, then the rows. Every rule of the wiki page's "Text
+/// form" is checked.
 pub fn read_rows(text: &str) -> Result<Vec<PlanRow>, RowsError> {
+    read_rows_version(text, VERSION)
+}
+
+/// Reads rows text of format version `version` (1 to 3); a version 1 or 2 row's `seeks` is `None`.
+pub fn read_rows_version(text: &str, version: u32) -> Result<Vec<PlanRow>, RowsError> {
+    let columns = &COLUMNS[..column_count(version)];
     let at = |line: usize, col: usize, m: String| RowsError {
         line,
         col,
@@ -346,12 +399,15 @@ pub fn read_rows(text: &str) -> Result<Vec<PlanRow>, RowsError> {
     }
     let mut lines = text[..text.len() - 1].split('\n').enumerate();
     match lines.next() {
-        Some((_, h)) if h == COLUMNS.join("\t") => {}
+        Some((_, h)) if h == columns.join("\t") => {}
         _ => {
             return Err(at(
                 1,
                 1,
-                "the header isn't the twelve column names separated by tabs".into(),
+                format!(
+                    "the header isn't version {version}'s {} column names separated by tabs",
+                    columns.len()
+                ),
             ));
         }
     }
@@ -359,11 +415,11 @@ pub fn read_rows(text: &str) -> Result<Vec<PlanRow>, RowsError> {
     for (i, l) in lines {
         let line = i + 1;
         let parts: Vec<&str> = l.split('\t').collect();
-        if parts.len() != COLUMNS.len() {
+        if parts.len() != columns.len() {
             return Err(at(
                 line,
                 1,
-                format!("{} fields, not {}", parts.len(), COLUMNS.len()),
+                format!("{} fields, not {}", parts.len(), columns.len()),
             ));
         }
         let mut col = 1;
@@ -375,7 +431,7 @@ pub fn read_rows(text: &str) -> Result<Vec<PlanRow>, RowsError> {
             col += p.chars().count() + 1;
         }
         let mut v = vals.into_iter();
-        let mut next = || v.next().expect("twelve fields");
+        let mut next = || v.next().flatten();
         let node = int::<i32>(next(), line, cols[0])?
             .ok_or_else(|| at(line, cols[0], "node is never null".into()))?;
         let parent = int::<i32>(next(), line, cols[1])?;
@@ -393,6 +449,7 @@ pub fn read_rows(text: &str) -> Result<Vec<PlanRow>, RowsError> {
             exemption: next(),
             estimate_rows: int::<i64>(next(), line, cols[10])?,
             actual_rows: int::<i64>(next(), line, cols[11])?,
+            seeks: next(),
         };
         if let Some(a) = &row.access
             && !ACCESS.contains(&a.as_str())

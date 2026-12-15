@@ -705,8 +705,8 @@ fn check_ir_text(_: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     Ok(names.len())
 }
 
-/// crossdb-plan/1 (DB 46) and /2 (DB 42): every `.cxplan` file has its version's header and markers, its rows read
-/// and write back to the same bytes, and a version 1 file holds no version 2 value. crossdb-opt's own golden test
+/// crossdb-plan/1 (DB 46), /2 (DB 42) and /3 (DB 18): every `.cxplan` file has its version's header and markers, its
+/// rows read and write back in its version to the same bytes, and a file holds no value of a later version. crossdb-opt's own golden test
 /// also plans each file's statement and compares the rows.
 fn check_plan(g: &Golden, dir: &Path) -> Result<usize, GoldenError> {
     let rd = std::fs::read_dir(dir).map_err(|e| fail(dir, "", 0, "directory", e.to_string()))?;
@@ -739,11 +739,11 @@ fn check_plan(g: &Golden, dir: &Path) -> Result<usize, GoldenError> {
             return Err(fail(dir, name, 0, "rows", "no `-- rows` line"));
         };
         let at = text.len() - rows.len();
-        let read = crossdb_opt::read_rows(rows)
+        let read = crossdb_opt::read_rows_version(rows, g.version)
             .map_err(|e| fail(dir, name, at as u64, "rows", e.to_string()))?;
         crossdb_opt::check_version(&read, g.version)
             .map_err(|e| fail(dir, name, at as u64, "rows", e))?;
-        if crossdb_opt::write_rows(&read) != rows {
+        if crossdb_opt::write_rows_version(&read, g.version) != rows {
             return Err(fail(
                 dir,
                 name,
@@ -1592,6 +1592,11 @@ pub const GOLDEN: &[Golden] = &[
     Golden {
         id: "crossdb-plan",
         version: 2,
+        check: check_plan,
+    },
+    Golden {
+        id: "crossdb-plan",
+        version: 3,
         check: check_plan,
     },
     Golden {

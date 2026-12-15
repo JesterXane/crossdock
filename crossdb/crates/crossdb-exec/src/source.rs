@@ -38,6 +38,9 @@ pub enum RangeEnd {
 /// An index read: equality values on the leading columns, then an optional range on the next column. With no
 /// equality values and no range it reads every row: an index scan (DB 42 decision 17).
 ///
+/// A read of a path or inverted index (DB 18 decisions 280 to 282) names the index and gives its [`Seek`]s over the
+/// index's key columns instead; its rows come in row id order, each once.
+///
 /// The rows come in the key order of the index read (`row-key/1`: ascending, NULLs first, each text column under its
 /// collation), rows with equal keys in the order they were inserted, so a merge join or sorted aggregation can
 /// rely on it.
@@ -50,6 +53,18 @@ pub struct IndexRead {
     pub index: Vec<usize>,
     /// The equality values, one per column of `columns`, or one fewer when `range` is set (the last column has the
     /// range). A NULL equality value matches no row.
+    pub equal: Vec<Option<Value>>,
+    pub range: Option<(RangeEnd, RangeEnd)>,
+    /// A path or inverted index, by name: then `seeks` is read instead of `columns`, `equal` and `range`.
+    pub name: Option<String>,
+    /// The seeks of a named read; a row any of them finds is read.
+    pub seeks: Vec<Seek>,
+}
+
+/// One seek of a named index read: equality values on the index's leading key columns, then an optional range on
+/// the next one. A NULL equality value finds nothing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Seek {
     pub equal: Vec<Option<Value>>,
     pub range: Option<(RangeEnd, RangeEnd)>,
 }
@@ -222,7 +237,7 @@ impl MemTables {
                 .read()
                 .unwrap_or_else(|p| p.into_inner())
                 .iter()
-                .any(|i| i.columns == columns)
+                .any(|i| i.is_on(columns))
         })
     }
 
@@ -281,33 +296,151 @@ impl Tables for MemTables {
     }
 }
 
-/// One sorted index of a [`MemTable`]: `row-key/1` bytes of its columns to the live rows that have them, in row id
-/// order.
+/// One sorted index of a [`MemTable`]: `row-key/1` bytes of its key to the live rows that have it, in row id
+/// order. A path or inverted index (DB 18) is named, and its document key part gives a row one key per distinct
+/// tuple of values, as `crossdb-table`'s path indexes do (decisions 202 and 203).
 struct MemIndex {
+    /// Its column parts, in key order.
     columns: Vec<usize>,
+    /// For a path or inverted index: its name and its document key part.
+    named: Option<(String, DocPart)>,
     keys: Vec<KeyColumn>,
     map: BTreeMap<Vec<u8>, Vec<u32>>,
 }
 
+/// A path or inverted index's document key part: where its key columns go among the column parts, and how a row's
+/// values for them are found.
+pub(crate) struct DocPart {
+    at: usize,
+    values: DocValues,
+}
+
+enum DocValues {
+    Path(crate::pathkey::PathValues),
+    Inverted(crate::pathkey::InvertedValues),
+}
+
+fn filter_err(e: crate::filter::FilterError) -> ExecError {
+    match e {
+        crate::filter::FilterError::Exec(e) => e,
+        other => ExecError::internal(other.to_string()),
+    }
+}
+
 impl MemIndex {
-    fn key(&self, row: &[Option<Value>]) -> Result<Vec<u8>> {
-        encode(&self.keys, &pick(row, &self.columns))
+    /// The distinct keys `row` has: one for a column index, one per distinct tuple of its document key part's
+    /// values for a path or inverted index (none when it has no value).
+    fn keys_of(&self, row: &[Option<Value>]) -> Result<Vec<Vec<u8>>> {
+        let cols = pick(row, &self.columns);
+        let Some((_, part)) = &self.named else {
+            return Ok(vec![encode(&self.keys, &cols)?]);
+        };
+        let tuples: Vec<Vec<Option<Value>>> = match &part.values {
+            DocValues::Path(p) => p
+                .eval(row)
+                .map_err(filter_err)?
+                .into_iter()
+                .map(|v| vec![Some(v)])
+                .collect(),
+            DocValues::Inverted(p) => p
+                .eval(row)
+                .map_err(filter_err)?
+                .into_iter()
+                .map(|(path, v)| vec![Some(Value::Text(path)), v])
+                .collect(),
+        };
+        let mut out = Vec::with_capacity(tuples.len());
+        for t in tuples {
+            let mut vals = cols.clone();
+            let at = part.at.min(vals.len());
+            vals.splice(at..at, t);
+            let k = encode(&self.keys, &vals)?;
+            if !out.contains(&k) {
+                out.push(k);
+            }
+        }
+        Ok(out)
     }
 
     fn add(&mut self, row: &[Option<Value>], r: u32) -> Result<()> {
-        let ids = self.map.entry(self.key(row)?).or_default();
-        let at = ids.partition_point(|x| *x < r);
-        ids.insert(at, r);
+        for k in self.keys_of(row)? {
+            let ids = self.map.entry(k).or_default();
+            let at = ids.partition_point(|x| *x < r);
+            ids.insert(at, r);
+        }
         Ok(())
     }
 
     fn remove(&mut self, row: &[Option<Value>], r: u32) -> Result<()> {
-        let k = self.key(row)?;
-        if let Some(ids) = self.map.get_mut(&k) {
-            ids.retain(|x| *x != r);
-            if ids.is_empty() {
-                self.map.remove(&k);
+        for k in self.keys_of(row)? {
+            if let Some(ids) = self.map.get_mut(&k) {
+                ids.retain(|x| *x != r);
+                if ids.is_empty() {
+                    self.map.remove(&k);
+                }
             }
+        }
+        Ok(())
+    }
+
+    /// A column index on exactly `columns`.
+    fn is_on(&self, columns: &[usize]) -> bool {
+        self.named.is_none() && self.columns == columns
+    }
+
+    /// The rows one seek of a named read finds, added to `out`.
+    fn seek(&self, seek: &Seek, out: &mut Vec<u32>) -> Result<()> {
+        if seek.equal.iter().any(Option::is_none) {
+            return Ok(());
+        }
+        let eq = seek.equal.len();
+        if eq > self.keys.len() || (seek.range.is_some() && eq >= self.keys.len()) {
+            return Err(ExecError::internal(
+                "a seek has more values than its index has key columns",
+            ));
+        }
+        let prefix = encode(&self.keys[..eq], &seek.equal)?;
+        let after = |p: &[u8]| match prefix_successor(p) {
+            Some(s) => Bound::Excluded(s),
+            None => Bound::Unbounded,
+        };
+        let (lo, hi) = match &seek.range {
+            None => (Bound::Included(prefix.clone()), after(&prefix)),
+            Some((lo, hi)) => {
+                // In a descending key column the larger value comes first.
+                let (lo, hi) = if self.keys[eq].descending {
+                    (hi, lo)
+                } else {
+                    (lo, hi)
+                };
+                let with = |v: &Value| -> Result<Vec<u8>> {
+                    let mut vals = seek.equal.clone();
+                    vals.push(Some(v.clone()));
+                    encode(&self.keys[..=eq], &vals)
+                };
+                let lo = match lo {
+                    RangeEnd::Unbounded => Bound::Included(prefix.clone()),
+                    RangeEnd::Included(v) => Bound::Included(with(v)?),
+                    RangeEnd::Excluded(v) => match after(&with(v)?) {
+                        Bound::Excluded(s) => Bound::Included(s),
+                        _ => return Ok(()),
+                    },
+                };
+                let hi = match hi {
+                    RangeEnd::Unbounded => after(&prefix),
+                    RangeEnd::Included(v) => after(&with(v)?),
+                    RangeEnd::Excluded(v) => Bound::Excluded(with(v)?),
+                };
+                (lo, hi)
+            }
+        };
+        if let (Bound::Included(a), Bound::Excluded(b)) = (&lo, &hi)
+            && a >= b
+        {
+            return Ok(());
+        }
+        for (_, rs) in self.map.range((lo, hi)) {
+            out.extend_from_slice(rs);
         }
         Ok(())
     }
@@ -381,9 +514,86 @@ impl MemTable {
             m.add_index(k.columns.clone())?;
         }
         for i in indexes {
-            m.add_index(i.columns.iter().map(|c| c.0).collect())?;
+            m.add_catalog_index(i)?;
         }
         Ok(m)
+    }
+
+    /// Adds a sorted index for a catalog index: a column index, or a named path or inverted index (DB 18).
+    pub fn add_catalog_index(&self, i: &crossdb_catalog::Index) -> Result<()> {
+        let columns: Vec<usize> = i.columns.iter().map(|c| c.0).collect();
+        let (at, values, keys) = match &i.kind {
+            crossdb_catalog::IndexKind::Columns => return self.add_index(columns),
+            crossdb_catalog::IndexKind::Path(p) => {
+                let values = crate::pathkey::PathValues::new(
+                    p.column,
+                    &self.types[p.column],
+                    &p.path,
+                    p.ty.clone(),
+                )
+                .map_err(filter_err)?;
+                let key = KeyColumn {
+                    ty: p.ty.clone(),
+                    descending: !p.asc,
+                    nulls_last: false,
+                    collation: None,
+                };
+                (p.at, DocValues::Path(values), vec![key])
+            }
+            crossdb_catalog::IndexKind::Inverted { column } => {
+                let values = crate::pathkey::InvertedValues::new(*column, &self.types[*column])
+                    .map_err(filter_err)?;
+                let key = |ty: Type| KeyColumn {
+                    ty,
+                    descending: false,
+                    nulls_last: false,
+                    collation: None,
+                };
+                (
+                    0,
+                    DocValues::Inverted(values),
+                    vec![key(Type::Text), key(Type::Any)],
+                )
+            }
+        };
+        let name = i
+            .name
+            .parts
+            .iter()
+            .map(|p| p.text.as_str())
+            .collect::<Vec<_>>()
+            .join(".");
+        if self.has_named_index(&name) {
+            return Ok(());
+        }
+        let mut all_keys = self.key_columns(&columns);
+        let at = at.min(all_keys.len());
+        all_keys.splice(at..at, keys);
+        let mut index = MemIndex {
+            columns,
+            named: Some((name, DocPart { at, values })),
+            keys: all_keys,
+            map: BTreeMap::new(),
+        };
+        for (r, row) in self.read_rows().iter().enumerate() {
+            if let Some(row) = row {
+                index.add(row, r as u32)?;
+            }
+        }
+        self.indexes
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(index);
+        Ok(())
+    }
+
+    /// Whether the table has the path or inverted index `name`.
+    pub fn has_named_index(&self, name: &str) -> bool {
+        self.indexes
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .any(|i| i.named.as_ref().is_some_and(|(n, _)| n == name))
     }
 
     /// The catalog definition, for a table made by [`MemTable::for_table`].
@@ -408,6 +618,7 @@ impl MemTable {
         let keys = self.key_columns(&columns);
         let mut index = MemIndex {
             columns,
+            named: None,
             keys,
             map: BTreeMap::new(),
         };
@@ -447,7 +658,7 @@ impl MemTable {
             .read()
             .unwrap_or_else(|p| p.into_inner())
             .iter()
-            .any(|i| i.columns == columns);
+            .any(|i| i.is_on(columns));
         if has {
             Ok(())
         } else {
@@ -463,7 +674,7 @@ impl MemTable {
         let idx = self.indexes.read().unwrap_or_else(|p| p.into_inner());
         let index = idx
             .iter()
-            .find(|i| i.columns == columns)
+            .find(|i| i.is_on(columns))
             .ok_or_else(|| ExecError::internal("an adjacency index is missing"))?;
         let k = encode(&index.keys, vals)?;
         Ok(index
@@ -635,12 +846,28 @@ impl TableSource for MemTable {
             return Ok(Vec::new());
         }
         let idx = self.indexes.read().unwrap_or_else(|p| p.into_inner());
+        if let Some(name) = &read.name {
+            let index = idx
+                .iter()
+                .find(|i| i.named.as_ref().is_some_and(|(n, _)| n == name))
+                .ok_or_else(|| ExecError::internal(format!("the table has no index {name}")))?;
+            let mut found = Vec::new();
+            for seek in &read.seeks {
+                index.seek(seek, &mut found)?;
+            }
+            drop(idx);
+            found.sort_unstable();
+            found.dedup();
+            return self.batches(found.into_iter().map(|r| r as usize), cols);
+        }
         let found = if read.index.is_empty() {
             idx.iter().find(|i| {
-                i.columns.len() >= read.columns.len() && i.columns.starts_with(&read.columns)
+                i.named.is_none()
+                    && i.columns.len() >= read.columns.len()
+                    && i.columns.starts_with(&read.columns)
             })
         } else {
-            idx.iter().find(|i| i.columns == read.index)
+            idx.iter().find(|i| i.is_on(&read.index))
         };
         let Some(index) = found else {
             // No such index: every row is a superset of the matches, put in the key order promised.
@@ -701,7 +928,7 @@ fn key_exists(
     e: &[u8],
     removed: &HashSet<usize>,
 ) -> Result<bool> {
-    if let Some(i) = idx.iter().find(|i| i.columns == cols) {
+    if let Some(i) = idx.iter().find(|i| i.is_on(cols)) {
         return Ok(i
             .map
             .get(e)
@@ -1013,6 +1240,14 @@ impl MemTables {
             }
         }
 
+        // A path or inverted index's values for each new row (DB 18 decision 201): a value its type can't hold
+        // fails the statement before anything changes.
+        for i in idx.iter().filter(|i| i.named.is_some()) {
+            for row in &new {
+                i.keys_of(row)?;
+            }
+        }
+
         // Everything checks: apply.
         for r in deletes {
             if let Some(old) = rows[r].take() {
@@ -1166,6 +1401,8 @@ mod tests {
             index: Vec::new(),
             equal: vec![Some(Value::Text("g3".into()))],
             range: None,
+            name: None,
+            seeks: Vec::new(),
         };
         let n: usize = t.read(&seek, &[0]).unwrap().iter().map(Batch::len).sum();
         assert_eq!(n, 10_000);
@@ -1177,6 +1414,8 @@ mod tests {
                 RangeEnd::Included(Value::Int64(13)),
                 RangeEnd::Excluded(Value::Int64(53)),
             )),
+            name: None,
+            seeks: Vec::new(),
         };
         let rows: Vec<_> = t
             .read(&range, &[0])
@@ -1198,6 +1437,8 @@ mod tests {
             index: Vec::new(),
             equal: vec![None],
             range: None,
+            name: None,
+            seeks: Vec::new(),
         };
         assert!(t.read(&null, &[0]).unwrap().is_empty());
     }
@@ -1339,6 +1580,8 @@ mod tests {
             index: Vec::new(),
             equal: vec![Some(Value::Text("b".into()))],
             range: None,
+            name: None,
+            seeks: Vec::new(),
         };
         assert!(parts.read(&seek, &[0]).unwrap().is_empty());
         // Updating a row twice in one statement is refused.

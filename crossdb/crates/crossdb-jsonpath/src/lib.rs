@@ -5,6 +5,7 @@
 
 use std::fmt;
 
+pub mod index;
 pub mod num;
 pub mod parse;
 pub mod template;

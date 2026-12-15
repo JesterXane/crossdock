@@ -608,8 +608,9 @@ pub const EPOCHS: &[Epoch] = &[Epoch {
         ("page-alloc", 1),
         ("page-locator", 1),
         ("page-anchor", 1),
-        // DB 42 (JAM-769, decision 16): before the first release, epoch 1 writes the plan rows' version 2.
-        ("crossdb-plan", 2),
+        // DB 42 (JAM-769, decision 16): before the first release, epoch 1 writes the plan rows' version 2; DB 18
+        // (JAM-745, decision 282) moves it on to version 3 the same way.
+        ("crossdb-plan", 3),
         ("c-abi", 1),
         ("lz4-block", 1),
         ("exec-spill", 1),

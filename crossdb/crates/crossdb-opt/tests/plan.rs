@@ -319,3 +319,112 @@ fn data_change_reads_through_its_access_path() {
         "CQ-PLAN-0001"
     );
 }
+
+const DOCS: &str =
+    "CREATE TABLE orders (id BIGINT PRIMARY KEY, status TEXT NOT NULL, doc DOCUMENT);
+CREATE INDEX orders_sku ON orders (doc PATH '$.lines[*].sku' AS TEXT);
+CREATE INDEX orders_total ON orders (doc PATH '$.total' AS DECIMAL(12, 2));
+CREATE TABLE notes (id BIGINT PRIMARY KEY, doc JSON);
+CREATE INVERTED INDEX notes_doc ON notes (doc);";
+
+/// The one access of `statement` over [`DOCS`]: (index, seek names, seeks).
+fn doc_access(statement: &str) -> (Option<String>, Vec<String>, Vec<String>) {
+    let (cat, _, _, ir) = prepare(DOCS, statement);
+    let p = plan(&ir, &cat).unwrap_or_else(|e| panic!("{statement}: {e}"));
+    let a = p.accesses();
+    assert_eq!(a.len(), 1, "{statement}");
+    let a = a[0];
+    (
+        a.index.clone(),
+        a.seek_names.clone(),
+        a.doc.as_ref().map(|d| d.paths.clone()).unwrap_or_default(),
+    )
+}
+
+/// Decision 280: a path index answers a `JSON_EXISTS` filter on its exact path, and `JSON_VALUE` on it, but only
+/// with a literal of its type's JSON kind and behaviors that keep the rows it leaves out from mattering.
+#[test]
+fn a_path_index_answers_only_its_own_path_and_kind() {
+    let used = |w: &str| {
+        doc_access(&format!("SELECT id FROM orders WHERE {w}"))
+            .0
+            .is_some()
+    };
+    assert!(used(r#"JSON_EXISTS(doc, '$.lines[*].sku ? (@ == "A-1")')"#));
+    assert!(used(r#"JSON_EXISTS(doc, '$.lines[*].sku ? ("A-1" == @)')"#));
+    assert!(used("JSON_EXISTS(doc, '$.total ? (@ < 10.5)')"));
+    assert!(used(
+        "JSON_VALUE(doc, '$.total' RETURNING DECIMAL(12, 2)) = 7"
+    ));
+    for w in [
+        // Another path, another mode, another kind of literal, a comparison no key order answers.
+        r#"JSON_EXISTS(doc, '$.lines.sku ? (@ == "A-1")')"#,
+        r#"JSON_EXISTS(doc, 'strict $.lines[*].sku ? (@ == "A-1")')"#,
+        "JSON_EXISTS(doc, '$.lines[*].sku ? (@ == 1)')",
+        r#"JSON_EXISTS(doc, '$.lines[*].sku ? (@ != "A-1")')"#,
+        // An error or a default for the rows the seek leaves out would change the result.
+        r#"JSON_EXISTS(doc, '$.lines[*].sku ? (@ == "A-1")' ERROR ON ERROR)"#,
+        "JSON_VALUE(doc, '$.total' RETURNING DECIMAL(12, 2) DEFAULT 7 ON EMPTY) = 7",
+        // Another type.
+        "JSON_VALUE(doc, '$.total' RETURNING BIGINT) = 7",
+    ] {
+        assert!(!used(w), "{w}");
+    }
+}
+
+/// Decision 287: a lax path is sought at every stored path lax mode can match, a strict one at itself, and a lax
+/// path past 64 stored paths isn't sought at all.
+#[test]
+fn an_inverted_index_seeks_every_stored_path_a_lax_chain_can_match() {
+    let (index, names, seeks) =
+        doc_access(r#"SELECT id FROM notes WHERE JSON_EXISTS(doc, '$.a ? (@ == "x")')"#);
+    assert_eq!(index.as_deref(), Some("notes_doc"));
+    assert_eq!(names, ["doc PATH", "doc VALUE"]);
+    assert_eq!(
+        seeks,
+        [
+            "$.a",
+            "$.a[*]",
+            "$.a[*][*]",
+            "$[*].a",
+            "$[*].a[*]",
+            "$[*].a[*][*]"
+        ]
+    );
+    let (_, _, seeks) =
+        doc_access(r#"SELECT id FROM notes WHERE JSON_EXISTS(doc, 'strict $.a.b ? (@ == "x")')"#);
+    assert_eq!(seeks, ["$.a.b"]);
+    let (index, _, _) =
+        doc_access(r#"SELECT id FROM notes WHERE JSON_EXISTS(doc, '$.a.b.c.d.e ? (@ == "x")')"#);
+    assert_eq!(index, None);
+    // A boolean is sought by equality only.
+    let (index, _, _) =
+        doc_access("SELECT id FROM notes WHERE JSON_EXISTS(doc, '$.a ? (@ > true)')");
+    assert_eq!(index, None);
+}
+
+/// Decision 288: when a path index and an inverted index both answer a conjunct, the path index is read.
+#[test]
+fn a_path_index_ranks_before_an_inverted_index() {
+    let setup = "CREATE TABLE t (id BIGINT PRIMARY KEY, doc DOCUMENT);
+CREATE INVERTED INDEX t_doc ON t (doc);
+CREATE INDEX t_sku ON t (doc PATH '$.sku' AS TEXT);";
+    let (cat, _, _, ir) = prepare(
+        setup,
+        r#"SELECT id FROM t WHERE JSON_EXISTS(doc, '$.sku ? (@ == "A")')"#,
+    );
+    let p = plan(&ir, &cat).unwrap();
+    assert_eq!(p.accesses()[0].index.as_deref(), Some("t_sku"));
+}
+
+/// A document conjunct no index answers is a refused scan under `SCAN POLICY FORBID`.
+#[test]
+fn an_unanswered_document_conjunct_is_a_refused_scan() {
+    let r = common::run_with(
+        "CREATE TABLE t (id BIGINT PRIMARY KEY, doc DOCUMENT)",
+        r#"SELECT id FROM t WHERE JSON_EXISTS(doc, '$.sku ? (@ == "A")')"#,
+        ScanPolicy::Forbid,
+    );
+    let e = r.unwrap_err();
+    assert!(e.to_string().contains("CQ-PLAN-0001"), "{e}");
+}

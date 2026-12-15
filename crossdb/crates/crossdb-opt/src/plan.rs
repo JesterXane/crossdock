@@ -1,6 +1,6 @@
 //! The physical plan arena (DB 46 decision 17): a tree of plan nodes, each pointing at the IR node it implements.
 //! The IR and its text format stay unchanged; DB 41 lowers from this tree, and [`crate::rows`] prints it as
-//! `crossdb-plan/2` rows (wiki CrossDB-Plan-Format).
+//! `crossdb-plan/3` rows (wiki CrossDB-Plan-Format).
 //!
 //! The plan is a tree, not the IR's DAG: an IR node shared by two parents (a `WITH` query referenced twice) is
 //! planned once per parent, each copy with the predicates that reach it there (decision 32).
@@ -88,6 +88,36 @@ pub struct Access {
     pub exemption: Option<(String, String)>,
     /// The equality columns the read has, by name in table order: what CQ-PLAN-0001 says an index needs.
     pub equality_names: Vec<String>,
+    /// For a read through a path or inverted index (DB 18 decisions 280 to 282 and 287): its document key part's
+    /// seek. Then `seek_columns` holds the column parts sought before it, `index_columns` is empty (the read
+    /// promises no order) and the index is found by its name.
+    pub doc: Option<DocSeek>,
+}
+
+/// The seek on a path or inverted index's document key part.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocSeek {
+    /// The key part's position among the index's key parts; for an inverted index, its leaf path's (0).
+    pub at: usize,
+    /// The DOCUMENT or JSON column.
+    pub column: usize,
+    /// For an inverted index: the stored leaf paths sought, in the order the plan's `seeks` column lists them.
+    /// Empty for a path index.
+    pub paths: Vec<String>,
+    /// The comparison: `Eq` seeks the value, any other a range bounded by it.
+    pub op: crossdb_jsonpath::index::Op,
+    pub value: DocValue,
+    /// The path key part's type; `ANY` for an inverted index's value.
+    pub ty: crossdb_types::ty::Type,
+}
+
+/// The value a document key part is sought with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DocValue {
+    /// The literal of a `JSON_EXISTS` filter: a JSON string, number or boolean.
+    Literal(crossdb_types::document::Document),
+    /// The other operand of a `JSON_VALUE` comparison: a value known before the read.
+    Expr(ExprId),
 }
 
 /// What a plan node does.
