@@ -187,14 +187,24 @@ fn syntax_errors_are_refused() {
 
 #[test]
 fn nesting_is_limited() {
-    let ok = format!("{}a{}", "(".repeat(MAX_DEPTH), ")".repeat(MAX_DEPTH));
-    assert!(m(&ok, "a"));
-    let deep = format!(
-        "{}a{}",
-        "(".repeat(MAX_DEPTH + 1),
-        ")".repeat(MAX_DEPTH + 1)
-    );
-    refused(&deep);
+    // The parser and compiler recurse once per level, so the deepest pattern needs more than a test thread's default
+    // 2 MiB in a debug build (about 1.9 MiB on x86_64, more on aarch64). Patterns are compiled on the executor's
+    // workers, which have 8 MiB (src/sched.rs), so the test runs on the same.
+    std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(|| {
+            let ok = format!("{}a{}", "(".repeat(MAX_DEPTH), ")".repeat(MAX_DEPTH));
+            assert!(m(&ok, "a"));
+            let deep = format!(
+                "{}a{}",
+                "(".repeat(MAX_DEPTH + 1),
+                ")".repeat(MAX_DEPTH + 1)
+            );
+            refused(&deep);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 #[test]
