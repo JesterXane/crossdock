@@ -127,7 +127,7 @@ fn inside_health() -> bool {
     println!("  {:<12} {:<17} {:<7} body", "unit", "address", "status");
     let mut ok = true;
     for u in &t.units {
-        let r = get_h2(&u.listen, "/health/ready");
+        let r = get_h2(u.listen(), "/health/ready");
         let (status, body) = match &r {
             Ok(r) => (
                 r.status.to_string(),
@@ -135,7 +135,12 @@ fn inside_health() -> bool {
             ),
             Err(e) => ("-".into(), e.to_string()),
         };
-        println!("  {:<12} {:<17} {:<7} {body}", u.service, u.listen, status);
+        println!(
+            "  {:<12} {:<17} {:<7} {body}",
+            u.service,
+            u.listen(),
+            status
+        );
         ok &= r.is_ok_and(|r| r.status == 200);
     }
     let routes: Vec<String> = t
@@ -159,7 +164,7 @@ fn inside_health() -> bool {
 /// Scene 2, inside: the same PIM response through the router and from PIM's own host.
 fn inside_same_bytes() -> bool {
     let t = topology();
-    let pim = t.unit("pim").expect("a pim unit").listen.clone();
+    let pim = t.unit("pim").expect("a pim unit").listen().to_string();
     let path = "/api/pim/v1/items/by-sku/HK-1001";
     title("The PIM HTTP API through the router, and on PIM's own host");
     note(&format!(

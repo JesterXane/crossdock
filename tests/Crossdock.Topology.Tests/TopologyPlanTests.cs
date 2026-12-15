@@ -4,7 +4,9 @@ namespace Crossdock.Topology.Tests;
 
 public sealed class TopologyPlanTests
 {
-    private static string Golden(string name)
+    private static string Golden(string name) => Golden(1, name);
+
+    private static string Golden(int version, string name)
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Crossdock.slnx")))
@@ -12,7 +14,7 @@ public sealed class TopologyPlanTests
             dir = dir.Parent;
         }
         Assert.NotNull(dir);
-        return Path.Combine(dir.FullName, "arch", "crates", "arch-topology", "golden", "topology", "v1", name);
+        return Path.Combine(dir.FullName, "arch", "crates", "arch-topology", "golden", "topology", $"v{version}", name);
     }
 
     [Fact]
@@ -40,12 +42,15 @@ public sealed class TopologyPlanTests
     }
 
     [Theory]
-    [InlineData("plan 2\n")]
+    [InlineData("plan 3\n")]
+    [InlineData("plan 2\ntopology t\nunit u\nlisten a:1\nrouter a:2\n")]
+    [InlineData("plan 2\ntopology t\nunit u\ninstance u@a:1\nlisten a:1\nzone z\ncell c\nrouter a:2\nrenew 1\n")]
+    [InlineData("plan 2\ntopology t\nunit u\ninstance u@a:1\nlisten a:1\nzone z\ncell c\nrouter a:2\nregistry a:3\nrenew 01\n")]
     [InlineData("plan 1\ntopology t\nlisten 127.0.0.1:1\n")]
     [InlineData("plan 1\ntopology t\nunit u\nlisten a:1\nrouter a:2\npeer x\n")]
     [InlineData("plan 1\ntopology t\nunit u\nlisten a:1\nrouter a:2\npeer x a:3\npeer x a:4\n")]
     [InlineData("plan 1\ntopology t\nunit u\nlisten a:1\nrouter a:2\nextra\n")]
-    public void Refuses_text_that_is_not_plan_1(string text)
+    public void Refuses_text_that_is_not_a_plan(string text)
     {
         Assert.Throws<TopologyException>(() => TopologyPlan.Parse(text));
     }
@@ -75,5 +80,51 @@ public sealed class TopologyPlanTests
         var e = Assert.Throws<TopologyException>(() => TopologyPlan.Load(Golden("example.cxt"), "billing"));
         Assert.Contains("unknown-unit", e.Message);
         Assert.Contains("has no unit billing", e.Message);
+    }
+
+    [Fact]
+    public void Loads_a_plan_2_for_an_instance_id_through_the_native_library()
+    {
+        var plan = TopologyPlan.Load(Golden(3, "example.cxt"), "sample@127.0.0.1:8202");
+        Assert.Equal(2, plan.Version);
+        Assert.Equal("sample", plan.Unit);
+        Assert.Equal("sample@127.0.0.1:8202", plan.Instance);
+        Assert.Equal("127.0.0.1:8202", plan.Listen);
+        Assert.Equal(("west", "c2"), (plan.Zone, plan.Cell));
+        Assert.Null(plan.Data);
+        Assert.Equal(["127.0.0.1:8761", "127.0.0.1:8762", "127.0.0.1:8763"], plan.RegistryNodes);
+        Assert.NotNull(plan.Registry);
+        Assert.Equal(TimeSpan.FromSeconds(1), plan.Registry.Renew);
+        Assert.Equal(TimeSpan.FromSeconds(3), plan.Registry.Expire);
+        Assert.Equal(85, plan.Registry.RenewalThresholdPercent);
+        Assert.Equal(TimeSpan.FromMinutes(3), plan.Registry.StaleAfter);
+        Assert.Equal(["pim"], plan.Peers.Keys);
+        Assert.Equal(["127.0.0.1:8101"], plan.PeerInstances["pim"]);
+    }
+
+    [Fact]
+    public void Lists_every_instance_of_a_peer_and_keeps_the_first_as_its_address()
+    {
+        var plan = TopologyPlan.Load(Golden(3, "example.cxt"), "pim");
+        Assert.Equal(["127.0.0.1:8201", "127.0.0.1:8202"], plan.PeerInstances["sample"]);
+        Assert.Equal("127.0.0.1:8201", plan.Peers["sample"]);
+        Assert.Equal("default", plan.Cell);
+    }
+
+    [Fact]
+    public void A_service_with_several_instances_is_ambiguous()
+    {
+        var e = Assert.Throws<TopologyException>(() => TopologyPlan.Load(Golden(3, "example.cxt"), "sample"));
+        Assert.Contains("ambiguous-unit", e.Message);
+    }
+
+    [Fact]
+    public void A_plan_1_has_the_defaults_of_plan_2()
+    {
+        var plan = TopologyPlan.Load(Golden("example.cxt"), "pim");
+        Assert.Equal(1, plan.Version);
+        Assert.Equal("pim@127.0.0.1:8101", plan.Instance);
+        Assert.Empty(plan.RegistryNodes);
+        Assert.Null(plan.Registry);
     }
 }

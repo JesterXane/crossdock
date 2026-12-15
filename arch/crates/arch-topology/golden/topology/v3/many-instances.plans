@@ -1,0 +1,109 @@
+plan 2
+topology t
+unit registry
+instance registry@127.0.0.1:2
+listen 127.0.0.1:2
+zone default
+cell default
+router 127.0.0.1:1
+registry 127.0.0.1:2
+registry 127.0.0.1:12
+renew 30000
+expire 90000
+eviction-interval 60000
+renewal-threshold 85
+threshold-update-interval 900000
+fetch-interval 30000
+delta-retention 180000
+sync-empty-wait 300000
+stale-after 180000
+peer a 127.0.0.1:5
+peer z 127.0.0.1:30
+peer z 127.0.0.1:4
+
+plan 2
+topology t
+unit registry
+instance registry@127.0.0.1:12
+listen 127.0.0.1:12
+zone default
+cell default
+router 127.0.0.1:1
+registry 127.0.0.1:2
+registry 127.0.0.1:12
+renew 30000
+expire 90000
+eviction-interval 60000
+renewal-threshold 85
+threshold-update-interval 900000
+fetch-interval 30000
+delta-retention 180000
+sync-empty-wait 300000
+stale-after 180000
+peer a 127.0.0.1:5
+peer z 127.0.0.1:30
+peer z 127.0.0.1:4
+
+plan 2
+topology t
+unit z
+instance z@127.0.0.1:30
+listen 127.0.0.1:30
+zone default
+cell default
+router 127.0.0.1:1
+registry 127.0.0.1:2
+registry 127.0.0.1:12
+renew 30000
+expire 90000
+eviction-interval 60000
+renewal-threshold 85
+threshold-update-interval 900000
+fetch-interval 30000
+delta-retention 180000
+sync-empty-wait 300000
+stale-after 180000
+peer a 127.0.0.1:5
+
+plan 2
+topology t
+unit z
+instance z@127.0.0.1:4
+listen 127.0.0.1:4
+zone default
+cell default
+router 127.0.0.1:1
+registry 127.0.0.1:2
+registry 127.0.0.1:12
+renew 30000
+expire 90000
+eviction-interval 60000
+renewal-threshold 85
+threshold-update-interval 900000
+fetch-interval 30000
+delta-retention 180000
+sync-empty-wait 300000
+stale-after 180000
+peer a 127.0.0.1:5
+
+plan 2
+topology t
+unit a
+instance a@127.0.0.1:5
+listen 127.0.0.1:5
+zone default
+cell default
+router 127.0.0.1:1
+registry 127.0.0.1:2
+registry 127.0.0.1:12
+renew 30000
+expire 90000
+eviction-interval 60000
+renewal-threshold 85
+threshold-update-interval 900000
+fetch-interval 30000
+delta-retention 180000
+sync-empty-wait 300000
+stale-after 180000
+peer z 127.0.0.1:30
+peer z 127.0.0.1:4

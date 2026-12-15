@@ -89,7 +89,7 @@ impl<R: Runtime> Router<R> {
             ));
         };
         let service = unit.service.clone();
-        let listen = unit.listen.clone();
+        let listen = unit.listen().to_string();
         let client = match self.client(&service, &listen).await {
             Ok(c) => c,
             Err(e) => {

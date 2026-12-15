@@ -20,6 +20,8 @@ problem-catalog 1 arch-problems ARCH-Problem-Catalog-Format crates/arch-problems
 rpc 1 arch-wire ARCH-RPC-Format crates/arch-wire/golden/rpc/v1 crates/arch-wire/src/cxw.rs,crates/arch-wire/src/codec.rs,crates/arch-wire/src/text.rs,crates/arch-wire/src/frame.rs,crates/arch-wire/src/error.rs,crates/arch-wire/src/meta.rs pending:JAM-1078
 rpc-ffi 1 arch-rpc-ffi ARCH-RPC-FFI-Format#golden-files crates/arch-rpc-ffi/golden/rpc-ffi/v1 crates/arch-rpc-ffi/abi/archrpc.abi pending:JAM-1086
 topology 1 arch-topology ARCH-Topology-Format crates/arch-topology/golden/topology/v1 crates/decl-lex/src/lib.rs,crates/decl-lex/src/tree.rs,crates/arch-topology/src/lib.rs pending:JAM-1088
+topology 2 skipped a frozen format 1 golden file pins format 2 as unsupported (JAM-678 decision 39)
+topology 3 arch-topology ARCH-Topology-Format#schema-format-3 crates/arch-topology/golden/topology/v3 crates/decl-lex/src/lib.rs,crates/decl-lex/src/tree.rs,crates/arch-topology/src/lib.rs pending:JAM-1144
 topology-ffi 1 arch-topology-ffi ARCH-Topology-FFI-Format#golden-files crates/arch-topology-ffi/golden/topology-ffi/v1 crates/arch-topology-ffi/abi/archtopo.abi pending:JAM-1088
 resilience-policy 1 arch-policy ARCH-Resilience-Policy-Format crates/arch-policy/golden/resilience-policy/v1 crates/decl-lex/src/lib.rs,crates/decl-lex/src/tree.rs,crates/arch-policy/src/lib.rs pending:JAM-1090
 resilience-vectors 1 arch-resilience ARCH-Resilience-Policy-Format#shared-vectors-format-1 crates/arch-resilience/golden/resilience-vectors/v1 crates/arch-resilience/src/pipeline.rs,crates/arch-resilience/src/policy.rs pending:JAM-1090

@@ -1,0 +1,29 @@
+# Topology manifest (format 3): wiki ARCH-Topology-Format
+format: 3
+name: registry-demo
+
+router:
+  listen: 127.0.0.1:8080
+
+registry:
+  nodes:
+    - 127.0.0.1:8761
+    - 127.0.0.1:8762
+    - 127.0.0.1:8763
+  renew: 1s
+  expire: 3s
+
+units:
+  - service: pim
+    listen: 127.0.0.1:8101
+    data: data/pim
+    zone: east
+    routes:
+      - /api/pim
+  - service: sample
+    instances:
+      - listen: 127.0.0.1:8201
+        zone: east
+      - listen: 127.0.0.1:8202
+        zone: west
+        cell: c2

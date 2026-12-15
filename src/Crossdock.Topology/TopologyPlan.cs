@@ -4,15 +4,16 @@ using System.Text;
 namespace Crossdock.Topology;
 
 /// <summary>
-/// One unit's plan (wiki ARCH-Topology-Format, "The plan"): its own address and data folder, the router's address and
-/// every other unit's address.
+/// One process's plan (wiki ARCH-Topology-Format, "The plan" and "Plan 2"): its own address and data folder, the
+/// router's address and every other unit's address; with plan 2 also its instance id, zone and cell, and the service
+/// registry's nodes and timings.
 /// </summary>
 /// <param name="Topology">The topology's name.</param>
 /// <param name="Unit">The unit's service name.</param>
 /// <param name="Listen">The address the unit listens on, <c>host:port</c>.</param>
 /// <param name="Data">The unit's absolute data folder, or <c>null</c> when it has none.</param>
 /// <param name="Router">The router's address.</param>
-/// <param name="Peers">Every other unit's address, by service name.</param>
+/// <param name="Peers">Every other unit's address, by service name: with several instances, the first in byte order.</param>
 public sealed record TopologyPlan(
     string Topology,
     string Unit,
@@ -21,6 +22,28 @@ public sealed record TopologyPlan(
     string Router,
     IReadOnlyDictionary<string, string> Peers)
 {
+    /// <summary>The plan's version: 1 for a format 1 manifest, 2 for format 3.</summary>
+    public int Version { get; init; } = 1;
+
+    /// <summary>The instance id, <c>&lt;service&gt;@&lt;address&gt;</c>.</summary>
+    public string Instance { get; init; } = $"{Unit}@{Listen}";
+
+    /// <summary>The instance's zone; <c>default</c> in plan 1.</summary>
+    public string Zone { get; init; } = "default";
+
+    /// <summary>The instance's cell; <c>default</c> in plan 1.</summary>
+    public string Cell { get; init; } = "default";
+
+    /// <summary>The registry's node addresses, in the manifest's order; empty in plan 1.</summary>
+    public IReadOnlyList<string> RegistryNodes { get; init; } = [];
+
+    /// <summary>The registry's timings; <c>null</c> in plan 1.</summary>
+    public RegistryTimings? Registry { get; init; }
+
+    /// <summary>Every instance address of every other unit, by service name, each sorted in byte order.</summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<string>> PeerInstances { get; init; } =
+        new SortedDictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+
     /// <summary>The environment variable that names the manifest.</summary>
     public const string TopologyVariable = "CROSSDOCK_TOPOLOGY";
 
@@ -58,8 +81,8 @@ public sealed record TopologyPlan(
     /// <exception cref="TopologyException">The library cannot be loaded, or the manifest is refused: the message is the manifest's located error.</exception>
     public static TopologyPlan Load(string manifest, string unit) => Parse(Native.Plan(manifest, unit));
 
-    /// <summary>Parses <c>plan/1</c> text.</summary>
-    /// <exception cref="TopologyException">The text is not a valid <c>plan/1</c> text.</exception>
+    /// <summary>Parses <c>plan/1</c> or <c>plan/2</c> text.</summary>
+    /// <exception cref="TopologyException">The text is not a valid plan.</exception>
     public static TopologyPlan Parse(string text)
     {
         var lines = (text.EndsWith('\n') ? text[..^1] : text).Split('\n');
@@ -72,28 +95,98 @@ public sealed record TopologyPlan(
             }
             return lines[i++][(key.Length + 1)..];
         }
-        if (Take("plan") != "1")
+        long Millis(string key)
         {
-            throw new TopologyException("plan line 1: this reader knows plan 1 only");
+            var value = Take(key);
+            return value.Length is > 0 and <= 10 && value.All(char.IsAsciiDigit) && (value == "0" || value[0] != '0')
+                ? long.Parse(value, System.Globalization.CultureInfo.InvariantCulture)
+                : throw new TopologyException($"plan line {i}: expected `{key} <whole number>`");
         }
+        var version = Take("plan") switch
+        {
+            "1" => 1,
+            "2" => 2,
+            _ => throw new TopologyException("plan line 1: this reader knows plan 1 and plan 2 only"),
+        };
         var topology = Take("topology");
         var unit = Take("unit");
+        var instance = version == 2 ? Take("instance") : null;
         var listen = Take("listen");
+        var zone = version == 2 ? Take("zone") : "default";
+        var cell = version == 2 ? Take("cell") : "default";
         string? data = i < lines.Length && lines[i].StartsWith("data ", StringComparison.Ordinal) ? Take("data") : null;
         var router = Take("router");
+        var nodes = new List<string>();
+        RegistryTimings? timings = null;
+        if (version == 2)
+        {
+            while (i < lines.Length && lines[i].StartsWith("registry ", StringComparison.Ordinal))
+            {
+                nodes.Add(Take("registry"));
+            }
+            if (nodes.Count == 0)
+            {
+                throw new TopologyException($"plan line {i + 1}: expected `registry <address>`");
+            }
+            timings = new RegistryTimings(
+                Renew: TimeSpan.FromMilliseconds(Millis("renew")),
+                Expire: TimeSpan.FromMilliseconds(Millis("expire")),
+                EvictionInterval: TimeSpan.FromMilliseconds(Millis("eviction-interval")),
+                RenewalThresholdPercent: (int)Millis("renewal-threshold"),
+                ThresholdUpdateInterval: TimeSpan.FromMilliseconds(Millis("threshold-update-interval")),
+                FetchInterval: TimeSpan.FromMilliseconds(Millis("fetch-interval")),
+                DeltaRetention: TimeSpan.FromMilliseconds(Millis("delta-retention")),
+                SyncEmptyWait: TimeSpan.FromMilliseconds(Millis("sync-empty-wait")),
+                StaleAfter: TimeSpan.FromMilliseconds(Millis("stale-after")));
+        }
         var peers = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        var instances = new SortedDictionary<string, List<string>>(StringComparer.Ordinal);
         while (i < lines.Length)
         {
             var peer = Take("peer");
             var space = peer.IndexOf(' ', StringComparison.Ordinal);
-            if (space <= 0 || !peers.TryAdd(peer[..space], peer[(space + 1)..]))
+            var fresh = space > 0 && (version == 2 || !peers.ContainsKey(peer[..space]));
+            if (!fresh)
             {
                 throw new TopologyException($"plan line {i}: expected `peer <service> <address>` with a new service");
             }
+            var (service, address) = (peer[..space], peer[(space + 1)..]);
+            peers.TryAdd(service, address);
+            if (!instances.TryGetValue(service, out var list))
+            {
+                instances[service] = list = [];
+            }
+            list.Add(address);
         }
-        return new TopologyPlan(topology, unit, listen, data, router, peers);
+        var byService = new SortedDictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        foreach (var (service, list) in instances)
+        {
+            byService[service] = list;
+        }
+        return new TopologyPlan(topology, unit, listen, data, router, peers)
+        {
+            Version = version,
+            Instance = instance ?? $"{unit}@{listen}",
+            Zone = zone,
+            Cell = cell,
+            RegistryNodes = nodes,
+            Registry = timings,
+            PeerInstances = byService,
+        };
     }
 }
+
+/// <summary>The service registry's timings from a plan 2 (wiki ARCH-Topology-Format, "`registry` block").</summary>
+public sealed record RegistryTimings(
+    TimeSpan Renew,
+    TimeSpan Expire,
+    TimeSpan EvictionInterval,
+    int RenewalThresholdPercent,
+    TimeSpan ThresholdUpdateInterval,
+    TimeSpan FetchInterval,
+    TimeSpan DeltaRetention,
+    TimeSpan SyncEmptyWait,
+    TimeSpan StaleAfter);
 
 /// <summary>The topology could not be read: the message says why, with the manifest's location when it has one.</summary>
 public sealed class TopologyException(string message) : Exception(message);

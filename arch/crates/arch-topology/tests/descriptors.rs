@@ -114,3 +114,39 @@ fn a_service_needs_exactly_one_host() {
     assert_eq!(codes(&many), [(code::MANY_HOSTS, "6:14".to_string())]);
     assert_eq!(many[0].message, "pim is listed by more than one host: a, b");
 }
+
+fn topology_3(units: &[&str]) -> arch_topology::Topology {
+    let mut t = String::from(
+        "format: 3\nname: t\nrouter:\n  listen: 127.0.0.1:8080\nregistry:\n  nodes:\n    - 127.0.0.1:8761\nunits:\n",
+    );
+    for (i, u) in units.iter().enumerate() {
+        t.push_str(&format!(
+            "  - service: {u}\n    listen: 127.0.0.1:{}\n",
+            9000 + i
+        ));
+    }
+    parse(t.as_bytes()).unwrap()
+}
+
+#[test]
+fn in_format_3_the_registry_block_provides_registry() {
+    let descs = [
+        service("registry", &[]),
+        service("orders", &["registry"]),
+        host("orders-host", &["orders"]),
+    ];
+    assert!(check_descriptors(&topology_3(&["orders"]), &descs).is_empty());
+    // In format 1 there is no registry block, so the consumer needs a unit.
+    let errors = check_descriptors(&topology(&["orders"]), &descs);
+    assert_eq!(
+        codes(&errors),
+        [(code::MISSING_PROVIDER, "6:14".to_string())]
+    );
+}
+
+#[test]
+fn in_format_3_the_registry_needs_its_service_descriptor() {
+    let descs = [service("orders", &[]), host("orders-host", &["orders"])];
+    let errors = check_descriptors(&topology_3(&["orders"]), &descs);
+    assert_eq!(codes(&errors), [(code::UNKNOWN_SERVICE, "7:7".to_string())]);
+}

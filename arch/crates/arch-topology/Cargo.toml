@@ -1,6 +1,6 @@
 [package]
 name = "arch-topology"
-description = "The topology manifest format (topology/*.cxt, format 1; wiki ARCH-Topology-Format): reader, manifest and descriptor checks, and the plan/1 text a host starts from (ARCH 9, JAM-676)."
+description = "The topology manifest format (topology/*.cxt, formats 1 and 3; wiki ARCH-Topology-Format): reader, manifest and descriptor checks, and the plan text a host starts from (ARCH 9, JAM-676; format 3 and plan 2, ARCH 11, JAM-678)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,6 +15,9 @@ layer = "catalog"
 decl-lex = { path = "../decl-lex" }
 # The service descriptor model, for the descriptor checks (ARCH 1). Model layer.
 arch-catalog-model = { path = "../arch-catalog-model" }
+# The resilience catalog's duration and name value types, which the registry block reuses (ARCH 11 decision 33).
+# Catalog layer.
+arch-policy = { path = "../arch-policy" }
 
 [dev-dependencies]
 # Parses the fixture descriptors of tests/descriptors.rs (ARCH 1). Catalog layer.

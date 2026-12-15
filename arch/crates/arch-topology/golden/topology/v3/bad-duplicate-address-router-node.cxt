@@ -1,0 +1,10 @@
+format: 3
+name: t
+router:
+  listen: 127.0.0.1:1
+registry:
+  nodes:
+    - 127.0.0.1:1
+units:
+  - service: a
+    listen: 127.0.0.1:3

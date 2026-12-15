@@ -1,0 +1,32 @@
+# One registry node, a unit with zone and cell, and a unit with one listed instance.
+format: 3
+name: t
+router:
+  listen: 127.0.0.1:1
+registry:
+  nodes:
+    - 127.0.0.1:2
+  renew: 500ms
+  expire: 2s
+  eviction-interval: 1s
+  renewal-threshold: 100%
+  threshold-update-interval: 3600s
+  fetch-interval: 1ms
+  delta-retention: 1ms
+  sync-empty-wait: 0ms
+  stale-after: 10s
+units:
+  - service: a
+    listen: 127.0.0.1:3
+    data: data/a
+    zone: eu-west-1
+    cell: c1
+    routes:
+      - /api/a
+  - service: b
+    routes:
+      - /api/b
+    instances:
+      - listen: 127.0.0.1:4
+        data: /var/b
+        cell: c2

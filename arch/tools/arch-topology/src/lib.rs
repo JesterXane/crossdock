@@ -1,7 +1,8 @@
 //! `arch-topology` (ARCH 9, JAM-676; wiki ARCH-Topology-Format): the topology manifest's command line.
 //!
 //! - `check <manifest> [--root <repo>]`: the manifest checks and the descriptor checks (decision 22).
-//! - `plan <manifest> --unit <service>`: prints one unit's `plan/1` text.
+//! - `plan <manifest> --unit <service or instance id>`: prints one process's plan (`plan/1`, or `plan/2` for a
+//!   format 3 manifest).
 //! - `up <manifest> [--root <repo>] [--configuration Debug|Release] [--timeout <seconds>] [-- <command>...]`: runs
 //!   `check`, finds every unit's program from its host descriptor (decision 25), starts every unit and then
 //!   `arch-router` on this machine, and waits until each is ready. Without a command it then waits for Ctrl+C (or for
@@ -45,7 +46,7 @@ pub struct Launch {
 fn usage(err: &mut dyn Write) -> i32 {
     let _ = writeln!(
         err,
-        "usage: arch-topology check <manifest> [--root <repo>]\n       arch-topology plan <manifest> --unit <service>\n       arch-topology up <manifest> [--root <repo>] [--configuration Debug|Release] [--timeout <seconds>] [-- <command>...]"
+        "usage: arch-topology check <manifest> [--root <repo>]\n       arch-topology plan <manifest> --unit <service or instance id>\n       arch-topology up <manifest> [--root <repo>] [--configuration Debug|Release] [--timeout <seconds>] [-- <command>...]"
     );
     2
 }
@@ -184,7 +185,8 @@ fn report(manifest: &Path, t: &Topology, repo: &Repo, err: &mut dyn Write) -> bo
     errors.is_empty()
 }
 
-/// Every process `up` starts, in order: the units in the manifest's order, then `arch-router`.
+/// Every process `up` starts, in order: the registry's nodes (format 3), every unit's instances in the manifest's
+/// order, then `arch-router`.
 pub fn launches(
     root: &Path,
     t: &Topology,
@@ -193,17 +195,33 @@ pub fn launches(
 ) -> Result<Vec<Launch>, Vec<String>> {
     let mut out = Vec::new();
     let mut problems = Vec::new();
-    for u in &t.units {
-        let Some(host) = repo.descriptors.iter().find(|d| {
-            matches!(&d.desc.role, Role::Host { services } if services.iter().any(|s| s.name == u.service))
-        }) else {
-            problems.push(format!("{}: no host lists it", u.service));
+    for (service, inst) in t.processes() {
+        // A unit runs in the host that lists its service (decision 25). The registry is a Rust service that is its
+        // own program: its own descriptor's `run` entry (ARCH 11).
+        let runner = if service == arch_topology::REGISTRY_SERVICE {
+            repo.descriptors
+                .iter()
+                .find(|d| d.desc.name.name == service && d.desc.service().is_some())
+        } else {
+            repo.descriptors.iter().find(|d| {
+                matches!(&d.desc.role, Role::Host { services } if services.iter().any(|s| s.name == service))
+            })
+        };
+        let Some(host) = runner else {
+            problems.push(format!(
+                "{service}: {}",
+                if service == arch_topology::REGISTRY_SERVICE {
+                    "no 'kind: service' descriptor is named registry"
+                } else {
+                    "no host lists it"
+                }
+            ));
             continue;
         };
         let Some(project) = repo.projects.iter().find(|p| p.dir == host.dir) else {
             problems.push(format!(
-                "{}: its host {} has no project next to {}",
-                u.service, host.desc.name.name, host.file
+                "{service}: its host {} has no project next to {}",
+                host.desc.name.name, host.file
             ));
             continue;
         };
@@ -235,8 +253,7 @@ pub fn launches(
         };
         if !program.is_file() {
             problems.push(format!(
-                "{}: its program {} is not built; build it first ({})",
-                u.service,
+                "{service}: its program {} is not built; build it first ({})",
                 program.display(),
                 match project.lang {
                     Lang::CSharp => format!("dotnet build -c {configuration}"),
@@ -246,10 +263,14 @@ pub fn launches(
             continue;
         }
         out.push(Launch {
-            name: u.service.clone(),
+            name: if t.format == 1 {
+                service.to_string()
+            } else {
+                inst.id.clone()
+            },
             program,
             args: Vec::new(),
-            address: u.listen.clone(),
+            address: inst.listen.clone(),
             http_ready: true,
         });
     }
@@ -309,16 +330,17 @@ fn up(
     }
     let _ = writeln!(
         out,
-        "topology {} ({}): {} units and arch-router; logs in {}",
+        "topology {} ({}): {} processes and arch-router; logs in {}",
         t.name,
         manifest.display(),
-        t.units.len(),
+        t.processes().len(),
         logs.display()
     );
     let mut running: Vec<Running> = Vec::new();
     let mut code = 0;
     for l in launches {
-        let log = logs.join(format!("{}.log", l.name));
+        // An instance id's ':' is not allowed in a Windows file name.
+        let log = logs.join(format!("{}.log", l.name.replace(':', "_")));
         let started = (|| -> std::io::Result<Child> {
             let file = fs::File::create(&log)?;
             let file2 = file.try_clone()?;
@@ -361,7 +383,7 @@ fn up(
     if code == 0 {
         let _ = writeln!(
             out,
-            "  {:<12} {:<22} {:>8}  ready",
+            "  {:<28} {:<22} {:>8}  ready",
             "unit", "address", "pid"
         );
         let deadline = Instant::now() + timeout;
@@ -371,7 +393,7 @@ fn up(
                 Ok(()) => {
                     let _ = writeln!(
                         out,
-                        "  {:<12} {:<22} {:>8}  {} ms",
+                        "  {:<28} {:<22} {:>8}  {} ms",
                         r.launch.name,
                         r.launch.address,
                         r.child.id(),

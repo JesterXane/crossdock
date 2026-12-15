@@ -1,0 +1,139 @@
+plan 2
+topology registry-demo
+unit registry
+instance registry@127.0.0.1:8761
+listen 127.0.0.1:8761
+zone default
+cell default
+router 127.0.0.1:8080
+registry 127.0.0.1:8761
+registry 127.0.0.1:8762
+registry 127.0.0.1:8763
+renew 1000
+expire 3000
+eviction-interval 60000
+renewal-threshold 85
+threshold-update-interval 900000
+fetch-interval 30000
+delta-retention 180000
+sync-empty-wait 300000
+stale-after 180000
+peer pim 127.0.0.1:8101
+peer sample 127.0.0.1:8201
+peer sample 127.0.0.1:8202
+
+plan 2
+topology registry-demo
+unit registry
+instance registry@127.0.0.1:8762
+listen 127.0.0.1:8762
+zone default
+cell default
+router 127.0.0.1:8080
+registry 127.0.0.1:8761
+registry 127.0.0.1:8762
+registry 127.0.0.1:8763
+renew 1000
+expire 3000
+eviction-interval 60000
+renewal-threshold 85
+threshold-update-interval 900000
+fetch-interval 30000
+delta-retention 180000
+sync-empty-wait 300000
+stale-after 180000
+peer pim 127.0.0.1:8101
+peer sample 127.0.0.1:8201
+peer sample 127.0.0.1:8202
+
+plan 2
+topology registry-demo
+unit registry
+instance registry@127.0.0.1:8763
+listen 127.0.0.1:8763
+zone default
+cell default
+router 127.0.0.1:8080
+registry 127.0.0.1:8761
+registry 127.0.0.1:8762
+registry 127.0.0.1:8763
+renew 1000
+expire 3000
+eviction-interval 60000
+renewal-threshold 85
+threshold-update-interval 900000
+fetch-interval 30000
+delta-retention 180000
+sync-empty-wait 300000
+stale-after 180000
+peer pim 127.0.0.1:8101
+peer sample 127.0.0.1:8201
+peer sample 127.0.0.1:8202
+
+plan 2
+topology registry-demo
+unit pim
+instance pim@127.0.0.1:8101
+listen 127.0.0.1:8101
+zone east
+cell default
+data /topology/data/pim
+router 127.0.0.1:8080
+registry 127.0.0.1:8761
+registry 127.0.0.1:8762
+registry 127.0.0.1:8763
+renew 1000
+expire 3000
+eviction-interval 60000
+renewal-threshold 85
+threshold-update-interval 900000
+fetch-interval 30000
+delta-retention 180000
+sync-empty-wait 300000
+stale-after 180000
+peer sample 127.0.0.1:8201
+peer sample 127.0.0.1:8202
+
+plan 2
+topology registry-demo
+unit sample
+instance sample@127.0.0.1:8201
+listen 127.0.0.1:8201
+zone east
+cell default
+router 127.0.0.1:8080
+registry 127.0.0.1:8761
+registry 127.0.0.1:8762
+registry 127.0.0.1:8763
+renew 1000
+expire 3000
+eviction-interval 60000
+renewal-threshold 85
+threshold-update-interval 900000
+fetch-interval 30000
+delta-retention 180000
+sync-empty-wait 300000
+stale-after 180000
+peer pim 127.0.0.1:8101
+
+plan 2
+topology registry-demo
+unit sample
+instance sample@127.0.0.1:8202
+listen 127.0.0.1:8202
+zone west
+cell c2
+router 127.0.0.1:8080
+registry 127.0.0.1:8761
+registry 127.0.0.1:8762
+registry 127.0.0.1:8763
+renew 1000
+expire 3000
+eviction-interval 60000
+renewal-threshold 85
+threshold-update-interval 900000
+fetch-interval 30000
+delta-retention 180000
+sync-empty-wait 300000
+stale-after 180000
+peer pim 127.0.0.1:8101

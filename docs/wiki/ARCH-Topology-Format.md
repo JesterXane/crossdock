@@ -124,7 +124,7 @@ Every file starts with `format: 3`. The top-level keys are those of format 1, pl
 
 | Key | Required | Type |
 | -- | -- | -- |
-| `registry` | yes, after `router` | a block, below |
+| `registry` | yes | a block, below |
 
 **`registry` block.**
 
@@ -175,15 +175,16 @@ A word is `[a-z][a-z0-9]*(-[a-z0-9]+)*`, 1 to 64 characters, the resilience cata
 
 - each service is in at most one unit (`duplicate-service`);
 - the router's address, every registry node's address and every instance's address are distinct (`duplicate-address`). Addresses are compared as written, and lowercase is required, so `localhost:1` and `127.0.0.1:1` count as different;
-- `expire` is more than `renew`, and `delta-retention` is at least `fetch-interval` (`bad-value`, at the second key);
+- `expire` is more than `renew`, and `delta-retention` is at least `fetch-interval` (`bad-value`, at the second key, or at the first when the second is left at its default);
 - every route is distinct across the whole manifest (`duplicate-route`);
-- the plan asked for names a unit in the manifest, or, in format 3, an instance id of one (`unknown-unit`, reported by `topology-ffi/1` and `arch-topology up --unit`). A unit with `instances` must be asked for by instance id, because its service name alone does not say which process is starting (`ambiguous-unit`, reported the same way).
+- the plan asked for names a unit in the manifest, or, in format 3, an instance id of one (`unknown-unit`, reported by `topology-ffi/1` and `arch-topology up --unit`). A unit with several instances, the registry's nodes included, must be asked for by instance id, because its service name alone does not say which process is starting (`ambiguous-unit`, reported the same way).
 
 **Descriptor checks** need the repository's `service.cxd` files ([ARCH Service Descriptor Format](ARCH-Service-Descriptor-Format)). `arch-topology check`, `arch-topology up` and `arch-fitness check` run them:
 
 - each unit's `service` names a `kind: service` descriptor (`unknown-service`);
 - exactly one `kind: host` descriptor lists that service in its `services` (`no-host`, or `many-hosts`). Since ARCH 9 every host lists exactly one service;
 - every service a unit's descriptor consumes (`consumes`, `- from: <service>`) has a unit in the same manifest (`missing-provider`). The message names both services, for example: `orders consumes pim, which has no unit in this topology`.
+- in format 3, `registry` is a `kind: service` descriptor, and the registry block counts as its unit: a unit that consumes `registry` needs no unit of that name. `arch-topology up` starts each node from the registry service's own program, its descriptor's `run` entry, because the registry is a Rust service with no host (ARCH 11). A registry error is reported at the first node's address (`unknown-service`).
 
 A manifest need not place every service in the repository. A topology may run a subset, as long as every unit's providers are in it.
 
