@@ -183,6 +183,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossdb-demo-shell"
+version = "0.1.0"
+dependencies = [
+ "crossdb-bind",
+ "crossdb-catalog",
+ "crossdb-crossql",
+ "crossdb-exec",
+ "crossdb-ir",
+ "crossdb-lower",
+ "crossdb-opt",
+ "crossdb-types",
+]
+
+[[package]]
 name = "crossdb-dfs"
 version = "0.1.0"
 
@@ -208,6 +222,21 @@ dependencies = [
  "crossdb-io",
  "crossdb-prims",
  "crossdb-sys",
+]
+
+[[package]]
+name = "crossdb-doc-demo"
+version = "0.1.0"
+dependencies = [
+ "crossdb-access",
+ "crossdb-demo-shell",
+ "crossdb-io",
+ "crossdb-page",
+ "crossdb-sys",
+ "crossdb-table",
+ "crossdb-txn",
+ "crossdb-types",
+ "crossdb-wal",
 ]
 
 [[package]]

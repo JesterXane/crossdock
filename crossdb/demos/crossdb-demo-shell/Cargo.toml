@@ -1,0 +1,21 @@
+[package]
+name = "crossdb-demo-shell"
+description = "CrossDB demo library: CrossQL statements run end to end on the in-memory executor, with their plan rows, an aligned row table, and the interactive shell's line handling; shared by the DB 18 document and graph demos (decision 273)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "demo"
+
+[dependencies]
+crossdb-bind = { path = "../../crates/crossdb-bind" }
+crossdb-catalog = { path = "../../crates/crossdb-catalog" }
+crossdb-crossql = { path = "../../crates/crossdb-crossql" }
+crossdb-exec = { path = "../../crates/crossdb-exec" }
+crossdb-ir = { path = "../../crates/crossdb-ir" }
+crossdb-lower = { path = "../../crates/crossdb-lower" }
+crossdb-opt = { path = "../../crates/crossdb-opt" }
+crossdb-types = { path = "../../crates/crossdb-types" }
