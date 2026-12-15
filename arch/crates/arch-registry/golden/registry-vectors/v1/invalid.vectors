@@ -1,0 +1,14 @@
+# A record that breaks the rules is invalid_instance and is not forwarded.
+registry-vectors: 1
+nodes: 2
+seed: 7
+set renew 1000
+set expire 3000
+set eviction-interval 1000
+
+0 n1 register a 1 0 UP
+  n1 error invalid_instance
+0 deliver
+0 c1 fetch-full n1
+  n1 digest 0x2d06800538d394c2
+  c1 digest 0x2d06800538d394c2

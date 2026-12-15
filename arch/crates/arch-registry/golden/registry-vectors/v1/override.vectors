@@ -1,0 +1,57 @@
+# OUT_OF_SERVICE wins across renewals and re-registrations, survives a restart, and is replicated with its stamp.
+registry-vectors: 1
+nodes: 2
+seed: 7
+set renew 1000
+set expire 3000
+set eviction-interval 1000
+
+0 n1 register a 1 1 UP
+  n1 ok true
+  n1 forward n2 register a 1 1 UP
+0 n1 register b 1 1 UP
+  n1 ok true
+  n1 forward n2 register b 1 1 UP
+0 deliver
+  n2 ok true
+  n2 ok true
+100 n2 override a on
+  n2 ok true
+  n2 forward n1 override a on 1 1
+100 deliver
+  n1 ok true
+100 c1 fetch-full n1
+  n1 record a 1 1 UP override on 1 1
+  n1 record b 1 1 UP
+  n1 digest 0x6edf43ff69428cdd
+  c1 view a OUT_OF_SERVICE
+  c1 view b UP
+  c1 digest 0x6edf43ff69428cdd
+100 c1 pick a
+  c1 picked none
+200 n1 register a 2 1 UP
+  n1 ok true
+  n1 forward n2 register a 2 1 UP
+200 deliver
+  n2 ok true
+200 c1 fetch-full n2
+  n2 record a 2 1 UP override on 1 1
+  n2 record b 1 1 UP
+  n2 digest 0x4b58da81cef24581
+  c1 view a OUT_OF_SERVICE
+  c1 view b UP
+  c1 digest 0x4b58da81cef24581
+300 n1 override a off
+  n1 ok true
+  n1 forward n2 override a off 2 0
+300 deliver
+  n2 ok true
+300 c1 fetch-full n2
+  n2 record a 2 1 UP override off 2 0
+  n2 record b 1 1 UP
+  n2 digest 0xb8293fea6473f5dc
+  c1 view a UP
+  c1 view b UP
+  c1 digest 0xb8293fea6473f5dc
+300 c1 pick a
+  c1 picked a

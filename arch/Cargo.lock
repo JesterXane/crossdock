@@ -190,6 +190,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "arch-registry"
+version = "0.1.0"
+dependencies = [
+ "arch-topology",
+ "crossdb-prims",
+]
+
+[[package]]
 name = "arch-resilience"
 version = "0.1.0"
 dependencies = [

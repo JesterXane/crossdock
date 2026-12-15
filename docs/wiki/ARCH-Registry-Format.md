@@ -289,7 +289,7 @@ Through the chassis's telemetry in Rust, and `System.Diagnostics.Metrics` (meter
 
 ## Shared vectors, format 1
 
-The vectors drive the core with no I/O: a simulated clock, nodes that receive calls, and clients that apply what they fetch. The Rust tests (`arch/crates/arch-registry/tests/vectors.rs`) replay every file in `arch/crates/arch-registry/golden/registry-vectors/v1/`. The C# tests (`tests/Crossdock.Registry.Tests`) replay the client steps of every file. Both must produce every expected line, in order.
+The vectors drive the core with no I/O: a simulated clock, nodes that receive calls, and clients that apply what they fetch. The Rust tests (`arch/crates/arch-registry/tests/vectors.rs`) replay every file in `arch/crates/arch-registry/golden/registry-vectors/v1/` and must produce every expected line, in order. The C# twin has no node, so each fetch's expected lines also hold the node's answer (decision 40). The C# tests (`tests/Crossdock.Registry.Tests`) feed those answer lines to their client cache, and must produce every client line (`c<k> …`) in order; they skip every other line.
 
 ### Example
 
@@ -334,11 +334,14 @@ set renewal-threshold 50
 # b's lease ended at 4000; the run at 5000 is past it.
 5000 c1 fetch-full n1
   n1 evict b
-  c1 view a@127.0.0.1:1 UP
-  c1 view c@127.0.0.1:1 UP
+  n1 record a 1 1 UP
+  n1 record c 1 1 UP
+  n1 digest 0x3429a8f70cca5879
+  c1 view a UP
+  c1 view c UP
   c1 digest 0x3429a8f70cca5879
 5000 c1 pick a
-  c1 picked a@127.0.0.1:1
+  c1 picked a
 ```
 
 The digest is XXH3-64 of these two lines, each ended by LF:
@@ -365,7 +368,9 @@ Then any number of `set <key> <value>` lines, a key from the topology's `registr
 
 **Due work.** A node's timers fall due at fixed times from its start: an eviction run at every k × `eviction-interval`, and a threshold update at every k × `threshold-update-interval`, for k ≥ 1. Before a step at time t, every node runs the work that fell due after the previous step's time and at or before t: in time order, a threshold update before an eviction run at the same time, nodes in order. Its lines come first under the step.
 
-An eviction run first decides self-preservation from the last full window, then evicts unless it is on. Before the first window ends, the last full window counts 0 renewals, so self-preservation is on until then whenever the threshold is above 0, as Eureka's lease expiration is off until its first measured minute ([MeasuredRate.java](https://github.com/Netflix/eureka/blob/master/eureka-core/src/main/java/com/netflix/eureka/util/MeasuredRate.java)). A node starts with self-preservation off, so the first run that turns it on emits a line. A **short id** `a` stands for the instance `a@127.0.0.1:1` of service `a`; a test may use any `[a-z][a-z0-9]*` as a short id, with port 1. An incarnation `k` stands for the UUID `00000000-0000-7000-8000-` followed by k as 12 hex digits, so incarnations compare as their numbers do. Records have zone and cell `default` and build `1`.
+An eviction run first decides self-preservation from the last full window, then evicts unless it is on. Before the first window ends, the last full window counts 0 renewals, so self-preservation is on until then whenever the threshold is above 0, as Eureka's lease expiration is off until its first measured minute ([MeasuredRate.java](https://github.com/Netflix/eureka/blob/master/eureka-core/src/main/java/com/netflix/eureka/util/MeasuredRate.java)). A node starts with self-preservation off, so the first run that turns it on emits a line.
+
+**Ids.** Every step and emitted line names an instance by its **short id**. A **short id** `a` stands for the instance `a@127.0.0.1:1` of service `a`, and `a:2` for `a@127.0.0.1:2`, so a service can have several instances; a test may use any `[a-z][a-z0-9]*` as a service, with a port from 1 to 65535 (`:1` is left out). `pick` takes a service name. An incarnation `k` stands for the UUID `00000000-0000-7000-8000-` followed by k as 12 hex digits, so incarnations compare as their numbers do. Records have zone and cell `default` and build `1`.
 
 | Step | Meaning |
 | -- | -- |
@@ -390,10 +395,15 @@ Emitted lines:
 | `<node> forward <node> <call>` | the node forwards a call, written like its step (an override as `override <id> on\|off <revision> <node>`) |
 | `<node> evict <id>` | an eviction |
 | `<node> self-preservation on\|off` | a change of self-preservation |
+| `<node> record <id> <inc> <rev> <status> [override on\|off <revision> <node>]` | a fetch's answer: one line per record, in id order, with its reported status and its override, if it has one |
+| `<node> removed <id>` | a delta's answer: one line per removed id, in id order, after its records |
+| `<node> digest <hex>` | the end of a fetch's answer: the digest it carries |
 | `<client> view <id> <effective status>` | after a fetch, one line per cached record, in id order |
-| `<client> digest <hex>` | after a fetch, the digest of the cache, as `0x` and 16 lower-case hex digits |
-| `<client> mismatch` | a delta's digest differed, so the client fetched the full registry |
+| `<client> digest <hex>` | after a fetch, the digest of the cache |
+| `<client> mismatch` | a delta's digest differed from the cache's, so the client fetches the full registry: the node's answer and the client's lines follow |
 | `<client> picked <id>\|none` | the result of `pick` |
+
+A digest is written `0x` and 16 lower-case hex digits. In a `record` line, `<node>` of an override is the stamp's node position from 0. A fetch answered with an error emits `<node> error <code>` and leaves the cache as it was.
 
 A file that breaks the grammar is an error in both test suites, with its line number; such a file is never committed to `v1/`.
 

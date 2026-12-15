@@ -1,0 +1,17 @@
+[package]
+name = "arch-registry"
+description = "The service registry's sans-IO core: a node's leases, eviction, self-preservation, replication and deltas, the client cache, the registry digest and the shared vectors (ARCH 11, JAM-678; wiki ARCH-Registry-Format)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "runtime"
+
+[dependencies]
+# The registry block's timings (ARCH 11). Catalog layer.
+arch-topology = { path = "../arch-topology" }
+# XXH3-64 for the digest and Xoshiro256** for the eviction shuffle (CrossDB platform layer).
+crossdb-prims = { path = "../../../crossdb/crates/crossdb-prims" }

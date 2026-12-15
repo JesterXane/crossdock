@@ -1,0 +1,80 @@
+# Five leases expire at once while the last full window still counts every renewal: a run evicts at most
+# size - floor(size x 85 / 100) = 7 - 5 = 2 of them, picked by a shuffle seeded from 42. The next window's
+# renewals are below the threshold, so self-preservation then stops eviction.
+registry-vectors: 1
+nodes: 1
+seed: 42
+set renew 1000
+set expire 1500
+set eviction-interval 500
+
+0 n1 register a 1 1 UP
+  n1 ok true
+0 n1 register b 1 1 UP
+  n1 ok true
+0 n1 register c 1 1 UP
+  n1 ok true
+0 n1 register d 1 1 UP
+  n1 ok true
+0 n1 register e 1 1 UP
+  n1 ok true
+0 n1 register f 1 1 UP
+  n1 ok true
+0 n1 register g 1 1 UP
+  n1 ok true
+1000 n1 renew a 1 1
+  n1 self-preservation on
+  n1 ok false
+1000 n1 renew b 1 1
+  n1 ok false
+1000 n1 renew c 1 1
+  n1 ok false
+1000 n1 renew d 1 1
+  n1 ok false
+1000 n1 renew e 1 1
+  n1 ok false
+1000 n1 renew f 1 1
+  n1 ok false
+1000 n1 renew g 1 1
+  n1 ok false
+1900 n1 renew a 1 1
+  n1 ok false
+1900 n1 renew b 1 1
+  n1 ok false
+1900 n1 renew c 1 1
+  n1 ok false
+1900 n1 renew d 1 1
+  n1 ok false
+1900 n1 renew e 1 1
+  n1 ok false
+1900 n1 renew f 1 1
+  n1 ok false
+1900 n1 renew g 1 1
+  n1 ok false
+2000 n1 renew f 1 1
+  n1 self-preservation off
+  n1 ok false
+2000 n1 renew g 1 1
+  n1 ok false
+3000 n1 renew f 1 1
+  n1 ok false
+3000 n1 renew g 1 1
+  n1 ok false
+3500 tick
+  n1 evict e
+  n1 evict d
+4000 tick
+  n1 self-preservation on
+4000 c1 fetch-full n1
+  n1 record a 1 1 UP
+  n1 record b 1 1 UP
+  n1 record c 1 1 UP
+  n1 record f 1 1 UP
+  n1 record g 1 1 UP
+  n1 digest 0x75186b4f608cb7ec
+  c1 view a UP
+  c1 view b UP
+  c1 view c UP
+  c1 view f UP
+  c1 view g UP
+  c1 digest 0x75186b4f608cb7ec

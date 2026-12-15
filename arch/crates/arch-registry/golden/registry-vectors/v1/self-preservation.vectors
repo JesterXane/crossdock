@@ -1,0 +1,134 @@
+# Half the instances stop renewing: self-preservation turns on and no lease is evicted until renewals return.
+registry-vectors: 1
+nodes: 1
+seed: 7
+set renew 1000
+set expire 3000
+set eviction-interval 1000
+
+0 n1 register a 1 1 UP
+  n1 ok true
+0 n1 register b 1 1 UP
+  n1 ok true
+0 n1 register c 1 1 UP
+  n1 ok true
+0 n1 register d 1 1 UP
+  n1 ok true
+1000 n1 renew a 1 1
+  n1 self-preservation on
+  n1 ok false
+1000 n1 renew b 1 1
+  n1 ok false
+1000 n1 renew c 1 1
+  n1 ok false
+1000 n1 renew d 1 1
+  n1 ok false
+2000 n1 renew a 1 1
+  n1 ok false
+2000 n1 renew b 1 1
+  n1 ok false
+2000 n1 renew c 1 1
+  n1 ok false
+2000 n1 renew d 1 1
+  n1 ok false
+3000 n1 renew a 1 1
+  n1 ok false
+3000 n1 renew b 1 1
+  n1 ok false
+3000 n1 renew c 1 1
+  n1 ok false
+3000 n1 renew d 1 1
+  n1 ok false
+4000 n1 renew a 1 1
+  n1 self-preservation off
+  n1 ok false
+4000 n1 renew b 1 1
+  n1 ok false
+5000 n1 renew a 1 1
+  n1 ok false
+5000 n1 renew b 1 1
+  n1 ok false
+6000 n1 renew a 1 1
+  n1 self-preservation on
+  n1 ok false
+6000 n1 renew b 1 1
+  n1 ok false
+7000 n1 renew a 1 1
+  n1 ok false
+7000 n1 renew b 1 1
+  n1 ok false
+8000 n1 renew a 1 1
+  n1 ok false
+8000 n1 renew b 1 1
+  n1 ok false
+9000 n1 renew a 1 1
+  n1 ok false
+9000 n1 renew b 1 1
+  n1 ok false
+9000 c1 fetch-full n1
+  n1 record a 1 1 UP
+  n1 record b 1 1 UP
+  n1 record c 1 1 UP
+  n1 record d 1 1 UP
+  n1 digest 0xbe1ebc870ff42d3f
+  c1 view a UP
+  c1 view b UP
+  c1 view c UP
+  c1 view d UP
+  c1 digest 0xbe1ebc870ff42d3f
+10000 n1 register c 1 1 UP
+  n1 ok false
+10000 n1 register d 1 1 UP
+  n1 ok false
+10000 n1 renew a 1 1
+  n1 ok false
+10000 n1 renew b 1 1
+  n1 ok false
+10000 n1 renew c 1 1
+  n1 ok false
+10000 n1 renew d 1 1
+  n1 ok false
+11000 n1 renew a 1 1
+  n1 ok false
+11000 n1 renew b 1 1
+  n1 ok false
+11000 n1 renew c 1 1
+  n1 ok false
+11000 n1 renew d 1 1
+  n1 ok false
+12000 n1 renew a 1 1
+  n1 self-preservation off
+  n1 ok false
+12000 n1 renew b 1 1
+  n1 ok false
+12000 n1 renew c 1 1
+  n1 ok false
+12000 n1 renew d 1 1
+  n1 ok false
+13000 n1 renew a 1 1
+  n1 ok false
+13000 n1 renew b 1 1
+  n1 ok false
+13000 n1 renew c 1 1
+  n1 ok false
+13000 n1 renew d 1 1
+  n1 ok false
+14000 n1 renew a 1 1
+  n1 ok false
+14000 n1 renew b 1 1
+  n1 ok false
+14000 n1 renew c 1 1
+  n1 ok false
+14000 n1 renew d 1 1
+  n1 ok false
+14000 c1 fetch-full n1
+  n1 record a 1 1 UP
+  n1 record b 1 1 UP
+  n1 record c 1 1 UP
+  n1 record d 1 1 UP
+  n1 digest 0xbe1ebc870ff42d3f
+  c1 view a UP
+  c1 view b UP
+  c1 view c UP
+  c1 view d UP
+  c1 digest 0xbe1ebc870ff42d3f

@@ -1,0 +1,33 @@
+# A write is applied only when its version is at least the held one (rule 4); a newer incarnation wins.
+registry-vectors: 1
+nodes: 1
+seed: 7
+set renew 1000
+set expire 3000
+set eviction-interval 1000
+
+0 n1 register a 1 2 UP
+  n1 ok true
+0 n1 register a 1 2 UP
+  n1 ok false
+0 n1 register a 1 1 UP
+  n1 error superseded
+0 n1 renew a 1 1
+  n1 error superseded
+0 n1 renew a 1 3
+  n1 error not_found
+0 n1 renew b 1 1
+  n1 error not_found
+0 n1 register a 2 1 STARTING
+  n1 ok true
+0 n1 renew a 1 2
+  n1 error superseded
+0 n1 cancel a 1
+  n1 error superseded
+0 n1 cancel a 2
+  n1 ok true
+0 n1 cancel a 2
+  n1 ok false
+0 c1 fetch-full n1
+  n1 digest 0x2d06800538d394c2
+  c1 digest 0x2d06800538d394c2

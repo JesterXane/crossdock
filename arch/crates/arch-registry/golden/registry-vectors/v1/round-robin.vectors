@@ -1,0 +1,43 @@
+# pick goes round robin over UP instances in id order; STARTING, DOWN and OUT_OF_SERVICE are skipped.
+registry-vectors: 1
+nodes: 1
+seed: 7
+set renew 1000
+set expire 3000
+set eviction-interval 1000
+
+0 n1 register s 1 1 UP
+  n1 ok true
+0 n1 register s:2 1 1 UP
+  n1 ok true
+0 n1 register s:3 1 1 STARTING
+  n1 ok true
+0 n1 register s:4 1 1 DOWN
+  n1 ok true
+0 n1 register s:5 1 1 UP
+  n1 ok true
+0 n1 override s:5 on
+  n1 ok true
+0 c1 pick s
+  c1 picked none
+0 c1 fetch-full n1
+  n1 record s 1 1 UP
+  n1 record s:2 1 1 UP
+  n1 record s:3 1 1 STARTING
+  n1 record s:4 1 1 DOWN
+  n1 record s:5 1 1 UP override on 1 0
+  n1 digest 0xa61d314071234160
+  c1 view s UP
+  c1 view s:2 UP
+  c1 view s:3 STARTING
+  c1 view s:4 DOWN
+  c1 view s:5 OUT_OF_SERVICE
+  c1 digest 0xa61d314071234160
+0 c1 pick s
+  c1 picked s
+0 c1 pick s
+  c1 picked s:2
+0 c1 pick s
+  c1 picked s
+0 c1 pick t
+  c1 picked none

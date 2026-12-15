@@ -1,0 +1,26 @@
+# n2 misses a's registration; the next forwarded renewal is answered not_found and n1 sends the record.
+registry-vectors: 1
+nodes: 2
+seed: 7
+set renew 1000
+set expire 3000
+set eviction-interval 1000
+
+0 drop n1 n2
+0 n1 register a 1 1 UP
+  n1 ok true
+  n1 forward n2 register a 1 1 UP
+0 deliver
+0 heal n1 n2
+500 n1 renew a 1 1
+  n1 ok false
+  n1 forward n2 renew a 1 1
+500 deliver
+  n2 error not_found
+  n1 forward n2 register a 1 1 UP
+  n2 ok true
+500 c1 fetch-full n2
+  n2 record a 1 1 UP
+  n2 digest 0x9557312215cd08b2
+  c1 view a UP
+  c1 digest 0x9557312215cd08b2

@@ -1,0 +1,51 @@
+# Deltas carry changes in the retention window; a digest mismatch forces a full fetch.
+registry-vectors: 1
+nodes: 1
+seed: 7
+set renew 1000
+set expire 3000
+set eviction-interval 1000
+set delta-retention 2000
+set fetch-interval 1000
+
+0 n1 register a 1 1 UP
+  n1 ok true
+0 n1 register b 1 1 UP
+  n1 ok true
+0 c1 fetch-full n1
+  n1 record a 1 1 UP
+  n1 record b 1 1 UP
+  n1 digest 0xb614d2fb3331944f
+  c1 view a UP
+  c1 view b UP
+  c1 digest 0xb614d2fb3331944f
+500 n1 register b 1 2 DOWN
+  n1 ok true
+500 c1 fetch-delta n1
+  n1 record a 1 1 UP
+  n1 record b 1 2 DOWN
+  n1 digest 0xd95a98d190760d52
+  c1 view a UP
+  c1 view b DOWN
+  c1 digest 0xd95a98d190760d52
+600 n1 cancel a 1
+  n1 ok true
+600 c1 fetch-delta n1
+  n1 record b 1 2 DOWN
+  n1 removed a
+  n1 digest 0x00d398feb83ace56
+  c1 view b DOWN
+  c1 digest 0x00d398feb83ace56
+3000 n1 register c 1 1 UP
+  n1 self-preservation on
+  n1 ok true
+3000 c2 fetch-delta n1
+  n1 record c 1 1 UP
+  n1 digest 0xc2de5ed2a121625f
+  c2 mismatch
+  n1 record b 1 2 DOWN
+  n1 record c 1 1 UP
+  n1 digest 0xc2de5ed2a121625f
+  c2 view b DOWN
+  c2 view c UP
+  c2 digest 0xc2de5ed2a121625f

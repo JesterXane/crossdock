@@ -1,0 +1,44 @@
+# A client's writes are forwarded once to every other node; forwarded writes are not forwarded again.
+registry-vectors: 1
+nodes: 3
+seed: 7
+set renew 1000
+set expire 3000
+set eviction-interval 1000
+
+0 n1 register a 1 1 STARTING
+  n1 ok true
+  n1 forward n2 register a 1 1 STARTING
+  n1 forward n3 register a 1 1 STARTING
+0 deliver
+  n2 ok true
+  n3 ok true
+0 n2 register a 1 2 UP
+  n2 ok true
+  n2 forward n1 register a 1 2 UP
+  n2 forward n3 register a 1 2 UP
+0 deliver
+  n1 ok true
+  n3 ok true
+0 c1 fetch-full n3
+  n3 record a 1 2 UP
+  n3 digest 0x8a1f43fbf8635cfb
+  c1 view a UP
+  c1 digest 0x8a1f43fbf8635cfb
+500 n3 renew a 1 2
+  n3 ok false
+  n3 forward n1 renew a 1 2
+  n3 forward n2 renew a 1 2
+500 deliver
+  n1 ok false
+  n2 ok false
+500 n1 cancel a 1
+  n1 ok true
+  n1 forward n2 cancel a 1
+  n1 forward n3 cancel a 1
+500 deliver
+  n2 ok true
+  n3 ok true
+500 c1 fetch-full n2
+  n2 digest 0x2d06800538d394c2
+  c1 digest 0x2d06800538d394c2

@@ -1,0 +1,48 @@
+# One node, three instances. b stops renewing after 1 s; n1 evicts it once its lease is past.
+registry-vectors: 1
+nodes: 1
+seed: 1
+set renew 1000
+set expire 3000
+set eviction-interval 1000
+set renewal-threshold 50
+
+0 n1 register a 1 1 UP
+  n1 ok true
+0 n1 register b 1 1 UP
+  n1 ok true
+0 n1 register c 1 1 UP
+  n1 ok true
+# expected is 3, so the threshold is floor(3 × 2 × 50 / 100) = 3. No full window has ended yet: 0 renewals.
+1000 n1 renew a 1 1
+  n1 self-preservation on
+  n1 ok false
+1000 n1 renew b 1 1
+  n1 ok false
+1000 n1 renew c 1 1
+  n1 ok false
+# The window [0, 2000) counted 3 renewals.
+2000 n1 renew a 1 1
+  n1 self-preservation off
+  n1 ok false
+2000 n1 renew c 1 1
+  n1 ok false
+3000 n1 renew a 1 1
+  n1 ok false
+3000 n1 renew c 1 1
+  n1 ok false
+4000 n1 renew a 1 1
+  n1 ok false
+4000 n1 renew c 1 1
+  n1 ok false
+# b's lease ended at 4000; the run at 5000 is past it.
+5000 c1 fetch-full n1
+  n1 evict b
+  n1 record a 1 1 UP
+  n1 record c 1 1 UP
+  n1 digest 0x3429a8f70cca5879
+  c1 view a UP
+  c1 view c UP
+  c1 digest 0x3429a8f70cca5879
+5000 c1 pick a
+  c1 picked a
