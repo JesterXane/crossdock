@@ -62,7 +62,7 @@ impl Binder<'_> {
                         let word = self.step_word(span);
                         let was = self.step_word(first);
                         out = Err(self.err(
-                            Code::Dml0009,
+                            Code::Dml0014,
                             span,
                             format!("a statement makes one change: {word} follows {was}"),
                         ));
@@ -108,7 +108,7 @@ impl Binder<'_> {
     }
 
     /// The table an `UPDATE` or `DELETE` step changes: the pipeline's `FROM` table, with only row-keeping steps
-    /// before it (decisions 25q, 25bh), else `CQ-DML-0009`.
+    /// before it (decisions 25q, 25bh), else `CQ-DML-0014`.
     fn change_target(
         &self,
         before: &[ast::Id<PipeStep>],

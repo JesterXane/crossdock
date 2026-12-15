@@ -971,10 +971,9 @@ impl Builder<'_> {
             ins.push(self.walk(input, c.into(ir, input))?);
             known = known.union(&outputs(ir, input));
         }
-        let g = self
-            .cat
-            .graph(&catalog_name(graph))
-            .ok_or_else(|| internal(format!("the catalog has no graph {graph}")))?;
+        let g = self.keep_graph(graph)?;
+        // A graph step's element scans belong to no `MATCH` path.
+        self.scan_path = (0, false);
         match &node.op {
             Op::NodeScan {
                 node: col,
@@ -989,7 +988,7 @@ impl Builder<'_> {
                 };
                 for et in self.element_tables(&g, &e, false) {
                     let a = self.element_access(et, &e, &[], &known, &[])?;
-                    self.element_scan(n, &e, a.access, &mut ins)?;
+                    self.element_scan(n, &e, a.access, true, &mut ins)?;
                 }
             }
             Op::Expand {
@@ -1073,7 +1072,7 @@ impl Builder<'_> {
             };
             for (cols, vertex) in ends {
                 let a = self.element_access(et, &edge, &[], known, cols)?;
-                self.element_scan(n, &edge, a.access, ins)?;
+                self.element_scan(n, &edge, a.access, false, ins)?;
                 if !far.contains(&vertex) {
                     far.push(vertex);
                 }
@@ -1092,9 +1091,30 @@ impl Builder<'_> {
                 continue;
             }
             let a = self.element_access(et, &target, &[], known, &et.key)?;
-            self.element_scan(n, &target, a.access, ins)?;
+            self.element_scan(n, &target, a.access, false, ins)?;
         }
         Ok(())
+    }
+
+    /// The catalog's graph `name`, kept in the plan as the catalog held it when it was planned (DB 18 decision 245).
+    fn keep_graph(&mut self, name: &QName) -> Result<Arc<PropertyGraph>, PlanError> {
+        let cn = catalog_name(name);
+        let g = self
+            .cat
+            .graph(&cn)
+            .ok_or_else(|| internal(format!("the catalog has no graph {name}")))?;
+        let id = self
+            .cat
+            .graph_id(&cn)
+            .ok_or_else(|| internal(format!("the catalog has no ID for graph {name}")))?;
+        if self.plan.graph(name).is_none() {
+            self.plan.graphs.push(PlanGraph {
+                name: name.clone(),
+                id,
+                graph: g.clone(),
+            });
+        }
+        Ok(g)
     }
 
     /// Whether a path is read from its last element: its first node gets no seek, and its last node does.

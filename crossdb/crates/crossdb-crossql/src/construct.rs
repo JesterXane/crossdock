@@ -89,6 +89,7 @@ impl Construct {
             | Statement::CreateIndex(_)
             | Statement::CreatePropertyGraph(_)
             | Statement::CreateSchema { .. }
+            | Statement::CreateJsonSchema { .. }
             | Statement::AlterTable { .. }
             | Statement::AlterPropertyGraph { .. }
             | Statement::Drop(_) => return Construct::Ddl,

@@ -1040,7 +1040,13 @@ impl Parser<'_> {
     /// `DropStatement`.
     pub(crate) fn drop(&mut self) -> R<Statement> {
         self.expect_kw(Kw::Drop)?;
-        let d = match self.expect_one_of(&[Kw::Table, Kw::Index, Kw::Property, Kw::Schema, Kw::Json])? {
+        let d = match self.expect_one_of(&[
+            Kw::Table,
+            Kw::Index,
+            Kw::Property,
+            Kw::Schema,
+            Kw::Json,
+        ])? {
             Kw::Table => {
                 let if_exists = self.if_exists()?;
                 let name = self.name()?;

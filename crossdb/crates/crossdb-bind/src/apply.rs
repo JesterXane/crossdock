@@ -14,7 +14,9 @@ pub fn code_of(e: &CatalogError) -> Code {
         CatalogError::JsonSchemaExists(_) => Code::Ddl0007,
         CatalogError::JsonSchemaInUse { .. } => Code::Ddl0008,
         CatalogError::JsonSchemaMissing(_) => Code::Name0006,
-        CatalogError::Exists(_) | CatalogError::Missing(_) => Code::Ddl0001,
+        CatalogError::Exists(_) | CatalogError::Missing(_) | CatalogError::Depended { .. } => {
+            Code::Ddl0001
+        }
     }
 }
 

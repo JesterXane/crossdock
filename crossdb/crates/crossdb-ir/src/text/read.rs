@@ -15,8 +15,7 @@ use crate::op::{
     FrameUnits, Hop, HopCount, JoinKind, JtCol, MatchMode, MergeAction, MergeWhen, OnCommit, Op,
     OutItem, PathSelect, PatternMode, PivotCell, QName, Quotes, RecCycle, RecSearch, RepeatUnit,
     RowPattern, RowsPerMatch, SampleMethod, SessionAction, SetKind, SetMap, SortKey, TableModel,
-    TableOnError,
-    TxnAction, UnpivotGroup, WinCall, Wrapper,
+    TableOnError, TxnAction, UnpivotGroup, WinCall, Wrapper,
 };
 use crossdb_types::ty::Type;
 use crossdb_types::value::{Value, parse_element};

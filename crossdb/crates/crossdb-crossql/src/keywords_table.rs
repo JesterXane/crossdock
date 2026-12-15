@@ -308,6 +308,7 @@ pub enum Kw {
     Varbinary,
     Varchar,
     Varying,
+    Versions,
     When,
     Where,
     With,
@@ -321,7 +322,7 @@ pub enum Kw {
 }
 
 /// The number of keywords.
-pub const COUNT: usize = 312;
+pub const COUNT: usize = 314;
 
 /// The keywords in [`Kw`] order: text and whether the word is reserved.
 pub(crate) const TABLE: [(&str, Kw, bool); COUNT] = [
@@ -628,6 +629,7 @@ pub(crate) const TABLE: [(&str, Kw, bool); COUNT] = [
     ("VARBINARY", Kw::Varbinary, true),
     ("VARCHAR", Kw::Varchar, true),
     ("VARYING", Kw::Varying, false),
+    ("VERSIONS", Kw::Versions, false),
     ("WHEN", Kw::When, true),
     ("WHERE", Kw::Where, false),
     ("WITH", Kw::With, true),

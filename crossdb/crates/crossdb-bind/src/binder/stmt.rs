@@ -30,7 +30,7 @@ pub(crate) fn string_value(src: &str, l: &ast::Literal) -> String {
 
 /// The span of a literal's strings.
 fn literal_span(l: &ast::Literal) -> Span {
-    l.parts.iter().copied().reduce(Span::to).unwrap_or_default()
+    l.span
 }
 
 impl Binder<'_> {

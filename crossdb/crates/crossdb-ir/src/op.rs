@@ -1044,7 +1044,7 @@ impl Op {
     }
 
     /// Every operator name, in catalogue order.
-    pub const NAMES: [&'static str; 54] = [
+    pub const NAMES: [&'static str; 55] = [
         "Scan",
         "Values",
         "Filter",

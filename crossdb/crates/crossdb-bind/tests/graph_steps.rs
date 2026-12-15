@@ -346,5 +346,5 @@ fn graph_write_refusals() {
     let e = bind_err(
         "MATCH ON supply NODE c IS Customer |> REMOVE NODE c |> SELECT 1 AS id, 'a' AS name |> INSERT INTO customers",
     );
-    assert_eq!(e.code.as_str(), "CQ-DML-0009", "{e:?}");
+    assert_eq!(e.code.as_str(), "CQ-DML-0014", "{e:?}");
 }
