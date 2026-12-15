@@ -6,8 +6,8 @@
 //!    (decisions 44, 188 and 189). The engine is dropped without closing (a crash) and reopened: recovery replays the
 //!    log and both documents read back equal. A member is then found in the stored `doc-binary/1` image by binary
 //!    search on its name, without decoding the members before it (decision 190).
-//! 2. **SQL/JSON in CrossQL.** `JSON_VALUE`, `JSON_QUERY`, `JSON_TABLE`, `JSON_OBJECT` and `JSON_ARRAYAGG` over 300
-//!    generated orders, run end to end on the in-memory executor.
+//! 2. **SQL/JSON in CrossQL.** `JSON_VALUE`, `JSON_QUERY`, a `JSON_EXISTS` filter, `JSON_OBJECT` and `JSON_ARRAYAGG`
+//!    over 300 generated orders, run end to end on the in-memory executor.
 //! 3. **Path and inverted indexes.** Under `SCAN POLICY FORBID`, a document predicate with no index is refused
 //!    (`CQ-PLAN-0001`). A path index on `$.lines[*].sku`, one on `$.total` and an inverted index on the whole
 //!    document then answer it: the plans show `index-seek` and `index-range` through each index, and the inverted
