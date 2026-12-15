@@ -271,8 +271,8 @@ impl Db {
         }
     }
 
-    /// Makes the in-memory tables follow the catalog: new and changed tables, dropped tables, new indexes and the
-    /// registered JSON Schemas.
+    /// Makes the in-memory tables follow the catalog: new and changed tables, dropped tables, new indexes, the
+    /// registered JSON Schemas and the property graphs' adjacency.
     fn sync(&mut self) -> Result<(), String> {
         // INSERT and UPDATE check a column's JSON Schema against the schemas registered now.
         self.tables
@@ -314,6 +314,11 @@ impl Db {
                     m.add_index(cols).map_err(|e| e.to_string())?;
                 }
             }
+        }
+        // Each property graph's edge tables keep their adjacency (DB 18 decision 235); the tables a graph names may
+        // have been replaced above, so every graph is wired again.
+        for g in self.cat.graphs() {
+            self.tables.add_graph(g).map_err(|e| e.to_string())?;
         }
         Ok(())
     }

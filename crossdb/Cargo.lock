@@ -390,6 +390,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossdb-graph-demo"
+version = "0.1.0"
+dependencies = [
+ "crossdb-access",
+ "crossdb-demo-shell",
+ "crossdb-io",
+ "crossdb-page",
+ "crossdb-sys",
+ "crossdb-table",
+ "crossdb-txn",
+ "crossdb-types",
+ "crossdb-wal",
+]
+
+[[package]]
 name = "crossdb-io"
 version = "0.1.0"
 dependencies = [

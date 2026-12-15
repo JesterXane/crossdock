@@ -1,0 +1,22 @@
+[package]
+name = "crossdb-graph-demo"
+description = "CrossDB demo: MATCH and GRAPH_TABLE with quantifiers and the WALK, TRAIL, ACYCLIC and SIMPLE path modes; the CSR adjacency index and its delta on a real data directory, across a crash and a rebuild; key-value tables; wide-column VERSIONS and MAX_VERSIONS; plus a CrossQL shell (DB 18 visual demo)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.crossdb]
+layer = "demo"
+
+[dependencies]
+crossdb-access = { path = "../../crates/crossdb-access" }
+crossdb-demo-shell = { path = "../crossdb-demo-shell" }
+crossdb-io = { path = "../../crates/crossdb-io" }
+crossdb-page = { path = "../../crates/crossdb-page" }
+crossdb-sys = { path = "../../crates/crossdb-sys" }
+crossdb-table = { path = "../../crates/crossdb-table" }
+crossdb-txn = { path = "../../crates/crossdb-txn" }
+crossdb-types = { path = "../../crates/crossdb-types" }
+crossdb-wal = { path = "../../crates/crossdb-wal" }
