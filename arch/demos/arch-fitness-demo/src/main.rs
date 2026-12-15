@@ -142,7 +142,8 @@ fn edit(c: &Scratch, rel: &str, f: impl FnOnce(String) -> String) {
 }
 
 /// A temporary copy of what arch-fitness reads: every `.csproj` and `service.cxd` under `src/`, and
-/// `Directory.Build.props`, without the C# contract packages of Rust services.
+/// `Directory.Build.props` and the policy catalog `contracts/policies.cxr` (ARCH 13), without the C# contract
+/// packages of Rust services.
 pub fn copy() -> Scratch {
     let c = Scratch::empty("arch-demo").expect("temp folder");
     let root = repo();
@@ -167,6 +168,11 @@ pub fn copy() -> Scratch {
     let props =
         fs::read_to_string(root.join("Directory.Build.props")).expect("Directory.Build.props");
     c.write("Directory.Build.props", &props);
+    let policies = arch_fitness::POLICY_CATALOG;
+    c.write(
+        policies,
+        &fs::read_to_string(root.join(policies)).expect(policies),
+    );
     drop_rust_service_packages(&c);
     c
 }

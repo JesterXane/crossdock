@@ -1,0 +1,16 @@
+# Policy tiny: minimum-calls 2, failure-rate 50%. Two failed attempts open the breaker; b then fails fast.
+resilience-vectors: 1
+policy: tiny
+seed: 7
+
+0 start a
+  attempt a 1
+5 end a 1 UNAVAILABLE
+  wait a 14
+40 tick
+  attempt a 2
+42 end a 2 UNAVAILABLE
+  breaker open
+  done a UNAVAILABLE
+43 start b
+  reject b breaker-open

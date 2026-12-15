@@ -413,7 +413,7 @@ internal sealed class MessagingDbContext(DbContextOptions<MessagingDbContext> op
                 t.HasCheckConstraint("CK_messaging_subscription_retry_policies_InitialBackoffMs", "\"InitialBackoffMs\" >= 0");
                 t.HasCheckConstraint(
                     "CK_messaging_subscription_retry_policies_BackoffMultiplier",
-                    string.Create(CultureInfo.InvariantCulture, $"\"BackoffMultiplier\" >= 1 AND \"BackoffMultiplier\" <= {Groups.Retries.RetryPolicy.MaxMultiplier:0.0}"));
+                    string.Create(CultureInfo.InvariantCulture, $"\"BackoffMultiplier\" >= {Groups.Retries.RetryPolicy.MinMultiplier} AND \"BackoffMultiplier\" <= {Groups.Retries.RetryPolicy.MaxMultiplier}"));
                 t.HasCheckConstraint(
                     "CK_messaging_subscription_retry_policies_MaxBackoffMs",
                     $"\"MaxBackoffMs\" >= \"InitialBackoffMs\" AND \"MaxBackoffMs\" <= {Groups.Retries.RetryPolicy.MaxBackoffLimitMs}");

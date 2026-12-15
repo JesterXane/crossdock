@@ -156,7 +156,7 @@ internal sealed class MessagingTestHostOptions
     public TimeProvider? Time { get; init; }
 
     /// <summary>The random part of retry waits, for example a <see cref="FixedJitter"/>; the app's random source when null.</summary>
-    public Crossdock.Messaging.Groups.Retries.IRetryJitter? Jitter { get; init; }
+    public Crossdock.Resilience.IJitterSource? Jitter { get; init; }
 
     /// <summary>False to remove the cleaner's and auto-scaler's timers (the migration still runs).</summary>
     public bool BackgroundServices { get; init; } = true;

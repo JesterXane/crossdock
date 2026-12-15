@@ -39,10 +39,10 @@ public sealed class DeadLetterScenarioTests : IDisposable
         Assert.True(DemoRunner.Succeeded(outcome), outcome.ToString());
         Assert.Equal(400, outcome.HealthyDoneMs);
         Assert.Equal([1_000L, 2_000, 4_000, 8_000], outcome.BackoffMs);
-        Assert.Equal([400L, 1_600, 2_500, 5_700], outcome.WaitedMs); // the seeded jitter: the same every run
+        Assert.Equal([300L, 700, 600, 2_600], outcome.WaitedMs); // the seeded jitter: the same every run
         var text = _output.ToString();
         Assert.Contains("100 healthy keys   ########################################  500 / 500   done at 0.4 s", text);
-        Assert.Contains("attempt 5 failed at 10.2 s  no attempts left: to the dead-letter queue", text);
+        Assert.Contains("attempt 5 failed at  4.2 s  no attempts left: to the dead-letter queue", text);
         Assert.Contains("OK  After attempt 5 it is in the dead-letter queue and key-0000 is parked: its 4 later messages wait, in order.", text);
         AssertClean();
     }

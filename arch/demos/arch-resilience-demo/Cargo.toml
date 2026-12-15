@@ -1,0 +1,23 @@
+[package]
+name = "arch-resilience-demo"
+description = "The ARCH 13 visual demo: a breaker that opens and fails fast, half-open probes that close it, retries held to the retry budget, a slow dependency that fills only its own bulkhead, and the C# twin replaying the shared vectors with MSG 5's tests (JAM-680)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "demo"
+
+[dependencies]
+arch-chassis = { path = "../../crates/arch-chassis" }
+arch-resilience = { path = "../../crates/arch-resilience" }
+arch-rpc = { path = "../../crates/arch-rpc" }
+arch-wire = { path = "../../crates/arch-wire" }
+crossdb-rt = { path = "../../../crossdb/crates/crossdb-rt" }
+crossdb-types = { path = "../../../crossdb/crates/crossdb-types" }
+# The golden sample contract (sample.cxi) and its generated wire package.
+sample-kernel = { package = "arch-wire-compile-kernel", path = "../../testing/arch-wire-compile-kernel" }
+sample = { package = "arch-wire-compile-sample", path = "../../testing/arch-wire-compile-sample" }
+sample-wire = { package = "arch-wire-compile", path = "../../testing/arch-wire-compile" }

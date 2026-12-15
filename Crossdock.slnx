@@ -13,6 +13,7 @@
     <Project Path="src/Crossdock.Kernel.Wire/Crossdock.Kernel.Wire.csproj" />
     <Project Path="src/Crossdock.Pim.Contracts/Crossdock.Pim.Contracts.csproj" />
     <Project Path="src/Crossdock.Pim.Contracts.Wire/Crossdock.Pim.Contracts.Wire.csproj" />
+    <Project Path="src/Crossdock.Resilience/Crossdock.Resilience.csproj" />
     <Project Path="src/Crossdock.Rpc/Crossdock.Rpc.csproj" />
     <Project Path="src/Crossdock.Rpc.Analyzers/Crossdock.Rpc.Analyzers.csproj" />
     <Project Path="src/Crossdock.Rpc.Native/Crossdock.Rpc.Native.csproj" />
@@ -56,6 +57,7 @@
     <Project Path="tests/Crossdock.Rpc.Native.Tests/Crossdock.Rpc.Native.Tests.csproj" />
     <Project Path="tests/Crossdock.Topology.Tests/Crossdock.Topology.Tests.csproj" />
     <Project Path="tests/Crossdock.Rpc.Tests/Crossdock.Rpc.Tests.csproj" />
+    <Project Path="tests/Crossdock.Resilience.Tests/Crossdock.Resilience.Tests.csproj" />
     <Project Path="tests/Crossdock.PostMerge.Tests/Crossdock.PostMerge.Tests.csproj" />
     <Project Path="tests/Crossdock.TermRecord.Tests/Crossdock.TermRecord.Tests.csproj" />
     <Project Path="tests/Crossdock.Tests/Crossdock.Tests.csproj" />

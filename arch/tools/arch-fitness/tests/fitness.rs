@@ -107,8 +107,12 @@ fn clean_repo() -> Scratch {
         "src/Crossdock.App/service.cxd",
         &format!("{HDR}kind: host\nname: app\nlibraries:\n  - kernel\nservices:\n  - a\n  - b\n"),
     );
+    s.write(arch_fitness::POLICY_CATALOG, POLICIES);
     s
 }
+
+/// The policy catalog of the scratch repositories: one policy, `standard`.
+const POLICIES: &str = "format: 1\npolicies:\n  - name: standard\n    attempt-timeout: 1s\n";
 
 fn findings(s: &Scratch) -> Vec<Finding> {
     arch_fitness::check(&s.root).1
@@ -641,6 +645,56 @@ fn a_tier_1_sync_call_to_tier_3_fails() {
         ),
     );
     assert!(findings(&s).is_empty(), "{:#?}", findings(&s));
+}
+
+/// ARCH 13 (JAM-680, decision 5): a sync consume's policy must be in `contracts/policies.cxr`.
+#[test]
+fn a_sync_consume_names_a_policy_in_the_catalog() {
+    let with_sync = |s: &Scratch, policy: &str| {
+        s.write(
+            "src/Modules/A/service.cxd",
+            &service(
+                "a",
+                "Alpha",
+                2,
+                &["kernel"],
+                &format!(
+                    "publishes:\n  - event: AEvent v1\n  - api: AApi v1 http\n{}",
+                    SYNC_B.replace("policy: standard", &format!("policy: {policy}"))
+                ),
+            ),
+        );
+    };
+    let s = clean_repo();
+    with_sync(&s, "standard");
+    assert!(findings(&s).is_empty(), "{:#?}", findings(&s));
+
+    with_sync(&s, "fast");
+    let f = only(&s, code::UNKNOWN_POLICY);
+    assert_eq!(f.file, "src/Modules/A/service.cxd");
+    assert!(
+        f.message.contains("policy fast") && f.message.contains("has no policy of that name"),
+        "{}",
+        f.message
+    );
+
+    // A catalog that does not parse is reported with the format's code.
+    s.write(
+        arch_fitness::POLICY_CATALOG,
+        "format: 1\npolicies:\n  - name: standard\n    colour: red\n",
+    );
+    let f = only(&s, "unknown-key");
+    assert_eq!(f.file, "contracts/policies.cxr");
+
+    // With no catalog, no name is known.
+    std::fs::remove_file(s.root.join(arch_fitness::POLICY_CATALOG)).unwrap();
+    with_sync(&s, "standard");
+    let f = only(&s, code::UNKNOWN_POLICY);
+    assert!(
+        f.message.contains("there is no policy catalog"),
+        "{}",
+        f.message
+    );
 }
 
 #[test]

@@ -141,6 +141,11 @@ jobs:
       - name: Generated contract packages are up to date
         run: cargo run -q -p arch-idlgen --locked -- check --root .. --github
 
+      # ARCH 13 (JAM-680, decisions 5, 13 and 18; wiki ARCH-Resilience-Policy-Format, "Generated code"): the policies
+      # generated from contracts/policies.cxr (Rust and C#) and the C# tests' vector policies are committed and current.
+      - name: Generated resilience policies are up to date
+        run: cargo run -q -p arch-policygen --locked -- check --root ..
+
       # ARCH 8 (JAM-675, decisions 9, 15, 35 and 36; wiki ARCH-Contract-IDL-Format, "Chatty-interface checks at build
       # time"): no crate that uses a generated wire crate calls a non-@batch client method inside a loop.
       - name: Chatty-interface check (arch-chatty)
@@ -213,6 +218,16 @@ jobs:
             grep -q "Application is shutting down" "$f" || { echo "no graceful shutdown in $f"; exit 1; }
           done
           ! pgrep -f "^(\.\./src/Hosts/|/.*/target/debug/arch-router)"
+
+      # ARCH 13 (JAM-680, decision 12): the resilience demo's five scenes. Scenes 1 to 4 call a chassis-served catalog
+      # over rpc/1 through ResilientChannel on the real clock (the breaker opening and failing fast, half-open probes,
+      # the retry budget, one bulkhead per dependency); scene 5 runs the C# twin's vector replay and MSG 5's retry
+      # tests. `cargo build` above built target/debug/arch-resilience-demo.
+      - name: ARCH 13 resilience demo (Linux)
+        if: runner.os == 'Linux'
+        env:
+          DOTNET_NOLOGO: "1"
+        run: target/debug/arch-resilience-demo --scene all
 
       # ARCH 5 (JAM-672, decision 9): the golden path works end to end. `arch-scaffold new foo` runs on a clean worktree of
       # this checkout, so the steps after this one still build the repo as committed. The worktree runs the same gates

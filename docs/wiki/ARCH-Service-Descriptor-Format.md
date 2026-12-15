@@ -126,7 +126,7 @@ Every file starts with `format: 1` as its first entry. Any other number is an er
 | `events` | – | required | versioned names separated by `, `, each published by `from` |
 | `reason` | required | – | text: why this call is synchronous (rule 10) |
 | `deadline` | required | – | duration |
-| `policy` | required | – | word; the policy catalog is planned in ARCH 13, so format 1 accepts any word |
+| `policy` | required | – | word: the name of a policy in the policy catalog `contracts/policies.cxr` (wiki [ARCH-Resilience-Policy-Format](ARCH-Resilience-Policy-Format)). The parser accepts any word; since ARCH 13, `arch-fitness check` fails a name the catalog does not have |
 | `fallback` | one of the two | – | text: what happens when the call fails |
 | `no-fallback` | one of the two | – | text: why there is none |
 
@@ -213,7 +213,8 @@ Parsing checks one file. `arch-fitness` then checks the whole set:
 - rule 1 (services own their boundaries; ARCH 2): a service uses only the Kernel, Chassis libraries and contract packages (its own or another context's), never another service. A contract package uses only the Kernel and other contract packages. A Chassis library uses only the Kernel and other Chassis libraries, never a contract package. The Kernel uses nothing. A host may use anything;
 - no cycles between libraries, contract packages and the Kernel through `libraries`;
 - no cycles between services through `consumes`;
-- no `sync` consume from a tier-1 service to a tier-3 service.
+- no `sync` consume from a tier-1 service to a tier-3 service;
+- every `sync` consume's `policy` names a policy in the policy catalog `contracts/policies.cxr` ([ARCH Resilience Policy Format](ARCH-Resilience-Policy-Format); ARCH 13, code `unknown-policy`). A catalog that does not parse is reported with the format's code.
 - every problem catalog, `problems.cxp` ([ARCH Problem Catalog Format](ARCH-Problem-Catalog-Format)), under `arch/`, `msg/`, `orm/` and `crossdb/` parses, sits next to a `Cargo.toml`, and has a `module` that no other catalog uses and that equals the name of the descriptor next to it, if there is one. The module `chassis` is the chassis's own (ARCH 5, code `problem-catalog`).
 
 Each error names the file, line and column, and, for a dependency error, both contexts.

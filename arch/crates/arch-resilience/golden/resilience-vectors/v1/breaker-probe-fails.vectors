@@ -1,0 +1,30 @@
+# A failed probe opens the breaker again; open-wait counts from the new opening.
+resilience-vectors: 1
+policy: tiny
+seed: 2
+
+0 start a
+  attempt a 1
+1 end a 1 DEADLINE_EXCEEDED
+  done a DEADLINE_EXCEEDED
+2 start b
+  attempt b 1
+3 end b 1 RESOURCE_EXHAUSTED
+  breaker open
+  done b RESOURCE_EXHAUSTED
+103 start c
+  breaker half-open
+  attempt c 1
+104 end c 1 UNAVAILABLE pushback -1
+  breaker open
+  done c UNAVAILABLE
+105 start d
+  reject d breaker-open
+203 start e
+  reject e breaker-open
+204 start f
+  breaker half-open
+  attempt f 1
+205 end f 1 OK
+  breaker closed
+  done f OK

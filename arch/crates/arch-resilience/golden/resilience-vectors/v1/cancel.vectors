@@ -1,0 +1,18 @@
+# Cancel: while queued, and while an attempt is in flight, whose permit goes to the queued attempt.
+resilience-vectors: 1
+policy: queue
+seed: 22
+
+0 start a
+  attempt a 1
+1 start b
+  queued b 1
+2 cancel b
+  done b CANCELLED
+3 start c
+  queued c 1
+4 cancel a
+  done a CANCELLED
+  attempt c 1
+5 end c 1 OK
+  done c OK

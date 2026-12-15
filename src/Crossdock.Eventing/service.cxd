@@ -8,3 +8,4 @@ libraries:
   - kernel
   - wire
   - infrastructure
+  - resilience

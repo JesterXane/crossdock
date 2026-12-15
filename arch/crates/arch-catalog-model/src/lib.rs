@@ -410,7 +410,7 @@ pub struct SyncCall {
     /// Why the call is synchronous.
     pub reason: String,
     pub deadline: Millis,
-    /// A policy name; the policy catalog is planned in ARCH 13.
+    /// A policy name; `arch-fitness` checks it is in the policy catalog `contracts/policies.cxr` (ARCH 13).
     pub policy: String,
     pub fallback: Fallback,
 }

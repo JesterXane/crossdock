@@ -52,6 +52,10 @@ impl CatalogServer for Shop {
         match name.as_str() {
             "gone" => Err(Failure::new(Status::NOT_FOUND, "no list gone")),
             "odd" => Err(Failure::new(Status(42), "an odd code")),
+            "busy" => Err(Failure::new(Status::UNAVAILABLE, "busy")
+                .with_pushback(arch_wire::RetryPushback::Wait(250))),
+            "stop" => Err(Failure::new(Status::UNAVAILABLE, "stop")
+                .with_pushback(arch_wire::RetryPushback::NoRetry)),
             _ => Ok(None),
         }
     }
@@ -188,6 +192,20 @@ fn calls_and_routes_share_the_port() {
         // module's routes keep their 1 MiB.
         let tags: Vec<String> = (0..3).map(|_| "x".repeat(1 << 20)).collect();
         assert_eq!(client.count(&ctx, tags).await.unwrap(), 3 << 20);
+        // A failure's retry pushback reaches the client (rpc/1 revision 1.2, ARCH 13); a failure without one has
+        // none.
+        let f = client.find(&ctx, "busy".into(), None).await.unwrap_err();
+        assert_eq!(
+            (f.status, f.pushback),
+            (
+                Status::UNAVAILABLE,
+                Some(arch_wire::RetryPushback::Wait(250))
+            )
+        );
+        let f = client.find(&ctx, "stop".into(), None).await.unwrap_err();
+        assert_eq!(f.pushback, Some(arch_wire::RetryPushback::NoRetry));
+        let f = client.find(&ctx, "gone".into(), None).await.unwrap_err();
+        assert_eq!((f.status, f.pushback), (Status::NOT_FOUND, None));
         // The module's route, and a path that is neither.
         let mut h1 = H1Client::connect(&rt, running.addr).await.unwrap();
         let r = h1

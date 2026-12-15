@@ -355,8 +355,8 @@ table subscription_retry_policies {
   max_attempts        int32
   /// The backoff after the first failed attempt, in milliseconds (1,000). The wait is random from 0 to the backoff.
   initial_backoff_ms  int64
-  /// What the backoff is multiplied by after each further failed attempt (2).
-  backoff_multiplier  float64
+  /// What the backoff is multiplied by after each further failed attempt, in hundredths (200, that is ×2).
+  backoff_multiplier  int32
   /// The cap on the backoff, in milliseconds (60,000).
   max_backoff_ms      int64
 
@@ -365,7 +365,7 @@ table subscription_retry_policies {
   path by_group (group_id)
   path by_subscription (group_id, topic_id)
   path by_topic (topic_id)
-  check subscription_retry_policies_backoff_multiplier `backoff_multiplier >= 1 AND backoff_multiplier <= 10.0`
+  check subscription_retry_policies_backoff_multiplier `backoff_multiplier >= 100 AND backoff_multiplier <= 1000`
   check subscription_retry_policies_initial_backoff_ms `initial_backoff_ms >= 0`
   check subscription_retry_policies_max_attempts `max_attempts >= 1 AND max_attempts <= 1000`
   check subscription_retry_policies_max_backoff_ms `max_backoff_ms >= initial_backoff_ms AND max_backoff_ms <= 86400000`

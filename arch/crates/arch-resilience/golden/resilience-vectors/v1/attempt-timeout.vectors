@@ -1,0 +1,20 @@
+# The attempt timeout ends an attempt as DEADLINE_EXCEEDED, which is not retried; a later end of that attempt is ignored.
+resilience-vectors: 1
+policy: timeout
+seed: 16
+
+0 start a
+  attempt a 1
+50 tick
+  timeout a 1
+  done a DEADLINE_EXCEEDED
+60 end a 1 OK
+100 start b
+  attempt b 1
+120 end b 1 UNAVAILABLE
+  wait b 10
+130 tick
+  attempt b 2
+180 tick
+  timeout b 2
+  done b DEADLINE_EXCEEDED

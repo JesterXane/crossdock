@@ -1,0 +1,17 @@
+# The standard policy: three attempts with 100 ms doubling backoff, full jitter, then the failure.
+resilience-vectors: 1
+policy: standard
+seed: 24
+
+0 start a deadline 5000
+  attempt a 1
+10 end a 1 UNAVAILABLE
+  wait a 86
+200 tick
+  attempt a 2
+210 end a 2 UNAVAILABLE
+  wait a 164
+700 tick
+  attempt a 3
+710 end a 3 UNAVAILABLE
+  done a UNAVAILABLE

@@ -37,6 +37,6 @@ pub use call::{
 pub use codec::{Codec, Field, RecordCodec, WireEnum};
 pub use cxw::{Reader, WireType, Writer};
 pub use error::{Code, Error};
-pub use frame::{Failure, Status};
+pub use frame::{Failure, RETRY_PUSHBACK_FIELD, RetryPushback, Status};
 pub use local::{LocalChannel, LocalOptions};
 pub use meta::{Metadata, Priority, TraceParent};

@@ -36,6 +36,42 @@ public sealed class RpcException(RpcStatus status, string message) : Exception(S
 
     /// <summary>The status message, as <c>grpc-message</c> carries it.</summary>
     public string Detail { get; } = message;
+
+    /// <summary>
+    /// The retry pushback (rpc/1 revision 1.2, <c>grpc-retry-pushback-ms</c>): null when absent, a wait in
+    /// milliseconds when 0 or more, and "do not retry" when negative. A handler sets it on the exception it throws;
+    /// the client sets it from the trailer it received. Only the resilience pipeline acts on it.
+    /// </summary>
+    public int? PushbackMs { get; init; }
+}
+
+/// <summary>
+/// The retry pushback field (wiki ARCH-RPC-Format, "Retry pushback"; gRPC's A6, "Pushback"); a port of Rust's
+/// <c>arch_wire::RetryPushback</c>.
+/// </summary>
+public static class RetryPushback
+{
+    public const string Field = "grpc-retry-pushback-ms";
+
+    /// <summary>
+    /// What a client reads from the field's value: the wait, or -1 ("do not retry") for a negative value or one that
+    /// is not a signed 32-bit decimal with no unnecessary leading zeros, as A6 reads it.
+    /// </summary>
+    public static int Read(string value)
+    {
+        var digits = value.StartsWith('-') ? value[1..] : value;
+        var wellFormed = digits.Length > 0 && digits.All(char.IsAsciiDigit) && !(digits.Length > 1 && digits[0] == '0')
+            && !(value.StartsWith('-') && digits == "0");
+        return wellFormed
+            && int.TryParse(value, System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out var v)
+            && v >= 0
+                ? v
+                : -1;
+    }
+
+    /// <summary>The value a server writes: the milliseconds, or <c>-1</c> for "do not retry".</summary>
+    public static string Write(int pushbackMs) =>
+        pushbackMs < 0 ? "-1" : pushbackMs.ToString(System.Globalization.CultureInfo.InvariantCulture);
 }
 
 /// <summary>The names and mappings of gRPC statuses (wiki ARCH-RPC-Format, "Status codes"); a port of <c>arch-rpc</c>'s.</summary>

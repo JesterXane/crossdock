@@ -1,0 +1,33 @@
+# The breaker opens, rejects while open, half-opens after open-wait, and its one probe closes it. An end for a call that is not live is ignored.
+resilience-vectors: 1
+policy: tiny
+seed: 1
+
+0 start a
+  attempt a 1
+1 end a 1 OK
+  done a OK
+2 start b
+  attempt b 1
+3 end b 1 INTERNAL
+  breaker open
+  done b INTERNAL
+4 start c
+  reject c breaker-open
+5 end c 1 UNKNOWN
+99 start e
+  reject e breaker-open
+102 start f
+  reject f breaker-open
+103 start g
+  breaker half-open
+  attempt g 1
+104 start h
+  reject h breaker-open
+110 end g 1 OK
+  breaker closed
+  done g OK
+111 start i
+  attempt i 1
+112 end i 1 OK
+  done i OK

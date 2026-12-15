@@ -281,6 +281,14 @@ impl Setup {
         })
     }
 
+    /// A counter with tags (ARCH 13, decision 28): `name{key=value,...}` in the snapshot.
+    pub fn counter_with(&mut self, name: &str, tags: &[(&str, &str)]) -> Counter {
+        self.telemetry.counter_with(name, tags).unwrap_or_else(|e| {
+            self.errors.push(e);
+            Counter::default()
+        })
+    }
+
     pub fn gauge(&mut self, name: &str) -> Gauge {
         self.telemetry.gauge(name).unwrap_or_else(|e| {
             self.errors.push(e);

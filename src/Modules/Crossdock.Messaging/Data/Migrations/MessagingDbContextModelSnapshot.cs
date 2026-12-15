@@ -2206,8 +2206,8 @@ namespace Crossdock.Messaging.Data.Migrations
                     b.Property<Guid>("TopicId")
                         .HasColumnType("TEXT");
 
-                    b.Property<double>("BackoffMultiplier")
-                        .HasColumnType("REAL");
+                    b.Property<int>("BackoffMultiplier")
+                        .HasColumnType("INTEGER");
 
                     b.Property<long>("InitialBackoffMs")
                         .HasColumnType("INTEGER");
@@ -2224,7 +2224,7 @@ namespace Crossdock.Messaging.Data.Migrations
 
                     b.ToTable("messaging_subscription_retry_policies", null, t =>
                         {
-                            t.HasCheckConstraint("CK_messaging_subscription_retry_policies_BackoffMultiplier", "\"BackoffMultiplier\" >= 1 AND \"BackoffMultiplier\" <= 10.0");
+                            t.HasCheckConstraint("CK_messaging_subscription_retry_policies_BackoffMultiplier", "\"BackoffMultiplier\" >= 100 AND \"BackoffMultiplier\" <= 1000");
 
                             t.HasCheckConstraint("CK_messaging_subscription_retry_policies_InitialBackoffMs", "\"InitialBackoffMs\" >= 0");
 

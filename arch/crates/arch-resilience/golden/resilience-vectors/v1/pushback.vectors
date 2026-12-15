@@ -1,0 +1,41 @@
+# Pushback: a wait sets the delay exactly and resets the backoff; -1 and a malformed value stop retries; pushback on a status that is not retried is ignored.
+resilience-vectors: 1
+policy: pushback
+seed: 19
+
+0 start a
+  attempt a 1
+1 end a 1 UNAVAILABLE
+  wait a 78
+300 tick
+  attempt a 2
+300 end a 2 UNAVAILABLE pushback 250
+  wait a 250
+550 tick
+  attempt a 3
+551 end a 3 UNAVAILABLE
+  wait a 48
+1000 tick
+  attempt a 4
+1000 end a 4 OK
+  done a OK
+1001 start b
+  attempt b 1
+1002 end b 1 UNAVAILABLE pushback -1
+  done b UNAVAILABLE
+1003 start c
+  attempt c 1
+1004 end c 1 UNAVAILABLE pushback 0100
+  done c UNAVAILABLE
+1005 start d
+  attempt d 1
+1006 end d 1 INTERNAL pushback 10
+  done d INTERNAL
+1007 start e
+  attempt e 1
+1008 end e 1 UNAVAILABLE pushback 0
+  wait e 0
+1008 tick
+  attempt e 2
+1009 end e 2 OK
+  done e OK

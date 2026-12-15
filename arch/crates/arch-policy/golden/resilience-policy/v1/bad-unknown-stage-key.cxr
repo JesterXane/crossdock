@@ -1,0 +1,8 @@
+format: 1
+
+policies:
+  - name: a
+    bulkhead:
+      max-concurrent: 2
+      max-wait: 0ms
+      queue: 4

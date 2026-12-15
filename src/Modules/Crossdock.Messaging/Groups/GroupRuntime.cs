@@ -31,7 +31,7 @@ internal enum FailureKind
 
 /// <summary>What a group runtime needs from the module (MSG 8: the cancelled requests to skip, and the dead-letter reply).</summary>
 internal sealed record GroupServices(
-    OffsetsStore Offsets, ExchangeBroker Exchanges, IRetryJitter Jitter, DeadLetterQueues DeadLetters, DeadLetterAuditSink Audit, TimeProvider Time,
+    OffsetsStore Offsets, ExchangeBroker Exchanges, Crossdock.Resilience.IJitterSource Jitter, DeadLetterQueues DeadLetters, DeadLetterAuditSink Audit, TimeProvider Time,
     MessageBroker Broker, RequestReply.RequestReplyBroker Requests);
 
 /// <summary>

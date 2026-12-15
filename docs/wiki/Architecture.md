@@ -1,6 +1,6 @@
 # Architecture
 
-_Last updated: 2026-12-11, during JAM-669 (ARCH 2)._
+_Last updated: 2026-12-14, during JAM-680 (ARCH 13)._
 
 ## Languages
 
@@ -133,6 +133,17 @@ Since ARCH 8 (JAM-675) a caller asks only for a contract (`IItemCatalog` in C#, 
 - **Native (C# only):** a Rust service loaded into the .NET process as a library, called through the `rpc-ffi/1` C ABI ([ARCH RPC FFI Format](ARCH-RPC-FFI-Format)) by `src/Crossdock.Rpc.Native`.
 
 The call context now carries the caller's actor and correlation ID, W3C baggage, tenant and cell. In C#, `Crossdock.Infrastructure` links the actor and correlation ID to the change log's `ActorContext` both ways, so a change a callee makes records the original caller (rule 7 across hops). A call with less time left than the channel's minimum budget is refused before it is sent. A loop over a generated client method that is not `@batch` fails the build: the Roslyn analyzer `src/Crossdock.Rpc.Analyzers` (CXRPC001, added to every C# project by the root `Directory.Build.props`) and `arch/tools/arch-chatty` for Rust.
+
+## Resilience pipeline (ARCH 13)
+
+Since ARCH 13 (JAM-680) every remote call can run through one **resilience pipeline** per dependency: a deadline, a bulkhead, a circuit breaker, retries under a retry budget, and a per-attempt timeout ([ARCH Resilience Policy Format](ARCH-Resilience-Policy-Format)). Its policies are named in one repo-wide catalog, `contracts/policies.cxr` (`standard` and `outbox-publish`), from which `arch-policygen` generates Rust and C#; `arch-fitness` fails a `sync` consume whose policy is not in it.
+
+- **Rust:** `arch/crates/arch-resilience`. `ResilientChannel` wraps any `arch_wire::Channel`, so a generated client runs through it unchanged; the server can push back on a retry (`grpc-retry-pushback-ms`, rpc/1 revision 1.2).
+- **C#:** `src/Crossdock.Resilience`, a line-for-line twin of the Rust pipeline, driven by `ResilienceDependency`; `Crossdock.Rpc.ResilientRpcChannel` wraps any `IRpcChannel`. Both implementations replay the same vector files and must make the same decision at every step.
+- **The outbox publish:** every outbox of a process shares one pipeline for the broker (dependency `messaging`, policy `outbox-publish`). Only an outage counts against the breaker; a rejected publish leaves its event in the outbox, held.
+- **MSG 5's redelivery** uses the shared backoff and jitter, but not the pipeline, since a redelivery is not a remote call.
+
+Metrics: `resilience.calls`, `resilience.rejected`, `resilience.retried` and `resilience.breaker.transitions`, tagged by dependency (the chassis's telemetry in Rust; meter `Crossdock.Resilience` in C#).
 
 ## Data
 
@@ -314,7 +325,7 @@ Each ticket's proof of done also carries a visual demo where one can be made. Te
 6. **No database code**: no stored procedures, triggers, views or user-defined functions. `NoDatabaseCodeTests` scans every module's migration and create scripts, its EF model and the source code.
 7. **Change tracking is always on**, through the EF Core interceptor described above, from startup on; migration seed data is recorded by the committed migration itself. `ChangeLogRuleTests` checks that every module `DbContext` maps the change log. The broker's file-based logs are immutable records of their own history and are not change-logged; its metadata tables are.
 9. **Every service runs as its own process** (`CLAUDE.md` rule 9, added in ARCH 5, changed in ARCH 9). There is no monolith mode. Each module and each Rust service is its own process, placed by the topology manifest; cross-context calls use generated clients only, over rpc/1 between processes; public HTTP traffic enters through arch-router. ARCH 10 adds the acceptance suite on the topology. See [Deployment Modes](Deployment-Modes).
-10. **Every remote call has a deadline, a resilience policy and a declared fallback**, or a written reason for none (`CLAUDE.md` rule 10, added in ARCH 1). Commands prefer async messages; a synchronous call needs a reason in the descriptor. `arch-fitness` checks the declared calls: the format requires the fields on every `sync` consume. ARCH 13 and ARCH 15 will enforce it at run time. Rule 8 is reserved for OBS 3 (JAM-583), which builds it.
+10. **Every remote call has a deadline, a resilience policy and a declared fallback**, or a written reason for none (`CLAUDE.md` rule 10, added in ARCH 1). Commands prefer async messages; a synchronous call needs a reason in the descriptor. `arch-fitness` checks the declared calls: the format requires the fields on every `sync` consume. Since ARCH 13 the resilience pipeline runs the named policy at run time and `arch-fitness` checks that it exists; ARCH 15 adds the fallbacks. Rule 8 is reserved for OBS 3 (JAM-583), which builds it.
 11. **Contracts are tested from the consumer side** (`CLAUDE.md` rule 11, added in ARCH 5). Every consumer has contract tests, providers verify them in CI, and a release that fails can-i-deploy is blocked. A scaffolded service's `tests/contract.rs` is the first such test; ARCH 35 builds the contract broker and the can-i-deploy gate.
 12. **Build from scratch** (`CLAUDE.md` rule 12). Nothing that ships uses a third-party open-source library or tool. CrossDB, MSG and ARCH use the Rust standard library only, with no crates; everything else in the app is C# on .NET (JAM-940). The allowlist is [`docs/allowed-dependencies.md`](https://github.com/JesterXane/crossdock/blob/main/docs/allowed-dependencies.md).
 13. to 16. **Rust rules** (`CLAUDE.md` rules 13 to 16): correctness gates, formats that are forever, a justification for every `unsafe` block, and logged, reversible self-tuning. Since JAM-940 they apply to all Rust code: CrossDB, MSG and ARCH. See [CrossDB Architecture](CrossDB-Architecture).

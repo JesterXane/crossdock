@@ -65,6 +65,10 @@ For the demos, the benchmark gate and Miri, see the wiki Setup-and-Run page. Nev
 - `crates/arch-wire` (foundation): the message layer of the internal RPC protocol (ARCH 7, JAM-674; format `rpc/1`, wiki ARCH-RPC-Format): the cxw codec values for every IDL type and their JSON mapping, gRPC's framing, status codes and `grpc-timeout`, the metadata fields, the call context with deadline and cancellation, the `Channel`, `Call` and `Service` traits and an in-memory channel. Golden files in `golden/rpc/v1/`.
 - `crates/arch-rpc` (runtime): the RPC transport on `arch-http`'s HTTP/2 (ARCH 7): `RpcServer` (binary and JSON debug modes, deadlines, cancellation on reset), which the chassis mounts with `Setup::rpc`, and the client `RpcChannel`.
 - `crates/arch-rpc-ffi` (runtime): the RPC channel C ABI (ARCH 8, JAM-675; format `rpc-ffi/1`, wiki ARCH-RPC-FFI-Format), generic over `arch_wire::Service`: the host, call handles, the completion queue and the `export!` macro a service's cdylib calls. Declared in `abi/archrpc.abi`; `crossdb-abigen` (profile `archrpc`) writes `archrpc.h`, its Rust `abi.rs` and `src/Crossdock.Rpc.Native/ArchRpcNative.g.cs`.
+- `crates/arch-policy` (catalog): the resilience policy catalog (`contracts/policies.cxr`, format `resilience-policy/1`, wiki ARCH-Resilience-Policy-Format; ARCH 13, JAM-680): parser, checks and the Rust and C# generators, with golden files.
+- `tools/arch-policygen` (checks): `generate --root ..` writes `src/Crossdock.Resilience/Policies.g.cs`, `crates/arch-resilience/src/policies.rs` and `tests/Crossdock.Resilience.Tests/VectorPolicies.g.cs` from the catalogs; `check` fails when they are stale.
+- `crates/arch-resilience` (runtime): the resilience pipeline (ARCH 13): the sans-IO `Pipeline` (deadline, bulkhead, breaker, retries under a retry budget, attempt timeout), `ResilientChannel` around any `arch_wire::Channel`, the tagged counters, and the shared vectors (`resilience-vectors/1`) in `golden/resilience-vectors/v1/`, which the C# twin `src/Crossdock.Resilience` replays too.
+- `demos/arch-resilience-demo` (demo): ARCH 13's visual demo (`--scene 1-5|all`); scene 5 needs `dotnet`. CI runs it on Linux.
 - `crates/arch-chassis` (runtime): the service chassis (ARCH 4, JAM-671): the `ServiceModule` trait, routes, problem details, `/health/live`, `/health/ready`, `/service/descriptor`, the clock, the telemetry registration point, the startup descriptor check and graceful shutdown. Format `chassis-http/1` (wiki ARCH-Chassis-HTTP-Format), with golden files.
 - `crates/arch-descriptor` (catalog): the `service.cxd` parser (formats 1 and 3, wiki ARCH-Service-Descriptor-Format), with golden files.
 - `crates/arch-artifact` (catalog): the signed artifact format (wiki ARCH-Artifact-Format), the content-addressed store, and the `arch-artifact` binary (`keygen`, `build`, `show`, `verify`).
@@ -91,7 +95,7 @@ For the demos, the benchmark gate and Miri, see the wiki Setup-and-Run page. Nev
 - `testing/arch-bench` (test): benchmarks, run on GitHub only.
 - `demos/arch-fitness-demo`, `arch-idlgen-demo`, `arch-contracts-demo`, `arch-run-demo`, `arch-chassis-demo`, `arch-scaffold-demo`, `arch-rpc-demo` (demo): the visual demos of ARCH 1, ARCH 7a, ARCH 2, ARCH 59 (its .NET artifact is the PIM host since ARCH 9), ARCH 4, ARCH 5 and ARCH 7. `arch-rpc-demo` also has `serve` and `call` modes; its scene 6 needs the C# demo `demos/Crossdock.Rpc.Demo` built. `arch-rpc-demo-native` and `arch-rpc-demo-sample-native` (demo) are the `rpc-ffi/1` libraries of PIM's demo `ItemCatalog` and the golden sample, which ARCH 8's C# tests and `location` demo load.
 
-Run from `arch/`. These are the checks `.github/workflows/arch.yml` runs (CI compiles `crossdb-policy` with `rustc` alone; on x86_64 Linux it also runs scenes 1 to 4 of `arch-contracts-demo`, with .NET; on Linux it builds `demos/Crossdock.Rpc.Demo`, runs `arch-rpc-demo --scene all`, ARCH 8's `location --scene all` and the C# tests marked `Toolchain=Rust`; builds the module hosts and runs `arch-topology-demo --scene all` (ARCH 9); and scaffolds `foo` on a clean worktree and runs these checks and `arch-scaffold drift foo` there):
+Run from `arch/`. These are the checks `.github/workflows/arch.yml` runs (CI compiles `crossdb-policy` with `rustc` alone; on x86_64 Linux it also runs scenes 1 to 4 of `arch-contracts-demo`, with .NET; on Linux it builds `demos/Crossdock.Rpc.Demo`, runs `arch-rpc-demo --scene all`, ARCH 8's `location --scene all` and the C# tests marked `Toolchain=Rust`; builds the module hosts and runs `arch-topology-demo --scene all` (ARCH 9); runs `arch-resilience-demo --scene all` (ARCH 13); and scaffolds `foo` on a clean worktree and runs these checks and `arch-scaffold drift foo` there):
 
 ```
 cargo run --manifest-path ../crossdb/Cargo.toml -p crossdb-policy -- check --root ../arch
@@ -104,6 +108,7 @@ cargo run -p arch-fitness -- check --root ..
 cargo run -p arch-fitness -- pages --root .. --check    # without --check, rewrites the two wiki pages
 cargo run -p arch-idlgen -- check --root ..             # `generate` and `snapshot` write the packages and snapshots
 cargo run -p arch-chatty -- check --root ..             # CI adds --github
+cargo run -p arch-policygen -- check --root ..          # `generate` rewrites the generated policies
 ```
 
 ## orm/

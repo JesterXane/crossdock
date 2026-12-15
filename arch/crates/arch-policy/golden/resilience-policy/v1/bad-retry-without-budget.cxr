@@ -1,0 +1,10 @@
+format: 1
+
+policies:
+  - name: a
+    retry:
+      max-attempts: 3
+      initial-backoff: 1ms
+      max-backoff: 2ms
+      multiplier: 2
+      jitter: full

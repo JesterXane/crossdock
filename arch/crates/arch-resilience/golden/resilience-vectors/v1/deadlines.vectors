@@ -1,0 +1,21 @@
+# Deadlines: passed at start, during an attempt, and a retry whose wait would end after the deadline is not made.
+resilience-vectors: 1
+policy: retries
+seed: 17
+
+5 start a deadline 5
+  reject a deadline
+10 start b deadline 30
+  attempt b 1
+30 tick
+  done b DEADLINE_EXCEEDED
+40 start c deadline 45
+  attempt c 1
+44 end c 1 UNAVAILABLE
+  done c UNAVAILABLE
+50 start d deadline 400
+  attempt d 1
+51 end d 1 UNAVAILABLE
+  wait d 7
+100 tick
+  attempt d 2

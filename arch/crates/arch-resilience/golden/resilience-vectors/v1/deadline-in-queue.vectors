@@ -1,0 +1,14 @@
+# The caller's deadline before the attempt timeout: done DEADLINE_EXCEEDED, nothing recorded, and the queued attempt gets the permit.
+resilience-vectors: 1
+policy: queue
+seed: 18
+
+0 start a deadline 20
+  attempt a 1
+5 start b
+  queued b 1
+20 tick
+  done a DEADLINE_EXCEEDED
+  attempt b 1
+30 end b 1 OK
+  done b OK

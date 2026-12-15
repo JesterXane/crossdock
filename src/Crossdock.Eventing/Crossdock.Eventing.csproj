@@ -4,11 +4,16 @@
     <ProjectReference Include="..\Crossdock.Kernel\Crossdock.Kernel.csproj" />
     <ProjectReference Include="..\Crossdock.Wire\Crossdock.Wire.csproj" />
     <ProjectReference Include="..\Crossdock.Infrastructure\Crossdock.Infrastructure.csproj" />
+    <ProjectReference Include="..\Crossdock.Resilience\Crossdock.Resilience.csproj" />
   </ItemGroup>
 
   <!-- Hosted services, configuration and logging come from the shared framework (rule 12). -->
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Crossdock.Messaging.Tests" />
   </ItemGroup>
 
   <PropertyGroup>

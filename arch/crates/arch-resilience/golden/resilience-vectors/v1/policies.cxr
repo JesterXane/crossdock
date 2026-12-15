@@ -1,0 +1,127 @@
+# The policies the shared vectors name (resilience-policy/1): wiki ARCH-Resilience-Policy-Format, "Shared vectors".
+# Frozen with the vectors: never changed, only appended to by a later format version's folder.
+format: 1
+
+policies:
+  - name: tiny
+    breaker:
+      window: count 2
+      minimum-calls: 2
+      failure-rate: 50%
+      slow-call-rate: 100%
+      slow-call-duration: 1s
+      open-wait: 100ms
+      half-open-calls: 1
+    retry:
+      max-attempts: 2
+      initial-backoff: 20ms
+      max-backoff: 20ms
+      multiplier: 1
+      jitter: full
+    budget:
+      percent: 100%
+      min-per-second: 100
+      window: 1s
+  - name: probes
+    breaker:
+      window: count 4
+      minimum-calls: 4
+      failure-rate: 50%
+      slow-call-rate: 100%
+      slow-call-duration: 1s
+      open-wait: 1s
+      half-open-calls: 2
+  - name: retries
+    retry:
+      max-attempts: 4
+      initial-backoff: 10ms
+      max-backoff: 40ms
+      multiplier: 2
+      jitter: full
+    budget:
+      percent: 0%
+      min-per-second: 1
+      window: 2s
+  - name: queue
+    attempt-timeout: 100ms
+    bulkhead:
+      max-concurrent: 1
+      max-wait: 30ms
+  - name: no-wait
+    bulkhead:
+      max-concurrent: 2
+      max-wait: 0ms
+  - name: timed
+    breaker:
+      window: time 2s
+      minimum-calls: 3
+      failure-rate: 50%
+      slow-call-rate: 50%
+      slow-call-duration: 30ms
+      open-wait: 1s
+      half-open-calls: 2
+  - name: timeout
+    attempt-timeout: 50ms
+    breaker:
+      window: count 10
+      minimum-calls: 10
+      failure-rate: 50%
+      slow-call-rate: 100%
+      slow-call-duration: 60s
+      open-wait: 60s
+      half-open-calls: 10
+    retry:
+      max-attempts: 3
+      initial-backoff: 10ms
+      max-backoff: 10ms
+      multiplier: 1
+      jitter: full
+    budget:
+      percent: 10%
+      min-per-second: 10
+      window: 10s
+  - name: pushback
+    retry:
+      max-attempts: 5
+      initial-backoff: 100ms
+      max-backoff: 1s
+      multiplier: 2
+      jitter: full
+    budget:
+      percent: 10%
+      min-per-second: 10
+      window: 10s
+  - name: budget
+    retry:
+      max-attempts: 3
+      initial-backoff: 0ms
+      max-backoff: 0ms
+      multiplier: 1
+      jitter: full
+    budget:
+      percent: 50%
+      min-per-second: 0
+      window: 1s
+  - name: standard
+    attempt-timeout: 1s
+    bulkhead:
+      max-concurrent: 25
+      max-wait: 0ms
+    breaker:
+      window: count 100
+      minimum-calls: 100
+      failure-rate: 50%
+      slow-call-rate: 100%
+      slow-call-duration: 60s
+      open-wait: 60s
+      half-open-calls: 10
+    retry:
+      max-attempts: 3
+      initial-backoff: 100ms
+      max-backoff: 1s
+      multiplier: 2
+      jitter: full
+    budget:
+      percent: 10%
+      min-per-second: 10
+      window: 10s

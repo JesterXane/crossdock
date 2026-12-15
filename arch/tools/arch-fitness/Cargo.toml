@@ -15,6 +15,8 @@ arch-catalog-model = { path = "../../crates/arch-catalog-model" }
 arch-chassis = { path = "../../crates/arch-chassis" }
 arch-descriptor = { path = "../../crates/arch-descriptor" }
 arch-msbuild = { path = "../../crates/arch-msbuild" }
+# The policy catalog, for the sync consumes' policy names (ARCH 13, JAM-680, decision 5). Catalog layer.
+arch-policy = { path = "../../crates/arch-policy" }
 arch-problems = { path = "../../crates/arch-problems" }
 # The topology manifests' checks (ARCH 9, JAM-676, decision 22). Catalog layer.
 arch-topology = { path = "../../crates/arch-topology" }
