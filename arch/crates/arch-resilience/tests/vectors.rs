@@ -298,7 +298,9 @@ fn the_wiki_example_is_a_golden_vector_file() {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../docs/wiki/ARCH-Resilience-Policy-Format.md"),
     )
-    .unwrap();
+    .unwrap()
+    // A Windows checkout may convert the page's line endings; the golden file keeps LF.
+    .replace("\r\n", "\n");
     let start = page
         .find("```\n# Policy tiny")
         .expect("the vectors example");

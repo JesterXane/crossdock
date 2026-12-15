@@ -66,7 +66,7 @@ public static class EventingServiceCollectionExtensions
     {
         services.AddChangeLog();
         services.TryAddKeyedSingleton(BrokerDependency, (sp, _) =>
-            new ResilienceDependency(BrokerDependency, Policies.OutboxPublish, sp.GetService<TimeProvider>() ?? TimeProvider.System));
+            new ResilienceDependency(BrokerDependency, Policies.OutboxPublish, sp.GetRequiredService<TimeProvider>()));
         services.TryAddSingleton<IEventingProbe, NoEventingProbe>();
     }
 }
