@@ -1,6 +1,6 @@
 # ARCH Resilience Policy Format
 
-_Last updated: 2026-12-14, during JAM-680 (ARCH 13). Formats `resilience-policy/1` and `resilience-vectors/1` were drafted from the user's ARCH 13 design decisions 1–34 (2026-12-14, recorded on JAM-680). The catalog's reader is `arch/crates/arch-policy`, its generator `arch/tools/arch-policygen`; the pipeline is `arch/crates/arch-resilience` (Rust) and `src/Crossdock.Resilience` (C#)._
+_Last updated: 2026-12-15, during JAM-678 (ARCH 11): the `registry` policy. Written during JAM-680 (ARCH 13). Formats `resilience-policy/1` and `resilience-vectors/1` were drafted from the user's ARCH 13 design decisions 1–34 (2026-12-14, recorded on JAM-680). The catalog's reader is `arch/crates/arch-policy`, its generator `arch/tools/arch-policygen`; the pipeline is `arch/crates/arch-resilience` (Rust) and `src/Crossdock.Resilience` (C#)._
 
 ARCH 13 gives every remote call one **resilience pipeline**: a deadline, a bulkhead, a circuit breaker, retries under a retry budget, and a per-attempt timeout (CLAUDE.md rule 10). This page specifies three things:
 
@@ -173,9 +173,9 @@ A policy must have at least one of the five. A block left out turns its stage of
 
 Keys are a closed set at each place. A missing required key, an unknown or repeated key, a value out of range, a duplicate name, `retry` without `budget` or `budget` without `retry`, and a policy with no stage are errors.
 
-### The values of `standard` and `outbox-publish`
+### The values of `standard`, `outbox-publish` and `registry`
 
-`standard` uses the published defaults of each model it follows (decision 22), with the budget's percentage at our 10% (decision 7). `outbox-publish` is `standard` without `retry` and `budget` (decision 23).
+`standard` uses the published defaults of each model it follows (decision 22), with the budget's percentage at our 10% (decision 7). `outbox-publish` is `standard` without `retry` and `budget` (decision 23). `registry`, added in ARCH 11 (JAM-678, decision 38), is also `standard` without `retry` and `budget`: a registry client's retry is failing over to the next registry node ([ARCH Registry Format, calls and rule 10](ARCH-Registry-Format#calls-and-rule-10)).
 
 | Value | Default | Source |
 | -- | -- | -- |
