@@ -134,6 +134,25 @@ fn plan_limited(ir: &Ir, catalog: &dyn Catalog, limit: usize) -> Result<Plan, Pl
         let id = b.walk(r, Ctx::default())?;
         b.plan.roots.push(id);
     }
+    // A graph write's new element, `element('graph', 'table', k1, …)`, names its graph even when no graph step
+    // reads it (`ADD NODE`): the plan keeps that graph too, so the executor can build the element's value.
+    let named: Vec<QName> = ir
+        .exprs()
+        .filter_map(|e| match e {
+            Expr::Call {
+                func: Func::Element,
+                args,
+                ..
+            } => match args.first() {
+                Some(Arg::Name(g)) => QName::parse(g),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    for g in named {
+        b.keep_graph(&g)?;
+    }
     b.plan.orders = b.orders;
     Ok(b.plan)
 }
@@ -1108,10 +1127,21 @@ impl Builder<'_> {
             .graph_id(&cn)
             .ok_or_else(|| internal(format!("the catalog has no ID for graph {name}")))?;
         if self.plan.graph(name).is_none() {
+            let mut columns = Vec::new();
+            for et in g.vertices.iter().chain(&g.edges) {
+                let t = self.cat.table(&et.table).ok_or_else(|| {
+                    internal(format!(
+                        "the catalog has no table {} for graph {name}",
+                        et.table
+                    ))
+                })?;
+                columns.push(t.columns.iter().map(|c| c.name.text.clone()).collect());
+            }
             self.plan.graphs.push(PlanGraph {
                 name: name.clone(),
                 id,
                 graph: g.clone(),
+                columns,
             });
         }
         Ok(g)

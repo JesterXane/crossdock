@@ -10,7 +10,7 @@ use crate::bound::{RelOp, Statement};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unbuilt {
     pub construct: &'static str,
-    /// The planned ticket, as `DB N`: DB 18 is JAM-745, DB 69 JAM-796 and DB 86 JAM-813.
+    /// The planned ticket, as `DB N`: DB 69 JAM-796 and DB 86 JAM-813.
     pub planned: &'static str,
     pub span: Span,
 }
@@ -25,14 +25,12 @@ impl Unbuilt {
     }
 }
 
-const DB18: &str = "DB 18";
 const DB69: &str = "DB 69";
 const DB86: &str = "DB 86";
 
 /// The construct `op` is, and its planned ticket, if the executor can't run it yet.
 fn unbuilt(op: &RelOp) -> Option<(&'static str, &'static str)> {
     Some(match op {
-        RelOp::GraphWrite { .. } => ("a graph write", DB18),
         RelOp::Hierarchy {
             ancestors: true, ..
         } => ("ANCESTORS OF", DB69),

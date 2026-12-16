@@ -397,3 +397,101 @@ return %4
     assert_eq!(run("1..inf", "acyclic", "all").len(), 5);
     assert_eq!(run("0..0", "walk", "all"), ["A Int64(0)"]);
 }
+
+/// Graph writes (JAM-1057 decision 25dn): each verb becomes an insert, update or delete on the table its element
+/// lives in, and the next statement sees the change.
+#[test]
+fn graph_writes_change_the_mapped_tables() {
+    let db = roads();
+    // ADD NODE inserts a city and binds the new node, which a SELECT after it reads.
+    let (n, rows) = try_change(
+        &db,
+        "ADD NODE ON roads e IS City WITH (id = 'E', pop = 50) |> SELECT e.id AS id, e.pop AS pop",
+    )
+    .unwrap();
+    assert_eq!(n, 1);
+    assert_eq!(texts(&rows), ["E Int64(50)"]);
+    assert_eq!(
+        texts(&q(&db, "FROM city |> WHERE id = 'E' |> SELECT id, pop")),
+        ["E Int64(50)"]
+    );
+    // CONNECT inserts a road whose endpoint columns are the two nodes' keys.
+    assert_eq!(
+        change(
+            &db,
+            "MATCH ON roads NODE a WHERE a.id = 'D' |> MATCH ON roads NODE b WHERE b.id = 'E' \
+             |> CONNECT a TO b BY ROAD WITH (id = 7, km = 3)"
+        ),
+        1
+    );
+    assert_eq!(
+        texts(&q(&db, "FROM road |> WHERE id = 7 |> SELECT src, dst, km")),
+        ["D E Int64(3)"]
+    );
+    assert_eq!(
+        texts(&q(
+            &db,
+            "MATCH ON roads NODE a WHERE a.id = 'D' |> FOLLOW OUT ROAD TO b |> SELECT b.id"
+        )),
+        ["D", "E"]
+    );
+    // CHANGE updates the element's row.
+    assert_eq!(
+        change(
+            &db,
+            "MATCH ON roads NODE c IS City WHERE c.id = 'E' |> CHANGE c SET pop = 55"
+        ),
+        1
+    );
+    assert_eq!(
+        texts(&q(&db, "FROM city |> WHERE id = 'E' |> SELECT pop")),
+        ["Int64(55)"]
+    );
+    // A node with edges can't be removed: the road's foreign key restricts the delete (decision 24u).
+    let e = try_change(
+        &db,
+        "MATCH ON roads NODE c WHERE c.id = 'E' |> REMOVE NODE c",
+    )
+    .unwrap_err();
+    assert_eq!(e.sqlstate, "23503", "{e:?}");
+    // DISCONNECT deletes the edge's row; then the node can go.
+    assert_eq!(
+        change(
+            &db,
+            "MATCH ON roads NODE a WHERE a.id = 'D' |> FOLLOW OUT ROAD AS r TO b WHERE b.id = 'E' |> DISCONNECT r"
+        ),
+        1
+    );
+    assert!(q(&db, "FROM road |> WHERE id = 7 |> SELECT id").is_empty());
+    assert_eq!(
+        change(
+            &db,
+            "MATCH ON roads NODE c WHERE c.id = 'E' |> REMOVE NODE c"
+        ),
+        1
+    );
+    assert!(q(&db, "FROM city |> WHERE id = 'E' |> SELECT id").is_empty());
+}
+
+/// A chain of graph writes is one change (decision 25t): the count is every row it changed, and a missing
+/// NOT NULL property fails as an insert does.
+#[test]
+fn a_chain_of_graph_writes_is_one_change() {
+    let db = roads();
+    assert_eq!(
+        change(
+            &db,
+            "ADD NODE ON roads e IS City WITH (id = 'E', pop = 1) \
+             |> ADD NODE ON roads f IS City WITH (id = 'F', pop = 2) \
+             |> CONNECT e TO f BY ROAD WITH (id = 8, km = 4)"
+        ),
+        3
+    );
+    assert_eq!(
+        texts(&q(&db, "FROM road |> WHERE id = 8 |> SELECT src, dst")),
+        ["E F"]
+    );
+    let e = try_change(&db, "ADD NODE ON roads g IS City WITH (id = 'G')").unwrap_err();
+    assert_eq!(e.sqlstate, "23502", "{e:?}");
+    assert!(q(&db, "FROM city |> WHERE id = 'G' |> SELECT id").is_empty());
+}

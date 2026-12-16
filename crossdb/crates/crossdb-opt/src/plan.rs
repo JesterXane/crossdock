@@ -203,6 +203,9 @@ pub struct PlanGraph {
     pub name: QName,
     pub id: u64,
     pub graph: std::sync::Arc<crossdb_catalog::PropertyGraph>,
+    /// Each element table's column names, vertex tables first, then edge tables: how `element_key(x, 'table',
+    /// 'column')` finds a key column.
+    pub columns: Vec<Vec<String>>,
 }
 
 impl Plan {

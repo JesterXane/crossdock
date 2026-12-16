@@ -35,6 +35,18 @@ pub trait GraphInfo: Send + Sync {
     fn endpoints(&self, edge: &GraphElement) -> Option<(GraphElement, GraphElement)>;
     /// Whether an edge is directed.
     fn is_directed(&self, edge: &GraphElement) -> bool;
+    /// The element of graph `graph`'s element table on `table` whose key columns hold `key` (JAM-1057 decision
+    /// 25bn), with both names as the IR prints them; `None` when no such graph or table is known.
+    fn element(&self, graph: &str, table: &str, key: &[Option<Value>]) -> Option<GraphElement> {
+        let _ = (graph, table, key);
+        None
+    }
+    /// Key column `column` of element `e` when `e` is an element of the table `table`; `Some(None)` when it is an
+    /// element of another table, and `None` when the element's graph isn't known.
+    fn element_key(&self, e: &GraphElement, table: &str, column: &str) -> Option<Option<Value>> {
+        let _ = (e, table, column);
+        None
+    }
 }
 
 /// A graph store with no labels, properties or endpoints.
@@ -1562,6 +1574,41 @@ fn strict_call(
                 Type::Json => Value::Json(d.to_text()),
                 _ => Value::Document(d),
             }
+        }
+        Func::Element => {
+            let (Some(A::Name(graph)), Some(A::Name(table))) = (args.first(), args.get(1)) else {
+                return Err(ExecError::internal(
+                    "element without its graph and table names",
+                ));
+            };
+            let key: Vec<Option<Value>> = a.iter().cloned().map(Some).collect();
+            let e = env.graph.element(graph, table, &key).ok_or_else(|| {
+                ExecError::internal(format!(
+                    "element of graph {graph}, table {table}, which the plan doesn't read"
+                ))
+            })?;
+            match ty {
+                Type::Edge => Value::Edge(e),
+                _ => Value::Node(e),
+            }
+        }
+        Func::ElementKey => {
+            let (Some(A::Name(table)), Some(A::Name(column))) = (args.get(1), args.get(2)) else {
+                return Err(ExecError::internal(
+                    "element_key without its table and column names",
+                ));
+            };
+            let (Value::Node(e) | Value::Edge(e)) = &a[0] else {
+                return Err(ExecError::internal(format!(
+                    "element_key of a {} value",
+                    a[0].kind()
+                )));
+            };
+            return env.graph.element_key(e, table, column).ok_or_else(|| {
+                ExecError::internal(format!(
+                    "element_key of an element of a graph the plan doesn't read ({table})"
+                ))
+            });
         }
         Func::Named(name) => return named(name, ty, a, coll, env),
         // The calls with their own NULL handling were evaluated in `call`.

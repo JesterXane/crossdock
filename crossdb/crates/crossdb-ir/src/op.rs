@@ -16,6 +16,46 @@ impl QName {
     pub fn new(parts: &[&str]) -> QName {
         QName(parts.iter().map(|p| (*p).to_owned()).collect())
     }
+
+    /// Reads a name as [`Display`](fmt::Display) prints it: parts joined by `.`, each plain or in double quotes
+    /// with `""` for a quote. `None` when `text` isn't one.
+    pub fn parse(text: &str) -> Option<QName> {
+        let mut parts = Vec::new();
+        let mut chars = text.chars().peekable();
+        loop {
+            let mut part = String::new();
+            if chars.peek() == Some(&'"') {
+                chars.next();
+                loop {
+                    match chars.next()? {
+                        '"' if chars.peek() == Some(&'"') => {
+                            chars.next();
+                            part.push('"');
+                        }
+                        '"' => break,
+                        c => part.push(c),
+                    }
+                }
+            } else {
+                while let Some(&c) = chars.peek() {
+                    if c == '.' {
+                        break;
+                    }
+                    part.push(c);
+                    chars.next();
+                }
+                if !is_plain_ident(&part) {
+                    return None;
+                }
+            }
+            parts.push(part);
+            match chars.next() {
+                None => return Some(QName(parts)),
+                Some('.') => {}
+                Some(_) => return None,
+            }
+        }
+    }
 }
 
 /// Whether `s` prints without quotes: a lowercase ASCII letter or `_`, then lowercase letters, digits and `_`.
@@ -1750,6 +1790,25 @@ impl PatternParser<'_> {
             }
             Some(c) => Err(format!("unexpected `{}` in the pattern", c as char)),
             None => Err("the pattern ends early".into()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod qname_tests {
+    use super::QName;
+
+    #[test]
+    fn a_printed_name_reads_back() {
+        for q in [
+            QName::new(&["supply"]),
+            QName::new(&["main", "supply"]),
+            QName::new(&["Supply", "a\"b.c"]),
+        ] {
+            assert_eq!(QName::parse(&q.to_string()), Some(q));
+        }
+        for bad in ["", "a.", "\"open", "Upper", "a..b", "\"x\"y"] {
+            assert_eq!(QName::parse(bad), None, "{bad}");
         }
     }
 }

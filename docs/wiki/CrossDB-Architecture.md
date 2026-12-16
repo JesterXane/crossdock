@@ -1023,6 +1023,18 @@ Two binder rules came with it (crossdb-bind): an unbounded quantifier outside a 
 
 Tests: `crates/crossdb-exec/tests/graph.rs` (each direction, filters, bounded and unbounded quantifiers, every path mode, every selective prefix with and without the walk limit, `KEEP`, union and multiset alternation, joined path patterns under both match modes, `OPTIONAL`, group variables, a reversed read, the same answers without an adjacency index, `Expand`, `PathSearch`, and `CQ-RUN-0022`), and the corpus file `match-03.cqc` (`CQ-GRAPH-0009`).
 
+#### Graph writes (JAM-1057)
+
+`ADD NODE`, `CONNECT`, `CHANGE`, `DISCONNECT` and `REMOVE NODE` run as the IR's `Insert`, `Update` and `Delete` on the mapped tables, which crossdb-lower builds (decision 25bj); JAM-1057 decision 25dn built the rest.
+
+| Part | Where | What it does |
+| -- | -- | -- |
+| Graphs named by writes | `crates/crossdb-opt/src/build.rs` (`plan_limited`, `keep_graph`) | The plan also keeps a graph that only an `element('graph', 'table', k1, …)` call names, as `ADD NODE` does with no graph step before it. `PlanGraph::columns` holds each element table's column names. |
+| `element` and `element_key` | `crates/crossdb-exec/src/eval/expr.rs` (`strict_call`), `crates/crossdb-exec/src/graph/mod.rs` (`GraphInfo for PlanGraphs`) | `element` encodes the key values as the element's `row-key/1` bytes, so a new node or edge is the same value a later `MATCH` reads. `element_key` decodes one key column back, or gives NULL for an element of another table; `CONNECT` and the join of `CHANGE`, `DISCONNECT` and `REMOVE NODE` use it. |
+| Changed rows | `crates/crossdb-exec/src/exec.rs` (`set_affected`) | Each change node adds its rows, so a chain of graph writes, or a write on a label mapped by several tables, reports every row it changed as one change (decision 25t). |
+
+Tests: `crates/crossdb-exec/tests/graph.rs` (`graph_writes_change_the_mapped_tables`, `a_chain_of_graph_writes_is_one_change`), `crates/crossdb-ffi/tests/unbuilt.rs` and the corpus case `gql-insert-set-remove-delete`.
+
 ### Stored documents (DB 18)
 
 `DOCUMENT` and `JSON` columns are stored in `row-record/2` records (wiki CrossDB-Storage-Format, "row-record/2"; decisions 188, 191 and 194). A value that does not fit in its row is written once to a chain of `DOC` pages (`page-doc/1`) in the table's node size class (decisions 44, 189 and 192).

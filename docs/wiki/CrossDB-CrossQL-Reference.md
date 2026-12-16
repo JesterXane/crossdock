@@ -906,8 +906,8 @@ Every construct on this page parses, binds and lowers to the IR. Some can't run 
 | -- | -- |
 | `FROM`, `VALUES`, `WHERE`, `SELECT`, `EXTEND`, the joins, `AGGREGATE`, window functions, `ORDER BY`, `LIMIT`, `DISTINCT`, the set operations, `WITH`, `RECURSIVE UNION`, `MATCH_RECOGNIZE` (without `INITIAL` or `SEEK`), `ASSERT`, `IF`, `TEE`, `FORK`, `FINISH`, `DESCRIBE`, `UNNEST`, `NAVIGATE`, `HAS` | runs |
 | `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `UPSERT`, the pipe `CREATE TABLE`, `TRUNCATE` | runs |
-| `MATCH`, `FOLLOW`, `REACH`, `GRAPH_TABLE` | planned in DB 18 (JAM-745) |
-| `ADD NODE`, `CONNECT`, `CHANGE`, `DISCONNECT`, `REMOVE NODE` | planned in DB 18 (JAM-745) |
+| `MATCH`, `FOLLOW`, `REACH`, `GRAPH_TABLE` | runs, on DB 18's (JAM-745) path search |
+| `ADD NODE`, `CONNECT`, `CHANGE`, `DISCONNECT`, `REMOVE NODE` | runs (JAM-1057 decision 25dn) |
 | `ANCESTORS OF`, `DESCENDANTS OF` | planned in DB 69 (JAM-796) |
 | `PIVOT`, `UNPIVOT`, `TABLESAMPLE`, `INITIAL` and `SEEK` in `MATCH_RECOGNIZE` | planned in DB 86 (JAM-813) |
 | `EXPORT DATA ... TO` | refused at bind with `CQ-PIPE-0007`: it needs CrossDB FS (DB 127) and the file formats (DB 85) |

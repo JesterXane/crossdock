@@ -1544,8 +1544,11 @@ impl<'a> Exec<'a> {
         Ok(ids)
     }
 
+    /// Adds `n` to the statement's changed rows. A statement has one change node, except a chain of graph writes
+    /// and a graph write on a label mapped by several tables, whose nodes are one change together (decision 25t).
     fn set_affected(&self, n: usize) {
-        *self.affected.lock().unwrap_or_else(|p| p.into_inner()) = Some(n as u64);
+        let mut a = self.affected.lock().unwrap_or_else(|p| p.into_inner());
+        *a = Some(a.unwrap_or(0) + n as u64);
     }
 
     fn insert(

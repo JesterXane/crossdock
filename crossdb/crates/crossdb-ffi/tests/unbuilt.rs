@@ -172,13 +172,6 @@ fn unbuilt_constructs_are_refused_at_their_span() {
             1,
             "TABLESAMPLE",
         ),
-        (
-            "ADD NODE ON supply c IS Customer WITH (id = 'C-99', name = 'Cog')",
-            "not yet supported: a graph write (planned in DB 18)",
-            1,
-            0,
-            "",
-        ),
     ];
     for (q, message, column, step, keyword) in cases {
         assert_ne!(exec_status(c, q), CROSSDB_OK, "{q}");
@@ -205,6 +198,10 @@ fn unbuilt_constructs_are_refused_at_their_span() {
         "MATCH ON supply NODE c IS Customer |> SELECT c",
         "MATCH ON supply NODE c IS Customer |> FOLLOW OUT SHIPS_TO TO w |> SELECT c, w",
         "MATCH ON supply NODE c IS Customer |> REACH OUT SHIPS_TO 1 TO 2 TIMES TO w |> SELECT c, w",
+        // And the graph writes (decision 25dn).
+        "ADD NODE ON supply c IS Customer WITH (id = 'C-99', name = 'Cog')",
+        "MATCH ON supply NODE c IS Customer WHERE c.id = 'C-99' |> CHANGE c SET name = 'Cogs'",
+        "MATCH ON supply NODE c IS Customer WHERE c.id = 'C-99' |> REMOVE NODE c",
     ] {
         assert_eq!(exec_status(c, q), CROSSDB_OK, "{q}");
     }

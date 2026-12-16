@@ -23,8 +23,6 @@ pub struct Known {
     pub refusal: Refusal,
 }
 
-const GRAPH_WRITE: Refusal =
-    Refusal::Unbuilt("not yet supported: a graph write (planned in DB 18)");
 const DESCENDANTS: Refusal =
     Refusal::Unbuilt("not yet supported: DESCENDANTS OF (planned in DB 69)");
 const ANCESTORS: Refusal = Refusal::Unbuilt("not yet supported: ANCESTORS OF (planned in DB 69)");
@@ -48,7 +46,6 @@ pub const KNOWN: &[Known] = &[
         "C ABI named parameters (not planned)",
         Refusal::NamedParameter("$wanted"),
     ),
-    k("gql-insert-set-remove-delete", "DB 18", GRAPH_WRITE),
     k("hierarchy-descendants-step", "DB 69", DESCENDANTS),
     k("hierarchy-ancestors-inclusive", "DB 69", ANCESTORS),
     k("hierarchy-negative-max-depth", "DB 69", DESCENDANTS),

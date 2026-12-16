@@ -44,6 +44,8 @@ pub struct ElemTable {
     /// The key's `row-key/1` columns (ascending, NULLs first, binary order): how element values name rows.
     pub key_cols: Vec<KeyColumn>,
     pub edge: bool,
+    /// The table's column names, from the plan: how `element_key` finds a key column.
+    pub columns: Vec<String>,
     /// For an edge table: the positions of its source and destination vertex tables.
     pub ends: Option<(u32, u32)>,
 }
@@ -58,12 +60,8 @@ pub struct GraphDef {
 }
 
 impl GraphDef {
-    fn new(
-        name: QName,
-        id: u64,
-        graph: Arc<PropertyGraph>,
-        tables: &dyn Tables,
-    ) -> Result<GraphDef> {
+    fn new(pg: &crossdb_opt::PlanGraph, tables: &dyn Tables) -> Result<GraphDef> {
+        let (name, id, graph) = (pg.name.clone(), pg.id, pg.graph.clone());
         let mut out = Vec::new();
         let vertex_pos = |alias: &Ident| {
             graph
@@ -72,13 +70,14 @@ impl GraphDef {
                 .position(|v| v.alias.matches(alias))
                 .map(|p| p as u32)
         };
-        for (edge, et) in graph
+        for (i, (edge, et)) in graph
             .vertices
             .iter()
             .map(|v| (false, v))
             .chain(graph.edges.iter().map(|e| (true, e)))
+            .enumerate()
         {
-            let q = QName(et.table.parts.iter().map(|p| p.text.clone()).collect());
+            let q = table_qname(et);
             let source = tables.source(&q).ok_or_else(|| {
                 ExecError::internal(format!("the graph's table {} has no source", q.0.join(".")))
             })?;
@@ -110,6 +109,7 @@ impl GraphDef {
                 types,
                 key_cols,
                 edge,
+                columns: pg.columns.get(i).cloned().unwrap_or_default(),
                 ends,
             });
         }
@@ -164,12 +164,7 @@ impl PlanGraphs {
     ) -> Result<PlanGraphs> {
         let mut graphs = Vec::new();
         for g in plan.graphs() {
-            graphs.push(GraphDef::new(
-                g.name.clone(),
-                g.id,
-                g.graph.clone(),
-                tables,
-            )?);
+            graphs.push(GraphDef::new(g, tables)?);
         }
         Ok(PlanGraphs {
             graphs,
@@ -398,7 +393,51 @@ impl PlanGraphs {
     }
 }
 
+impl PlanGraphs {
+    /// The graph and element table position named as the IR prints them.
+    fn named_table(&self, graph: &str, table: &str) -> Option<(&GraphDef, usize)> {
+        let g = self.graphs.iter().find(|g| g.name.to_string() == graph)?;
+        let i = g
+            .tables
+            .iter()
+            .position(|t| table_qname(&t.def).to_string() == table)?;
+        Some((g, i))
+    }
+}
+
+/// An element table's table name, as the IR names it.
+fn table_qname(et: &ElementTable) -> QName {
+    QName(et.table.parts.iter().map(|p| p.text.clone()).collect())
+}
+
 impl GraphInfo for PlanGraphs {
+    fn element(&self, graph: &str, table: &str, key: &[Option<Value>]) -> Option<GraphElement> {
+        let Some((g, i)) = self.named_table(graph, table) else {
+            return self.fallback.element(graph, table, key);
+        };
+        let t = &g.tables[i];
+        let key = key::encode(&t.key_cols, key).ok()?;
+        Some(GraphElement {
+            graph: g.id,
+            label: i as u32,
+            key,
+        })
+    }
+
+    fn element_key(&self, e: &GraphElement, table: &str, column: &str) -> Option<Option<Value>> {
+        let Some(g) = self.by_id(e.graph) else {
+            return self.fallback.element_key(e, table, column);
+        };
+        let t = g.tables.get(e.label as usize)?;
+        if table_qname(&t.def).to_string() != table {
+            return Some(None);
+        }
+        let c = t.columns.iter().position(|n| n == column)?;
+        let k = t.def.key.iter().position(|x| *x == c)?;
+        let vals = key::decode(&t.key_cols, &e.key).ok()?;
+        Some(vals.into_iter().nth(k).flatten())
+    }
+
     fn labels(&self, e: &GraphElement) -> Vec<String> {
         match self
             .by_id(e.graph)
