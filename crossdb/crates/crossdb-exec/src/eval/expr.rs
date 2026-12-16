@@ -890,6 +890,36 @@ fn eval_node(n: &Node, cx: &Cx) -> Result<Option<Value>> {
     }
 }
 
+/// Follows an index's path (JAM-1057 decision 250) in lax mode, with `NAVIGATE`'s own code: the items it finds.
+pub(crate) fn navigate_index(
+    d: &Document,
+    steps: &[crossdb_catalog::IndexStep],
+) -> Result<Vec<Document>> {
+    use crossdb_catalog::IndexStep;
+    let lit = |i: i64| Node::Lit(Some(Value::Int64(i)));
+    let path: Vec<Step> = steps
+        .iter()
+        .map(|s| match s {
+            IndexStep::Member(n) => Step::Member(n.clone()),
+            IndexStep::AnyMember => Step::AnyMember,
+            IndexStep::Elements(ix) => Step::Elements {
+                indexes: ix
+                    .as_ref()
+                    .map(|v| v.iter().map(|(a, b)| (lit(*a), b.map(lit))).collect()),
+                filter: None,
+            },
+        })
+        .collect();
+    let env = Env::default();
+    let row: Vec<Option<Value>> = Vec::new();
+    let cx = Cx {
+        row: &row,
+        env: &env,
+        current: None,
+    };
+    navigate(d, false, &path, &cx)
+}
+
 /// Follows a document path (wiki CrossDB-CrossQL-Reference, `NAVIGATE`): `LAX` unwraps an array under a member
 /// step and wraps a non-array under an element step, and skips what is missing; `STRICT` makes a missing member
 /// `CQ-DOC-0001` and an index out of range `CQ-DOC-0002`.

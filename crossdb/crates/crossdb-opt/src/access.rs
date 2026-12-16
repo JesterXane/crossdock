@@ -7,17 +7,17 @@
 //! first in candidate order.
 //!
 //! A path or inverted index (DB 18 decisions 278 to 282 and 287) is a candidate too. Its path key part matches a
-//! `JSON_EXISTS(doc, 'P ? (@ op literal)')` or `JSON_VALUE(doc, 'P' RETURNING T) op v` conjunct ([`DocUse`]), and an
-//! inverted index's two key parts match a `JSON_EXISTS` one, sought once per stored path its chain can match. A
-//! document key part ends the matched prefix, and such a candidate is never read as an index scan.
+//! `doc NAVIGATE P AS T op v` or `doc HAS P[* WHERE @ op literal]` conjunct ([`DocUse`]; JAM-1057 decision 25df),
+//! and an inverted index's two key parts match a `doc HAS P[* WHERE @ = 'text']` one (decision 25dl), sought once per
+//! stored path its chain can match. A document key part ends the matched prefix, and such a candidate is never read
+//! as an index scan.
 
 use std::sync::Arc;
 
-use crossdb_catalog::{Index, IndexKind, Table};
-use crossdb_ir::expr::Arg;
+use crate::docindex::{self as pathindex, Op, Step};
+use crossdb_catalog::{Index, IndexKind, IndexStep, Table};
+use crossdb_ir::expr::{Arg, PathStep};
 use crossdb_ir::{ColSet, Expr, ExprId, Func, Ir};
-use crossdb_jsonpath::index::{self as pathindex, Op, Step};
-use crossdb_types::document::Document;
 use crossdb_types::ty::Type;
 use crossdb_types::value::Value;
 
@@ -27,11 +27,11 @@ use crate::plan::{Access, DocSeek, DocValue, Method, ScanCheck};
 #[derive(Clone, Debug)]
 pub(crate) enum Part {
     Col(usize),
-    /// A path key part: the column, the path's text as written, its chain and mode when it is one, and its type.
+    /// A path key part: the column, the path's canonical text, its steps and its type.
     Path {
         column: usize,
         text: String,
-        chain: Option<(bool, Vec<Step>)>,
+        steps: Vec<IndexStep>,
         ty: Type,
     },
     /// An inverted index's two key parts: the leaf's path, then its value.
@@ -75,13 +75,10 @@ fn index_parts(ix: &Index) -> Vec<Part> {
     match &ix.kind {
         IndexKind::Columns => {}
         IndexKind::Path(p) => {
-            let chain = crossdb_jsonpath::parse::parse(&p.path)
-                .ok()
-                .and_then(|path| Some((path.strict, pathindex::chain(&path.expr)?)));
             let part = Part::Path {
                 column: p.column,
                 text: p.path.clone(),
-                chain,
+                steps: p.steps.clone(),
                 ty: p.ty.clone(),
             };
             parts.insert(p.at.min(parts.len()), part);
@@ -179,18 +176,24 @@ struct Use {
     lookup: bool,
 }
 
-/// What a document conjunct tests (DB 18 decision 280).
+/// What a document conjunct tests (DB 18 decision 280; JAM-1057 decisions 25df and 25dl).
 #[derive(Clone, Debug)]
 enum DocForm {
-    /// `JSON_EXISTS(doc, 'P ? (@ op literal)')`.
-    Exists(pathindex::FilterPath),
-    /// `JSON_VALUE(doc, 'P' RETURNING ty) op value`, with P a chain of member steps.
-    Value {
-        strict: bool,
-        steps: Vec<Step>,
+    /// `doc NAVIGATE P AS ty op value`, lax, with P of member steps and literal subscripts.
+    Navigate {
+        steps: Vec<IndexStep>,
         ty: Type,
         op: Op,
         value: ExprId,
+    },
+    /// `doc HAS P[* WHERE @ op literal]`: P's steps, its mode, the type the filter converts `@` to, the comparison
+    /// and the literal.
+    Has {
+        strict: bool,
+        steps: Vec<IndexStep>,
+        ty: Type,
+        op: Op,
+        literal: ExprId,
     },
 }
 
@@ -214,35 +217,75 @@ pub(crate) struct Usable {
     doc: Vec<DocUse>,
 }
 
-/// The option group `name` of a call's arguments, if it has one.
-fn group<'a>(args: &'a [Arg], name: &str) -> Option<&'a [Arg]> {
-    args.iter().find_map(|a| match a {
-        Arg::Group(g, xs) if g == name => Some(xs.as_slice()),
-        _ => None,
-    })
+/// An IR document path's steps as an index path's, when each is a member step, `.*`, `[*]` or a subscript of
+/// integer literals, with no filter.
+fn index_steps(ir: &Ir, path: &[PathStep]) -> Option<Vec<IndexStep>> {
+    let int = |e: ExprId| -> Option<i64> {
+        match ir.expr(e) {
+            Expr::Lit { value: Some(v), .. } => match v {
+                Value::Int8(i) => Some(i64::from(*i)),
+                Value::Int16(i) => Some(i64::from(*i)),
+                Value::Int32(i) => Some(i64::from(*i)),
+                Value::Int64(i) => Some(*i),
+                _ => None,
+            },
+            _ => None,
+        }
+    };
+    path.iter()
+        .map(|s| {
+            Some(match s {
+                PathStep::Member(n) => IndexStep::Member(n.clone()),
+                PathStep::AnyMember => IndexStep::AnyMember,
+                PathStep::Elements {
+                    indexes,
+                    filter: None,
+                } => IndexStep::Elements(match indexes {
+                    None => None,
+                    Some(v) => Some(
+                        v.iter()
+                            .map(|(a, b)| Some((int(*a)?, b.map(int).transpose_opt()?)))
+                            .collect::<Option<Vec<_>>>()?,
+                    ),
+                }),
+                PathStep::Elements { .. } => return None,
+            })
+        })
+        .collect()
 }
 
-/// Whether the option group `name` is absent or one of the words `ok`: a behavior that keeps the rows an index
-/// seek leaves out from mattering (no default value, no error raised).
-fn behavior_is(args: &[Arg], name: &str, ok: &[&str]) -> bool {
-    match group(args, name) {
-        None => true,
-        Some([Arg::Word(w)]) => ok.contains(&w.as_str()),
-        Some(_) => false,
+/// `Option<Option<T>>` read inside-out: a missing value stays missing, a failed one fails.
+trait TransposeOpt<T> {
+    fn transpose_opt(self) -> Option<Option<T>>;
+}
+
+impl<T> TransposeOpt<T> for Option<Option<T>> {
+    fn transpose_opt(self) -> Option<Option<T>> {
+        match self {
+            None => Some(None),
+            Some(Some(x)) => Some(Some(x)),
+            Some(None) => None,
+        }
     }
 }
 
-/// The path text of a SQL/JSON query function's second argument when it is a text constant, parsed.
-fn path_arg(ir: &Ir, args: &[Arg]) -> Option<crossdb_jsonpath::parse::Path> {
-    let e = args.iter().filter_map(Arg::expr).nth(1)?;
-    let Expr::Lit {
-        value: Some(Value::Text(t)),
-        ..
-    } = ir.expr(e)
-    else {
-        return None;
-    };
-    crossdb_jsonpath::parse::parse(t).ok()
+/// The chain of an index path that is only member steps and `[*]`: what an inverted index can seek.
+fn chain(steps: &[IndexStep]) -> Option<Vec<Step>> {
+    steps
+        .iter()
+        .map(|s| match s {
+            IndexStep::Member(n) => Some(Step::Member(n.clone())),
+            IndexStep::Elements(None) => Some(Step::Array),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether an index path finds at most one item per document level: no `.*` or `[*]`.
+fn single(steps: &[IndexStep]) -> bool {
+    steps
+        .iter()
+        .all(|s| !matches!(s, IndexStep::AnyMember | IndexStep::Elements(None)))
 }
 
 /// The comparison of a `Func` with its operands swapped, as an index [`Op`].
@@ -266,37 +309,6 @@ fn op_of(f: &Func, swapped: bool) -> Option<Op> {
     } else {
         op
     })
-}
-
-/// Whether a JSON literal is of the kind a path key part of type `ty` compares it as: a string for `TEXT`, a number
-/// for a numeric type, a boolean for `BOOLEAN` (decision 280).
-fn literal_fits(lit: &Document, ty: &Type) -> bool {
-    match lit {
-        Document::String(_) => *ty == Type::Text,
-        Document::Bool(_) => *ty == Type::Boolean,
-        Document::Number(_) => matches!(
-            ty,
-            Type::Int8
-                | Type::Int16
-                | Type::Int32
-                | Type::Int64
-                | Type::Int128
-                | Type::Int256
-                | Type::UInt8
-                | Type::UInt16
-                | Type::UInt32
-                | Type::UInt64
-                | Type::UInt128
-                | Type::UInt256
-                | Type::Decimal { .. }
-                | Type::Float16
-                | Type::Float32
-                | Type::Float64
-                | Type::Float128
-                | Type::Float256
-        ),
-        _ => false,
-    }
 }
 
 impl Usable {
@@ -364,40 +376,46 @@ impl Usable {
         self.implicit.contains(&column) || self.eq.iter().any(|u| u.column == column)
     }
 
-    /// The first document conjunct a path key part answers: on its column, with the same chain and mode, and a
-    /// literal or type that fits its type.
-    fn path_use(&self, column: usize, strict: bool, steps: &[Step], ty: &Type) -> Option<&DocUse> {
+    /// The first document conjunct a path key part answers: on its column, with the same steps, compared as its
+    /// type.
+    fn path_use(&self, column: usize, steps: &[IndexStep], ty: &Type) -> Option<&DocUse> {
         self.doc.iter().find(|d| {
             d.column == column
                 && match &d.form {
-                    DocForm::Exists(f) => {
-                        f.strict == strict && f.steps == steps && literal_fits(&f.literal, ty)
-                    }
-                    DocForm::Value {
-                        strict: s,
+                    DocForm::Navigate {
+                        steps: st, ty: t, ..
+                    } => single(steps) && st == steps && t == ty,
+                    DocForm::Has {
+                        strict,
                         steps: st,
                         ty: t,
                         ..
-                    } => *s == strict && st == steps && t == ty,
+                    } => !strict && st == steps && t == ty,
                 }
         })
     }
 
-    /// The first `JSON_EXISTS` conjunct an inverted index on `column` answers, with its stored paths.
+    /// The first `HAS` conjunct an inverted index on `column` answers (decision 25dl): a TEXT equality on a chain
+    /// of member steps and `[*]`, with its stored paths.
     fn inverted_use(&self, column: usize) -> Option<(&DocUse, Vec<String>)> {
         self.doc.iter().find_map(|d| match &d.form {
-            DocForm::Exists(f)
-                if d.column == column
-                    && (f.op == Op::Eq || !matches!(f.literal, Document::Bool(_))) =>
-            {
-                Some((d, pathindex::leaf_paths(f.strict, &f.steps)?))
+            DocForm::Has {
+                strict,
+                steps,
+                ty: Type::Text,
+                op: Op::Eq,
+                ..
+            } if d.column == column => {
+                let mut c = chain(steps)?;
+                c.push(Step::Array);
+                Some((d, pathindex::leaf_paths(*strict, &c)?))
             }
             _ => None,
         })
     }
 }
 
-/// `c` as a document conjunct, when it is one an index can answer.
+/// `c` as a document conjunct, when it is one an index can answer (decisions 25df and 25dl).
 fn doc_use(
     ir: &Ir,
     c: ExprId,
@@ -405,48 +423,73 @@ fn doc_use(
     known_cols: &ColSet,
     lookup: &ColSet,
 ) -> Option<DocUse> {
+    // `doc HAS P[* WHERE @ op literal]`, the filter in either order.
+    if let Expr::Has { arg, strict, path } = ir.expr(c) {
+        let column = col_of(*arg)?;
+        let (
+            PathStep::Elements {
+                indexes: None,
+                filter: Some(f),
+            },
+            p,
+        ) = path.split_last()?
+        else {
+            return None;
+        };
+        let steps = index_steps(ir, p)?;
+        let Expr::Call { func, args, .. } = ir.expr(*f) else {
+            return None;
+        };
+        let vals: Vec<ExprId> = args.iter().filter_map(Arg::expr).collect();
+        let [a, b] = vals.as_slice() else {
+            return None;
+        };
+        let side = |at: ExprId, lit: ExprId, swapped: bool| -> Option<DocUse> {
+            let Expr::Cast { arg, ty } = ir.expr(at) else {
+                return None;
+            };
+            if !matches!(ir.expr(*arg), Expr::Current)
+                || !matches!(ir.expr(lit), Expr::Lit { value: Some(_), .. })
+                || ir.expr_type(lit) != *ty
+            {
+                return None;
+            }
+            Some(DocUse {
+                column,
+                form: DocForm::Has {
+                    strict: *strict,
+                    steps: steps.clone(),
+                    ty: ty.clone(),
+                    op: op_of(func, swapped)?,
+                    literal: lit,
+                },
+                conj: c,
+                lookup: false,
+            })
+        };
+        return side(*a, *b, false).or_else(|| side(*b, *a, true));
+    }
+    // `doc NAVIGATE P AS T op v`, in either order.
     let Expr::Call { func, args, .. } = ir.expr(c) else {
         return None;
     };
-    if *func == Func::JsonExists {
-        // Rows the seek leaves out are false here; `ERROR ON ERROR` would have raised an error for some of them.
-        if group(args, "passing").is_some() || !behavior_is(args, "on_error", &["false", "unknown"])
-        {
-            return None;
-        }
-        let column = col_of(args.iter().filter_map(Arg::expr).next()?)?;
-        let f = pathindex::filter_path(&path_arg(ir, args)?)?;
-        return Some(DocUse {
-            column,
-            form: DocForm::Exists(f),
-            conj: c,
-            lookup: false,
-        });
-    }
-    // `JSON_VALUE(doc, 'P' RETURNING T) op v`, in either order.
     let vals: Vec<ExprId> = args.iter().filter_map(Arg::expr).collect();
     let [a, b] = vals.as_slice() else {
         return None;
     };
-    let side = |jv: ExprId, v: ExprId, swapped: bool| -> Option<DocUse> {
-        let Expr::Call {
-            func: Func::JsonValue,
+    let side = |nv: ExprId, v: ExprId, swapped: bool| -> Option<DocUse> {
+        let Expr::Navigate {
+            arg,
+            strict: false,
+            path,
             ty,
-            args: jargs,
-        } = ir.expr(jv)
+        } = ir.expr(nv)
         else {
             return None;
         };
-        if group(jargs, "passing").is_some()
-            || !behavior_is(jargs, "on_empty", &["null"])
-            || !behavior_is(jargs, "on_error", &["null"])
-        {
-            return None;
-        }
-        let column = col_of(jargs.iter().filter_map(Arg::expr).next()?)?;
-        let path = path_arg(ir, jargs)?;
-        let steps = pathindex::chain(&path.expr)?;
-        if steps.contains(&Step::Array) {
+        let column = col_of(*arg)?;
+        let steps = index_steps(ir, path)?;
+        if !single(&steps) || *ty == Type::Document {
             return None;
         }
         // A text comparison under a column's collation could equal values the index's binary order keeps apart.
@@ -456,8 +499,7 @@ fn doc_use(
         }
         Some(DocUse {
             column,
-            form: DocForm::Value {
-                strict: path.strict,
+            form: DocForm::Navigate {
                 steps,
                 ty: ty.clone(),
                 op: op_of(func, swapped)?,
@@ -597,18 +639,15 @@ fn matched(cand: &Candidate, u: &Usable) -> Match {
                 return m(eqs + r, eqs + r, eqs, r);
             }
             Part::Path {
-                column,
-                chain: Some((strict, steps)),
-                ty,
-                ..
+                column, steps, ty, ..
             } => {
-                return match u.path_use(*column, *strict, steps, ty) {
+                return match u.path_use(*column, steps, ty) {
                     Some(d) if doc_op(d) == Op::Eq => m(eqs + 1, eqs + 1, eqs + 1, 0),
                     Some(_) => m(eqs + 1, eqs + 1, eqs, 1),
                     None => m(eqs, eqs, eqs, 0),
                 };
             }
-            Part::Path { .. } | Part::InvValue(_) => return m(eqs, eqs, eqs, 0),
+            Part::InvValue(_) => return m(eqs, eqs, eqs, 0),
             Part::InvPath(c) => {
                 return match u.inverted_use(*c) {
                     Some((d, _)) if doc_op(d) == Op::Eq => m(eqs + 1, eqs + 2, eqs + 1, 0),
@@ -623,8 +662,7 @@ fn matched(cand: &Candidate, u: &Usable) -> Match {
 
 fn doc_op(d: &DocUse) -> Op {
     match &d.form {
-        DocForm::Exists(f) => f.op,
-        DocForm::Value { op, .. } => *op,
+        DocForm::Navigate { op, .. } | DocForm::Has { op, .. } => *op,
     }
 }
 
@@ -632,9 +670,7 @@ fn doc_op(d: &DocUse) -> Op {
 fn part_name(p: &Part, name: &dyn Fn(usize) -> String) -> String {
     match p {
         Part::Col(c) => name(*c),
-        Part::Path { column, text, .. } => {
-            format!("{} PATH '{}'", name(*column), text.replace('\'', "''"))
-        }
+        Part::Path { column, text, .. } => format!("{} NAVIGATE {text}", name(*column)),
         Part::InvPath(c) => format!("{} PATH", name(*c)),
         Part::InvValue(c) => format!("{} VALUE", name(*c)),
     }
@@ -666,12 +702,9 @@ fn doc_access(
                 }
             }
             Part::Path {
-                column,
-                chain: Some((strict, steps)),
-                ty,
-                ..
+                column, steps, ty, ..
             } => {
-                let Some(d) = u.path_use(*column, *strict, steps, ty) else {
+                let Some(d) = u.path_use(*column, steps, ty) else {
                     continue;
                 };
                 access.predicate.push(d.conj);
@@ -700,7 +733,7 @@ fn doc_access(
                 });
                 break;
             }
-            Part::Path { .. } | Part::InvValue(_) => {}
+            Part::InvValue(_) => {}
         }
     }
     lookup
@@ -708,7 +741,7 @@ fn doc_access(
 
 fn doc_value(d: &DocUse) -> DocValue {
     match &d.form {
-        DocForm::Exists(f) => DocValue::Literal(f.literal.clone()),
-        DocForm::Value { value, .. } => DocValue::Expr(*value),
+        DocForm::Navigate { value, .. } => DocValue::Expr(*value),
+        DocForm::Has { literal, .. } => DocValue::Expr(*literal),
     }
 }

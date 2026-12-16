@@ -648,8 +648,8 @@ impl<'a> Exec<'a> {
         table_types: &[Type],
         cx: &Cx<'_>,
     ) -> Result<Option<IndexRead>> {
-        use crossdb_jsonpath::index::Op;
         use crossdb_opt::DocValue;
+        use crossdb_opt::docindex::Op;
         use crossdb_types::document::Document;
         let ir = self.ir;
         let env = cx.shared.env.cast_env();
@@ -710,26 +710,17 @@ impl<'a> Exec<'a> {
         let mut seeks = Vec::new();
         if d.paths.is_empty() {
             // A path index: the value converted to the key part's type, as its entries are.
-            let (v, widen) = match &d.value {
-                DocValue::Literal(lit) => match crate::eval::doc::from_doc(lit, &d.ty) {
-                    Ok(v) => (v, true),
+            let DocValue::Expr(e) = &d.value;
+            let Ok(v) = self.constant(*e, cx) else {
+                return Ok(None);
+            };
+            let from = ir.expr_type(*e);
+            let (v, widen) = match v {
+                Some(v) if from != d.ty => match crate::eval::cast::cast(&v, &from, &d.ty, &env) {
+                    Ok(v) => (Some(v), d.op == Op::Eq),
                     Err(_) => return Ok(None),
                 },
-                DocValue::Expr(e) => {
-                    let Ok(v) = self.constant(*e, cx) else {
-                        return Ok(None);
-                    };
-                    let from = ir.expr_type(*e);
-                    match v {
-                        Some(v) if from != d.ty => {
-                            match crate::eval::cast::cast(&v, &from, &d.ty, &env) {
-                                Ok(v) => (Some(v), d.op == Op::Eq),
-                                Err(_) => return Ok(None),
-                            }
-                        }
-                        v => (v, false),
-                    }
-                }
+                v => (v, false),
             };
             // A comparison with NULL is true for no row.
             if let Some(v) = v {
@@ -748,31 +739,32 @@ impl<'a> Exec<'a> {
                 }
             }
         } else {
-            let DocValue::Literal(lit) = &d.value else {
+            // A `HAS P[* WHERE @ = 'text']` filter (decision 25dl): an item converted to TEXT equals 'text' when it
+            // is that string, a number whose JSON text it is, or the boolean it names, so each of those keys is
+            // sought.
+            let DocValue::Expr(e) = &d.value;
+            let Ok(Some(Value::Text(text))) = self.constant(*e, cx) else {
                 return Ok(None);
             };
-            let Some(v) = crate::pathkey::leaf_value(lit).map_err(|e| match e {
-                crate::filter::FilterError::Exec(e) => e,
-                other => ExecError::internal(other.to_string()),
-            })?
-            else {
-                return Ok(None);
+            let leaf = |doc: &Document| {
+                crate::pathkey::leaf_value(doc).map_err(|e| match e {
+                    crate::filter::FilterError::Exec(e) => e,
+                    other => ExecError::internal(other.to_string()),
+                })
             };
-            // A number range also covers the FLOAT64 group, where a leaf past 38 digits is. A literal past 38
-            // digits can't bound the DECIMAL group exactly, so that range is read in full.
-            let mut values = vec![(v, false)];
-            if d.op != Op::Eq
-                && let Document::Number(n) = lit
-                && let Value::Any(a) = &values[0].0
+            let mut values = Vec::new();
+            values.extend(leaf(&Document::String(text.clone()))?);
+            if let Ok(Document::Number(n)) = crate::eval::doc::parse(&text, false)
+                && n.to_text() == text
             {
-                if a.ty == Type::Float64 {
-                    return Ok(None);
-                }
-                let f = n.to_text().parse::<f64>().unwrap_or(f64::NAN);
-                if let Ok(f) = crate::pathkey::any(Type::Float64, Value::Float64(f)) {
-                    values.push((f, true));
-                }
+                values.extend(leaf(&Document::Number(n))?);
             }
+            match text.as_str() {
+                "true" => values.extend(leaf(&Document::Bool(true))?),
+                "false" => values.extend(leaf(&Document::Bool(false))?),
+                _ => {}
+            }
+            let values: Vec<(Value, bool)> = values.into_iter().map(|v| (v, false)).collect();
             for p in &d.paths {
                 for (v, widen) in &values {
                     let mut eq = equal.clone();

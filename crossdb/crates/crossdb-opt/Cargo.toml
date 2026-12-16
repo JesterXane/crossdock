@@ -17,8 +17,6 @@ crossdb-ir = { path = "../crossdb-ir" }
 crossdb-catalog = { path = "../crossdb-catalog" }
 # Bound statements (EXPLAIN) and the session's scan policy (DB 36, DB 46). Query layer.
 crossdb-bind = { path = "../crossdb-bind" }
-# The SQL/JSON path parser, for the paths path and inverted indexes answer (DB 18 decision 283). Query layer.
-crossdb-jsonpath = { path = "../crossdb-jsonpath" }
 # Types, values and documents. Platform layer.
 crossdb-types = { path = "../crossdb-types" }
 # DB 11's metrics registry, for the planning metrics (DB 46 decision 12). Platform layer.

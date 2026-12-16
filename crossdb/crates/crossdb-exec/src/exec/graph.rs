@@ -16,7 +16,7 @@ use crossdb_types::value::Value;
 
 use super::{Cx, Exec};
 use crate::dml::rows_of;
-use crate::error::{ExecError, Result};
+use crate::error::{At, ExecError, Result};
 use crate::graph::nfa::{Elem, Nfa, StepHop};
 use crate::graph::run::{self, MatchPlan, PathPlan, StepChecks};
 use crate::graph::search::{Found, Sel};
@@ -646,12 +646,24 @@ impl Exec<'_> {
         .await
     }
 
-    /// A REACH bound (decision 25am): a number, or a parameter that must be a count.
+    /// A REACH bound (decision 25am): a number, or a parameter that must be a count; a NULL or negative one is
+    /// `CQ-RUN-0022` (decision 25di).
     fn hop_bound(&self, c: &HopCount, cx: &Cx<'_>) -> Result<u64> {
-        match c {
-            HopCount::Lit(k) => Ok(u64::from(*k)),
-            HopCount::Expr(e) => self.path_count(*e, cx),
+        let e = match c {
+            HopCount::Lit(k) => return Ok(u64::from(*k)),
+            HopCount::Expr(e) => *e,
+        };
+        let v = self.constant(e, cx)?;
+        let k = v.as_ref().and_then(crate::eval::num::to_i64);
+        match (v, k) {
+            (None, _) => Err(ExecError::path_count("a REACH bound must not be NULL")),
+            (Some(_), Some(k)) if k >= 0 => Ok(k as u64),
+            (Some(_), Some(k)) => Err(ExecError::path_count(format!(
+                "a REACH bound must not be negative: {k}"
+            ))),
+            (Some(_), None) => Err(ExecError::internal("a REACH bound isn't an integer")),
         }
+        .map_err(|err| err.at(At::Expr(e)))
     }
 
     pub(super) async fn path_search(
@@ -694,6 +706,15 @@ impl Exec<'_> {
             Some(c) => Some(self.hop_bound(c, cx)?),
             None => None,
         };
+        // Bind refuses literal bounds out of order (CQ-GRAPH-0008); parameters are checked here (decision 25dj).
+        if let Some(hi) = max
+            && hi < min
+        {
+            return Err(ExecError::path_count(format!(
+                "REACH's lower bound {min} is greater than its upper bound {hi}"
+            ))
+            .at(At::Node(n)));
+        }
         if sel == Sel::All && max.is_none() && *mode == PathMode::Walk {
             return Err(ExecError::internal(
                 "an unbounded REPEATS ALLOWED path search needs a selection (ANY or SHORTEST)",

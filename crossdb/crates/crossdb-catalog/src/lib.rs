@@ -19,8 +19,8 @@ use std::sync::Arc;
 pub use memory::{CatalogError, JsonSchemaCompiler, MemoryCatalog};
 pub use name::{Ident, Name};
 pub use object::{
-    Check, Column, ElementTable, Endpoint, ForeignKey, Generated, Index, IndexKind, JsonSchema,
-    Key, Label, PathPart, Property, PropertyGraph, QueryPath, Rule5, Table, TableModel,
+    Check, Column, ElementTable, Endpoint, ForeignKey, Generated, Index, IndexKind, IndexStep,
+    JsonSchema, Key, Label, PathPart, Property, PropertyGraph, QueryPath, Rule5, Table, TableModel,
 };
 
 /// What the binder reads from a catalog. Every method is a lookup by name; nothing changes the catalog.

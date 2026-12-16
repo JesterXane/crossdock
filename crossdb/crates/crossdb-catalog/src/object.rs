@@ -212,18 +212,31 @@ pub enum IndexKind {
     Inverted { column: usize },
 }
 
-/// `<column> PATH '<path>' AS <type>`: a key part of each value the path finds in the column, converted to the type
-/// (decisions 45 and 199 to 204).
+/// `<column> NAVIGATE <path> AS <type>`: a key part of each value the path finds in the column, converted to the
+/// type (DB 18 decisions 45 and 199 to 204; JAM-1057 decisions 250 and 25dh).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PathPart {
     /// Its position among the key parts: 0 is before the first column.
     pub at: usize,
     /// The DOCUMENT or JSON column the path reads.
     pub column: usize,
-    /// The path text as written.
+    /// The path's canonical CrossQL text, as `NAVIGATE` prints it: `lines[*].sku`.
     pub path: String,
+    /// The path's steps, followed in lax mode.
+    pub steps: Vec<IndexStep>,
     pub ty: Type,
     pub asc: bool,
+}
+
+/// One step of a path key part's path (JAM-1057 decision 25dh).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IndexStep {
+    /// `.name`: a JSON member, matched exactly.
+    Member(String),
+    /// `.*`.
+    AnyMember,
+    /// `[*]` (`None`), or subscripts of integer literals: each an index or an inclusive range.
+    Elements(Option<Vec<(i64, Option<i64>)>>),
 }
 
 impl Index {

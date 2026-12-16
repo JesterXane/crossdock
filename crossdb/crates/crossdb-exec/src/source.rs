@@ -529,6 +529,7 @@ impl MemTable {
                     p.column,
                     &self.types[p.column],
                     &p.path,
+                    p.steps.clone(),
                     p.ty.clone(),
                 )
                 .map_err(filter_err)?;

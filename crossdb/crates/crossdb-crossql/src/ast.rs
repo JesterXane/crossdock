@@ -1025,10 +1025,10 @@ pub struct IndexKeyPart {
     pub asc: Option<bool>,
 }
 
-/// `PATH '<SQL/JSON path>' AS <type>`.
+/// `NAVIGATE <path> AS <type>` (JAM-1057 decisions 250 and 25dh).
 #[derive(Debug, Clone, PartialEq)]
 pub struct IndexPath {
-    pub path: Literal,
+    pub path: DocumentPath,
     pub ty: Id<Type>,
 }
 

@@ -43,6 +43,7 @@ pub fn clause(src: &str, ast: &Ast, c: Clause<'_>) -> String {
         Clause::NodeTable(t) => p.node_table(t),
         Clause::EdgeTable(t) => p.edge_table(t),
         Clause::IndexKey(k) => p.index_key(k),
+        Clause::DocumentPath(d) => p.document_path(d),
     }
     p.out
 }
@@ -58,6 +59,8 @@ pub enum Clause<'a> {
     EdgeTable(&'a EdgeTable),
     /// An index key part: a column or a path in one, and its direction.
     IndexKey(&'a IndexKeyPart),
+    /// A document path, as `NAVIGATE` and `HAS` print it: an index's path part (JAM-1057 decision 250).
+    DocumentPath(&'a DocumentPath),
 }
 
 struct Printer<'a> {
@@ -1365,12 +1368,12 @@ impl<'a> Printer<'a> {
         });
     }
 
-    /// `IndexKeyPart`: the column, its `PATH '…' AS type` and its direction.
+    /// `IndexKeyPart`: the column, its `NAVIGATE path AS type` and its direction.
     fn index_key(&mut self, k: &IndexKeyPart) {
         self.ident(&k.column);
         if let Some(p) = &k.path {
-            self.kw(Kw::Path);
-            self.literal(&p.path);
+            self.kw(Kw::Navigate);
+            self.document_path(&p.path);
             self.kw(Kw::As);
             self.ty(p.ty);
         }

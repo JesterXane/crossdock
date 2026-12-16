@@ -687,9 +687,9 @@ impl Parser<'_> {
         let mut columns = Vec::new();
         loop {
             let column = self.ident()?;
-            // `IndexPath ::= 'PATH' CHARACTER_STRING 'AS' Type`.
-            let path = if self.eat_kw(Kw::Path) {
-                let path = self.character_string()?;
+            // `IndexPath ::= 'NAVIGATE' DocumentPath 'AS' Type`.
+            let path = if self.eat_kw(Kw::Navigate) {
+                let path = self.document_path()?;
                 self.expect_kw(Kw::As)?;
                 Some(IndexPath {
                     path,

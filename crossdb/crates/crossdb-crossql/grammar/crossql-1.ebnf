@@ -285,7 +285,7 @@ IndexKeyPart ::= Identifier IndexPath? ('ASC' | 'DESC')?
 IndexColumn ::= Identifier ('ASC' | 'DESC')?
 /* A path key part (DB 18, JAM-745): one key column holding each value the SQL/JSON path finds in a DOCUMENT or JSON
    column, converted to the type. An index has at most one; the binder checks that, the path and the type. */
-IndexPath ::= 'PATH' CHARACTER_STRING 'AS' Type
+IndexPath ::= 'NAVIGATE' DocumentPath 'AS' Type
 /* An inverted index (DB 18, JAM-745) keys every leaf of one DOCUMENT or JSON column by its path and value. */
 InvertedIndexRest ::= IfNotExists? Identifier 'ON' Name '(' Identifier ')'
 

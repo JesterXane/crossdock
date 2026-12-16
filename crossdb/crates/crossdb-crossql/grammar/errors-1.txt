@@ -24,7 +24,7 @@ CQ-DDL-0008 2BP01 run document a column declares the JSON Schema: DROP JSON SCHE
 CQ-DDL-0009 42804 bind document JSON SCHEMA is only for a DOCUMENT or JSON column
 CQ-DDL-0010 42P16 bind relational a KEY_VALUE table has only its primary key and values: it needs a PRIMARY KEY, and takes no index, no UNIQUE constraint or business key beyond its key, and no part in a property graph
 CQ-DDL-0011 22023 bind relational an unknown or repeated table option, or an unknown MODEL: WITH takes MODEL = RELATIONAL or KEY_VALUE
-CQ-DDL-0012 42P16 bind document a path or inverted index needs a DOCUMENT or JSON column, at most one PATH part and a key-able type
+CQ-DDL-0012 42P16 bind document a path or inverted index needs a DOCUMENT or JSON column, at most one NAVIGATE part, a key-able type and a path of member steps, .*, [*] and integer literal subscripts
 CQ-DIAL-0001 0A000 retired - this CrossQL version doesn't exist; DIALECT CROSSQL 1 is the only version
 CQ-DIAL-0002 0A000 retired - the T-SQL dialect isn't available yet (DB 50)
 CQ-DML-0001 42601 bind relational INSERT has a different number of values than target columns
@@ -129,7 +129,7 @@ CQ-RUN-0018 22013 run relational a window frame's PRECEDING or FOLLOWING offset 
 CQ-RUN-0019 22004 run relational a window frame's PRECEDING or FOLLOWING offset is NULL
 CQ-RUN-0020 22000 run relational AFTER MATCH SKIP TO names a variable that maps no row of the match, or the match's first row
 CQ-RUN-0021 54001 run - a regular expression used up its step budget while matching
-CQ-RUN-0022 22023 run graph a path search count (ANY k, SHORTEST k) is negative or NULL
+CQ-RUN-0022 22023 run graph a path search count (ANY k, SHORTEST k) or a REACH bound is negative or NULL, or a REACH lower bound is greater than its upper bound
 CQ-SYN-0001 42601 parse - unexpected token
 CQ-SYN-0002 42601 parse - unexpected end of input
 CQ-SYN-0003 42601 parse - the characters of a dependency arrow (-> or ->>) or a row-pattern exclusion ({- -}) must touch

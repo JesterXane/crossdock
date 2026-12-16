@@ -105,7 +105,7 @@ pub struct DocSeek {
     /// Empty for a path index.
     pub paths: Vec<String>,
     /// The comparison: `Eq` seeks the value, any other a range bounded by it.
-    pub op: crossdb_jsonpath::index::Op,
+    pub op: crate::docindex::Op,
     pub value: DocValue,
     /// The path key part's type; `ANY` for an inverted index's value.
     pub ty: crossdb_types::ty::Type,
@@ -114,9 +114,8 @@ pub struct DocSeek {
 /// The value a document key part is sought with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DocValue {
-    /// The literal of a `JSON_EXISTS` filter: a JSON string, number or boolean.
-    Literal(crossdb_types::document::Document),
-    /// The other operand of a `JSON_VALUE` comparison: a value known before the read.
+    /// The other operand of a `NAVIGATE` comparison (a value known before the read), or a `HAS` filter's literal
+    /// (JAM-1057 decisions 25df and 25dl).
     Expr(ExprId),
 }
 

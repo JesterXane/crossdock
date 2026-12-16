@@ -15,6 +15,7 @@
 
 mod access;
 pub mod build;
+pub mod docindex;
 pub mod explain;
 pub mod metrics;
 pub mod plan;

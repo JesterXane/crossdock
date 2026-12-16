@@ -101,7 +101,7 @@ A statement that reads no table, such as `CREATE TABLE`, `START TRANSACTION` or 
   - null otherwise, including `Values`, `WorkTable` and table functions, which name no stored table.
 - An **index key part** in `seek_columns` is:
   - for a column part, the column's name as stored;
-  - since version 3, for a path part (DB 18 decision 278), the column's name, ` PATH ` and the path as a CrossQL string literal: `doc PATH '$.lines[*].sku'`;
+  - since version 4, for a path part, the column's name, ` NAVIGATE ` and the path's canonical CrossQL text: `doc NAVIGATE lines[*].sku` (JAM-1057 decision 250); in version 3 (DB 18 decision 278), the column's name, ` PATH ` and the SQL/JSON path as a CrossQL string literal: `doc PATH '$.lines[*].sku'`;
   - since version 3, for an inverted index (decision 279), its two key parts: `doc PATH`, the leaf path, and `doc VALUE`, the leaf's value.
 
 ## Access
@@ -112,7 +112,7 @@ A statement that reads no table, such as `CREATE TABLE`, `START TRANSACTION` or 
 | `index-seek` | The rows are found through an index or key: each column in `seek_columns` is equal to a value known before the read. |
 | `index-range` | As `index-seek` for every column but the last; the last column is bounded by `lt`, `le`, `gt`, `ge` or `between`. |
 
-Since version 3, a path or inverted index's key parts take part in a seek or range like columns (DB 18 decision 282): `doc PATH '…'` is equal to, or bounded by, a value the path finds, `doc PATH` is equal to one of the leaf paths in `seeks`, and `doc VALUE` is equal to, or bounded by, the leaf's value. The `predicate` holds the `json_exists` or `json_value` conjunct the seek comes from; it is still applied to every row the seek finds, by the `Filter` above.
+Since version 3, a path or inverted index's key parts take part in a seek or range like columns (DB 18 decision 282): `doc PATH '…'` is equal to, or bounded by, a value the path finds, `doc PATH` is equal to one of the leaf paths in `seeks`, and `doc VALUE` is equal to, or bounded by, the leaf's value. The `predicate` holds the conjunct the seek comes from (since version 4 a `navigate` comparison or a `has` filter, in version 3 `json_exists` or `json_value`); it is still applied to every row the seek finds, by the `Filter` above.
 | `index-scan` | Since version 2. Every row of the table is read, through an index or key, in its key order (DB 42 decision 17). The planner reads a table this way, instead of a `full-scan`, only so a `MergeJoin` or `SortedAggregate` above gets its rows in order. It is still a read of the whole table. |
 
 ## Scan check
@@ -138,15 +138,16 @@ A predicate is written in the expression syntax of [CrossDB IR Text Format, "Exp
 
 ## Inverted index seeks
 
-Since version 3. A predicate on a lax path can match leaves under array elements the path doesn't name: in lax mode `$.lines.sku` also finds the `sku` of each element when `lines` is an array, because lax mode unwraps an array before a member step (wiki [CrossDB CrossQL Reference, "SQL/JSON functions"](CrossDB-CrossQL-Reference#sqljson-functions)). The inverted index stores each leaf under its path with `[*]` for every array step (wiki [CrossDB Architecture, "Inverted indexes"](CrossDB-Architecture#inverted-indexes-db-18)), so the planner expands the path to every stored path the filter `P ? (…)` can match (DB 18 decisions 281 and 287, which amends 281). A lax path is split into slots, each with the number of `[*]` it may add, fewest first:
+Since version 3. A predicate on a lax path can match leaves under array elements the path doesn't name: in lax mode `lines.sku` also finds the `sku` of each element when `lines` is an array, because lax mode unwraps an array before a member step (wiki [CrossDB CrossQL Reference, `NAVIGATE`](CrossDB-CrossQL-Reference#documents)). The inverted index stores each leaf under its path with `[*]` for every array step (wiki [CrossDB Architecture, "Inverted indexes"](CrossDB-Architecture#inverted-indexes-db-18)), so the planner expands the path to every stored path the predicate can match (DB 18 decisions 281 and 287, which amends 281). Since version 4 the predicate is `d HAS P[* WHERE @ = 'text']` (JAM-1057 decision 25dl), and its path is `P` followed by the filter's `[*]`. A lax path is split into slots, each with the number of `[*]` it may add, fewest first:
 
 - before each member step: none or one, because lax mode unwraps one array level before a member step;
-- for each explicit `[*]` step: none or one, because in lax mode `[*]` on a value that isn't an array gives the value itself;
-- at the end: none, one or two, because the filter unwraps one array level and the comparison inside it one more.
+- for each `[*]` step, the filter's included: none or one, because in lax mode `[*]` on a value that isn't an array gives the value itself.
 
-A strict path is one leaf path: itself. A lax path gives every combination of the slots' choices, with the first slot varying slowest; a path an earlier combination already gave is left out. When that leaves more than 64 distinct paths, the index is not used for the predicate. For `$.a`, `seeks` is `'$.a', '$.a[*]', '$.a[*][*]', '$[*].a', '$[*].a[*]', '$[*].a[*][*]'`; `$.lines[*].sku` gives 18 paths, `$.a.b.c.d` 48, and `$.a.b.c.d.e` more than 64.
+The stored paths are written `$`, then `.name` or `."name"` and `[*]` per step (decision 205). A `STRICT` path is one stored path: itself. A lax path gives every combination of the slots' choices, with the first slot varying slowest; a path an earlier combination already gave is left out. When that leaves more than 64 distinct paths, the index is not used for the predicate. For `d HAS a[* WHERE @ = 'x']`, `seeks` is `'$.a', '$.a[*]', '$[*].a', '$[*].a[*]'`.
 
-A leaf nested deeper than these slots reach (for example `{"a":[[["x"]]]}` for `$.a ? (@ == "x")`) isn't found by the filter either, so a seek misses no row the predicate matches: `crossdb/crates/crossdb-exec/tests/doc_index.rs` runs each predicate with and without the indexes over such documents and compares the rows.
+Version 3 plans, whose predicate was a SQL/JSON `P ? (…)` filter, also allowed none, one or two `[*]` at the end, because that filter unwraps one array level and its comparison one more; their golden files keep those seeks.
+
+A leaf nested deeper than these slots reach isn't found by the predicate either, so a seek misses no row the predicate matches: `crossdb/crates/crossdb-exec/tests/doc_index.rs` runs each predicate with and without the indexes over such documents and compares the rows.
 
 ## Text form
 
@@ -192,7 +193,7 @@ The text form is written by CrossDB and read only by tests and tools. The reader
 | 1 | DB 46 (JAM-773) | First version. |
 | 2 | DB 42 (JAM-769) | The `operator` values `MergeJoin` and `SortedAggregate`, and the `access` value `index-scan` (decisions 16 and 17). The columns, their types and every version 1 value are unchanged. Version 1 files are still read. |
 | 3 | DB 18 (JAM-745) | The `seeks` column, and path and inverted key parts in `seek_columns` (decision 282). Every version 2 column and value is unchanged. Version 1 and 2 files are still read. |
-| 4 | JAM-1057 | The `operator` values `NodeScan`, `Expand` and `PathSearch`, each a parent of `ElementScan` rows (decision 25bs). The columns, their types and every version 3 value are unchanged. Version 1, 2 and 3 files are still read. |
+| 4 | JAM-1057 | The `operator` values `NodeScan`, `Expand` and `PathSearch`, each a parent of `ElementScan` rows (decision 25bs); a path key part in `seek_columns` is `doc NAVIGATE path`, and a document predicate is a `navigate` comparison or a `has` filter (decisions 250, 25df and 25dl). The columns and their types are unchanged. Version 1, 2 and 3 files are still read. |
 
 ## Version 2
 
@@ -204,4 +205,4 @@ Version 3 adds the thirteenth column, `seeks`, and the path and inverted key par
 
 ### Version 4
 
-Version 4 adds three `operator` values and changes nothing else, so a version 3 reader fails on a version 4 plan only where one of them appears. Epoch 1 writes version 4 (decision 25bs), for the reason version 2 gives: no binary of epoch 1 has shipped. Plans of the old GQL-shaped `Match` node are still read in version 1, 2 and 3 files, but lowering no longer emits `Match`, so no new plan has a `Match` row.
+Version 4 adds three `operator` values and writes a path key part as `doc NAVIGATE path` in `seek_columns`, so a version 3 reader fails on a version 4 plan only where one of them appears or misreads such a key part's name. Epoch 1 writes version 4 (decision 25bs), for the reason version 2 gives: no binary of epoch 1 has shipped. Plans of the old GQL-shaped `Match` node are still read in version 1, 2 and 3 files, but lowering no longer emits `Match`, so no new plan has a `Match` row.

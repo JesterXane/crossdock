@@ -1,12 +1,12 @@
-//! Path indexes (DB 18, JAM-745, decisions 45 and 199 to 204): a SQL/JSON path over a document column as a
-//! `crossdb-table` [`KeyValues`], evaluated by this crate's path evaluator ([`crate::jsonpath`]).
+//! Path indexes (DB 18, JAM-745, decisions 45 and 199 to 204; JAM-1057 decisions 250 and 25dh): a `NAVIGATE` path
+//! over a document column as a `crossdb-table` [`KeyValues`], followed by `NAVIGATE`'s own code in lax mode.
 //!
-//! `CREATE INDEX … ON t (doc PATH '$.lines[*].sku' AS TEXT)` gives each row one entry per distinct item the path
-//! finds, converted to the declared type as `JSON_VALUE … RETURNING` converts a scalar item. The path's mode is the
-//! one its text gives, lax by default (ISO/IEC 9075-2, SQL/JSON path language). A NULL document, a path that finds
-//! nothing, and a JSON `null` item give no value (decision 202). An item that can't be converted (an object, an
+//! `CREATE INDEX … ON t (doc NAVIGATE lines[*].sku AS TEXT)` gives each row one entry per distinct item the path
+//! finds, converted to the declared type as `NAVIGATE … AS type` converts one item. A NULL document, a path that
+//! finds nothing, and a JSON `null` item give no value (decision 202). An item that can't be converted (an object, an
 //! array, or a scalar the type can't hold) fails the write with the conversion's SQLSTATE (decisions 201 and 198).
 
+use crossdb_catalog::IndexStep;
 use crossdb_table::KeyValues;
 use crossdb_types::document::Document;
 use crossdb_types::ty::Type;
@@ -14,26 +14,25 @@ use crossdb_types::value::{AnyValue, Value};
 
 use crate::error::ExecError;
 use crate::eval::doc;
-use crate::eval::time::TimeZone;
 use crate::filter::FilterError;
-use crate::jsonpath::eval::{self as jsonpath, Out};
-use crate::jsonpath::parse::{self as path_parse, Path};
 
-/// A path key part's values: a SQL/JSON path over one document column, converted to a type.
+/// A path key part's values: a `NAVIGATE` path over one document column, converted to a type.
 pub struct PathValues {
     column: usize,
-    path: Path,
+    steps: Vec<IndexStep>,
     ty: Type,
     text: String,
 }
 
 impl PathValues {
-    /// The values of `path_text` over the table's column `column`, of type `column_ty` (`DOCUMENT` or `JSON`),
-    /// converted to `ty`. Refused when the column is not a document, `ty` has no key, or the path doesn't parse.
+    /// The values of the path `steps` (whose canonical text is `text`) over the table's column `column`, of type
+    /// `column_ty` (`DOCUMENT` or `JSON`), converted to `ty`. Refused when the column is not a document or `ty` has
+    /// no key.
     pub fn new(
         column: usize,
         column_ty: &Type,
-        path_text: &str,
+        text: &str,
+        steps: Vec<IndexStep>,
         ty: Type,
     ) -> Result<PathValues, FilterError> {
         if !matches!(column_ty, Type::Document | Type::Json) {
@@ -48,12 +47,11 @@ impl PathValues {
                 "a path key part of type {ty}, which has no key"
             ))));
         }
-        let path = path_parse::parse(path_text)?;
         Ok(PathValues {
             column,
-            path,
+            steps,
             ty,
-            text: path_text.to_string(),
+            text: text.to_string(),
         })
     }
 
@@ -62,17 +60,8 @@ impl PathValues {
         let Some(ctx) = document_of(row, self.column)? else {
             return Ok(Vec::new());
         };
-        let zone = TimeZone::default();
-        let env = jsonpath::Env {
-            zone: &zone,
-            now: 0,
-        };
         let mut out = Vec::new();
-        for item in jsonpath::query(&self.path, &ctx, &[], env)? {
-            let d = match item {
-                Out::Doc(d) => d,
-                Out::Dt(v) => Document::String(jsonpath::encode_datetime(&v)),
-            };
+        for d in crate::eval::expr::navigate_index(&ctx, &self.steps)? {
             if let Some(v) = doc::from_doc(&d, &self.ty)? {
                 out.push(v);
             }
@@ -170,7 +159,7 @@ fn leaves(
         Document::Object(members) if !members.is_empty() => {
             let len = path.len();
             for (name, item) in members {
-                crossdb_jsonpath::index::push_member(path, name);
+                crossdb_opt::docindex::push_member(path, name);
                 leaves(item, path, out)?;
                 path.truncate(len);
             }

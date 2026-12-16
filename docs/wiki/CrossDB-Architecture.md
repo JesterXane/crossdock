@@ -481,11 +481,11 @@ A row is in the index when the predicate is TRUE; FALSE and unknown leave it out
 
 ## Path indexes (DB 18)
 
-A path index keys a B+tree on the values a SQL/JSON path finds in a document, one entry per value (DB 18 decision 45), so `ON orders (doc PATH '$.lines[*].sku' AS TEXT)` finds every order with a given SKU.
+A path index keys a B+tree on the values a `NAVIGATE` path finds in a document, one entry per value (DB 18 decision 45; JAM-1057 decisions 250 and 25dh), so `ON orders (doc NAVIGATE lines[*].sku AS TEXT)` finds every order with a given SKU.
 
 - **The hook.** `crossdb-table` declares a `KeyValues` trait (`crossdb/crates/crossdb-table/src/def.rs`) that turns a row into tuples of values for the key columns the index's path part spans, with their types and its text; `crossdb-exec` implements it as `PathValues` (one column) and `InvertedValues` (two) in `crossdb/crates/crossdb-exec/src/pathkey.rs`, the same split as `RowFilter` and `IrFilter` (decisions 199 and 208). An `IndexDef` holds at most one path part, a `PathKey` with its position among the column parts and a `PartOrder` (order, null order and an optional collation for a `TEXT` column) per key column (decision 200).
-- **The column.** The path reads a `DOCUMENT` or `JSON` column; a text value is parsed as JSON first. The path is evaluated with DB 41's SQL/JSON path engine, in the mode its text gives (lax by default).
-- **Values.** Each item is converted to the index's type with the SQL/JSON conversion rules. An item the type can't hold fails the write with its SQLSTATE, as a filter error does (`TableError::Path`, decision 201). A NULL document, a path that finds nothing and JSON `null` items give no entry (decision 202).
+- **The column.** The path reads a `DOCUMENT` or `JSON` column; a text value is parsed as JSON first. The path is evaluated by `NAVIGATE`'s own code (`crossdb/crates/crossdb-exec/src/eval/expr.rs`, `navigate`), always in lax mode (decision 25dh). Its steps are member steps, `.*`, `[*]` and literal subscripts.
+- **Values.** Each item is converted to the index's type as `NAVIGATE … AS type` converts one item. An item the type can't hold fails the write with its SQLSTATE, as a filter error does (`TableError::Path`, decision 201). A NULL document, a path that finds nothing and JSON `null` items give no entry (decision 202).
 - **Entries.** A row gets one entry per distinct value it holds, however often the value repeats in the document (decision 203). A non-unique index appends the row's UID to each key; a unique one is checked across rows, so two rows can't share a value but one row may repeat it (decision 204).
 - **Maintenance.** An update deletes the keys the row no longer has, rewrites those whose stored values changed and inserts the new ones, and the unique check looks at new keys only (`crossdb/crates/crossdb-table/src/table.rs`, `entries_of`, `taken` and `apply`). `add_index` and the online build use the same entries.
 

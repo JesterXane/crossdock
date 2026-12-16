@@ -63,7 +63,6 @@ dependencies = [
  "crossdb-catalog",
  "crossdb-crossql",
  "crossdb-diag",
- "crossdb-jsonpath",
  "crossdb-types",
  "crossdb-unicode",
 ]
@@ -275,7 +274,6 @@ dependencies = [
  "crossdb-diag",
  "crossdb-io",
  "crossdb-ir",
- "crossdb-jsonpath",
  "crossdb-lower",
  "crossdb-opt",
  "crossdb-prims",
@@ -454,13 +452,6 @@ name = "crossdb-jit"
 version = "0.1.0"
 
 [[package]]
-name = "crossdb-jsonpath"
-version = "0.1.0"
-dependencies = [
- "crossdb-types",
-]
-
-[[package]]
 name = "crossdb-lock"
 version = "0.1.0"
 
@@ -554,7 +545,6 @@ dependencies = [
  "crossdb-crossql",
  "crossdb-diag",
  "crossdb-ir",
- "crossdb-jsonpath",
  "crossdb-lower",
  "crossdb-types",
 ]

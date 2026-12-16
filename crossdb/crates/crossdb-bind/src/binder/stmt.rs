@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use crossdb_catalog::{
     Check, Column as CatColumn, ElementTable, Endpoint, ForeignKey, Generated, Ident, Index,
-    IndexKind, Key, Label, Name, PathPart, Property, PropertyGraph, QueryPath, Table, TableModel,
+    IndexKind, IndexStep, Key, Label, Name, PathPart, Property, PropertyGraph, QueryPath, Table,
+    TableModel,
 };
 use crossdb_crossql::ast::{self, ColumnConstraint, ColumnOption, TableConstraintKind};
 use crossdb_crossql::keywords::Kw;
@@ -1129,6 +1130,64 @@ impl Binder<'_> {
         ))
     }
 
+    /// An index path's steps (decision 25dh): member steps, `.*`, `[*]` and subscripts of integer literals, always
+    /// lax, with no filter; anything else is `CQ-DDL-0012`.
+    fn index_steps(&self, p: &ast::DocumentPath) -> Result<Vec<IndexStep>> {
+        if p.mode.is_some() {
+            return Err(self.err(
+                Code::Ddl0012,
+                p.span,
+                "an index path is always lax: it takes no LAX or STRICT".to_owned(),
+            ));
+        }
+        let literal = |e: ast::Id<ast::Expr>| -> Result<i64> {
+            let n = match &self.ast[e] {
+                ast::Expr::Literal(l) if l.kind == ast::LiteralKind::Exact => {
+                    l.span.text(self.src).parse::<i64>().ok()
+                }
+                _ => None,
+            };
+            n.ok_or_else(|| {
+                self.err(
+                    Code::Ddl0012,
+                    self.ast.span(e),
+                    "an index path's subscript must be an integer literal".to_owned(),
+                )
+            })
+        };
+        let mut out = Vec::with_capacity(p.steps.len());
+        for s in &p.steps {
+            out.push(match s {
+                ast::DocumentStep::Member(m) => IndexStep::Member(m.value.to_string()),
+                ast::DocumentStep::Wildcard => IndexStep::AnyMember,
+                ast::DocumentStep::Subscript(sub) => {
+                    if let Some(f) = sub.filter {
+                        return Err(self.err(
+                            Code::Ddl0012,
+                            self.ast.span(f),
+                            "an index path takes no WHERE filter".to_owned(),
+                        ));
+                    }
+                    match &sub.indexes {
+                        None => IndexStep::Elements(None),
+                        Some(ix) => {
+                            let mut v = Vec::with_capacity(ix.len());
+                            for (a, b) in ix {
+                                let hi = match b {
+                                    Some(b) => Some(literal(*b)?),
+                                    None => None,
+                                };
+                                v.push((literal(*a)?, hi));
+                            }
+                            IndexStep::Elements(Some(v))
+                        }
+                    }
+                }
+            });
+        }
+        Ok(out)
+    }
+
     pub fn create_index(&mut self, c: &ast::CreateIndex) -> Result<Ddl> {
         let t = self.table_named(&c.table)?;
         self.not_key_value(&t, c.table.span, "takes no index")?;
@@ -1146,32 +1205,32 @@ impl Binder<'_> {
                 columns.push((col, asc));
                 continue;
             };
-            // Decisions 278, 284 and 285: a DOCUMENT or JSON column, one path part, a valid path, a key-able type.
-            let span = literal_span(&p.path);
-            self.document_column(&t, col, k.column.span, "a PATH key part")?;
+            // DB 18 decisions 278, 284 and 285, JAM-1057 decisions 250 and 25dh: a DOCUMENT or JSON column, one
+            // path part, a lax path of member steps, `.*`, `[*]` and integer literal subscripts, a key-able type.
+            let span = p.path.span;
+            self.document_column(&t, col, k.column.span, "a NAVIGATE key part")?;
             if kind != IndexKind::Columns {
                 return Err(self.err(
                     Code::Ddl0012,
                     span,
-                    "an index has at most one PATH key part".to_owned(),
+                    "an index has at most one NAVIGATE key part".to_owned(),
                 ));
             }
-            let path = string_value(self.src, &p.path);
-            if let Err(e) = crossdb_jsonpath::parse::parse(&path) {
-                return Err(self.err(Code::Json0003, span, e.message));
-            }
+            let steps = self.index_steps(&p.path)?;
+            let path = self.clause(Clause::DocumentPath(&p.path));
             let ty = self.ast_type(p.ty)?;
             if !ty.is_keyable() {
                 return Err(self.err(
                     Code::Ddl0012,
                     span,
-                    format!("a PATH key part's type must be key-able, and {ty} isn't"),
+                    format!("a NAVIGATE key part's type must be key-able, and {ty} isn't"),
                 ));
             }
             kind = IndexKind::Path(PathPart {
                 at,
                 column: col,
                 path,
+                steps,
                 ty,
                 asc,
             });
