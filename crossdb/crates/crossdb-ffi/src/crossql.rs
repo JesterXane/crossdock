@@ -260,10 +260,26 @@ fn exec_failure(text: &str, span: crossdb_crossql::span::Span, e: ExecError) -> 
     Failure::crossql(e.code, e.sqlstate, e.message, text, span)
 }
 
-/// The columns of a result, for its batches.
-fn columns(meta: &[ColumnMeta]) -> Vec<ColumnSpec> {
+/// The columns of a result, for its batches. A NODE, EDGE or PATH column also carries its graph and labels (result
+/// model R1), from the bound result relation `rel` when its columns line up with the result's.
+fn columns(meta: &[ColumnMeta], rel: Option<&crossdb_bind::bound::Rel>) -> Vec<ColumnSpec> {
+    let models = rel
+        .map(|r| r.columns.as_slice())
+        .filter(|c| c.len() == meta.len());
     meta.iter()
-        .map(|c| ColumnSpec::new(c.name.clone(), c.ty.clone()))
+        .enumerate()
+        .map(|(i, c)| {
+            let spec = ColumnSpec::new(c.name.clone(), c.ty.clone());
+            match models.and_then(|m| m[i].model.graph.as_deref()) {
+                Some(graph) => {
+                    let labels: Vec<&str> = models.map_or(Vec::new(), |m| {
+                        m[i].model.labels.iter().map(String::as_str).collect()
+                    });
+                    spec.graph(graph, &labels)
+                }
+                None => spec,
+            }
+        })
         .collect()
 }
 
@@ -371,7 +387,10 @@ pub fn execute(
             }
             let rows = last.rows.values().map_err(located)?;
             Ok(Outcome::Rows {
-                columns: columns(&last.columns),
+                columns: columns(
+                    &last.columns,
+                    bound.results.last().map(|r| bound.tree.rel(*r)),
+                ),
                 rows,
                 affected,
             })

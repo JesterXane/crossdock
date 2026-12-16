@@ -159,13 +159,6 @@ fn unbuilt_constructs_are_refused_at_their_span() {
     }
     let cases: &[(&str, &str, u32, u32, &str)] = &[
         (
-            "MATCH ON supply NODE c IS Customer |> SELECT c",
-            "not yet supported: the graph step MATCH (planned in DB 18)",
-            1,
-            0,
-            "",
-        ),
-        (
             "FROM o |> WHERE id > 0 |> PIVOT (SUM(total) AS spent FOR status IN ('late' AS late)) AS p",
             "not yet supported: PIVOT (planned in DB 86)",
             27,
@@ -196,17 +189,25 @@ fn unbuilt_constructs_are_refused_at_their_span() {
     }
     // Plain EXPLAIN plans it; EXPLAIN ANALYZE runs it, so it is refused.
     assert_eq!(
-        exec_status(c, "EXPLAIN MATCH ON supply NODE c IS Customer |> SELECT c"),
+        exec_status(c, "EXPLAIN FROM o |> TABLESAMPLE SYSTEM (10 PERCENT)"),
         CROSSDB_OK
     );
     assert_ne!(
         exec_status(
             c,
-            "EXPLAIN ANALYZE MATCH ON supply NODE c IS Customer |> SELECT c"
+            "EXPLAIN ANALYZE FROM o |> TABLESAMPLE SYSTEM (10 PERCENT)"
         ),
         CROSSDB_OK
     );
     assert_eq!(crossql_error(c).0, "CQ-EXEC-0006");
+    // DB 18 built the graph reads, so MATCH, FOLLOW and REACH run.
+    for q in [
+        "MATCH ON supply NODE c IS Customer |> SELECT c",
+        "MATCH ON supply NODE c IS Customer |> FOLLOW OUT SHIPS_TO TO w |> SELECT c, w",
+        "MATCH ON supply NODE c IS Customer |> REACH OUT SHIPS_TO 1 TO 2 TIMES TO w |> SELECT c, w",
+    ] {
+        assert_eq!(exec_status(c, q), CROSSDB_OK, "{q}");
+    }
     disconnect(c);
     close(db);
     let _ = std::fs::remove_dir_all(&dir);

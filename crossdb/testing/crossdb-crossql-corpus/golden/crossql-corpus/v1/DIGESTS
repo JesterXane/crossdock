@@ -43,5 +43,5 @@ plan-03.cqc len=1136 xxh64=efb74f1d9d45ee56
 query-03.cqc len=7435 xxh64=174c270409391aae
 result-02.cqc len=1789 xxh64=94452635d492b610
 txn-02.cqc len=978 xxh64=c4ca89b4ae9358bb
-ddl-07.cqc len=6335 xxh64=f9eab491208cf674
-match-04.cqc len=7514 xxh64=35d2282b7dc53121
+ddl-07.cqc len=6335 xxh64=3186555b2c8070c0
+match-04.cqc len=7514 xxh64=a04a2cabbb28f9f4

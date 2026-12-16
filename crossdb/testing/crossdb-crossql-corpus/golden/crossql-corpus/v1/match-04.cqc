@@ -221,7 +221,7 @@ case match-unbounded-needs-prefix
 spec CrossDB-CrossQL-Reference#path-patterns
 given supply-tables
 given supply-graph
-expect error 42601 CQ-GRAPH-0009 2:4-2:58
+expect error 42601 CQ-GRAPH-0009 2:4-2:59
 MATCH ON supply NODE c IS Customer
 |> REACH REPEATS ALLOWED OUT SHIPS_TO 1 OR MORE TIMES TO w
 |> SELECT c.name AS name
@@ -231,7 +231,7 @@ case match-unbounded-all-is-not-selective
 spec CrossDB-CrossQL-Reference#path-patterns
 given supply-tables
 given supply-graph
-expect error 42601 CQ-GRAPH-0009 2:4-2:68
+expect error 42601 CQ-GRAPH-0009 2:4-2:69
 MATCH ON supply NODE c IS Customer
 |> REACH ALL PATHS REPEATS ALLOWED OUT SHIPS_TO 0 OR MORE TIMES TO w
 |> SELECT c.name AS name

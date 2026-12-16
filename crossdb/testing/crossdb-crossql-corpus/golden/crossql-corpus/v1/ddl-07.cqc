@@ -158,28 +158,28 @@ CREATE INDEX orders_note ON orders (note NAVIGATE a AS TEXT)
 
 case path-index-has-one-path-part
 spec CrossDB-CrossQL-Reference#path-and-inverted-indexes
-expect error 42P16 CQ-DDL-0012 2:66-2:71
+expect error 42P16 CQ-DDL-0012 2:73-2:74
 CREATE TABLE orders (id BIGINT PRIMARY KEY, doc DOCUMENT);
 CREATE INDEX orders_two ON orders (doc NAVIGATE a AS TEXT, doc NAVIGATE b AS TEXT)
 ====
 
 case path-index-needs-a-keyable-type
 spec CrossDB-CrossQL-Reference#path-and-inverted-indexes
-expect error 42P16 CQ-DDL-0012 2:43-2:48
+expect error 42P16 CQ-DDL-0012 2:52-2:56
 CREATE TABLE orders (id BIGINT PRIMARY KEY, doc DOCUMENT);
 CREATE INDEX orders_a ON orders (doc NAVIGATE a AS JSON)
 ====
 
 case path-index-path-is-checked-at-bind
 spec CrossDB-CrossQL-Reference#path-and-inverted-indexes
-expect error 42P16 CQ-DDL-0012 2:43-2:49
+expect error 42P16 CQ-DDL-0012 2:57-2:64
 CREATE TABLE orders (id BIGINT PRIMARY KEY, doc DOCUMENT);
 CREATE INDEX orders_a ON orders (doc NAVIGATE a[* WHERE @ = 'x'] AS TEXT)
 ====
 
 case path-index-path-is-lax
 spec CrossDB-CrossQL-Reference#path-and-inverted-indexes
-expect error 42P16 CQ-DDL-0012 2:43-2:49
+expect error 42P16 CQ-DDL-0012 2:47-2:55
 CREATE TABLE orders (id BIGINT PRIMARY KEY, doc DOCUMENT);
 CREATE INDEX orders_a ON orders (doc NAVIGATE STRICT a AS TEXT)
 ====

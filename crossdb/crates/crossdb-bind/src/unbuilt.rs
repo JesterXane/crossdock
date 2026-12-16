@@ -32,9 +32,6 @@ const DB86: &str = "DB 86";
 /// The construct `op` is, and its planned ticket, if the executor can't run it yet.
 fn unbuilt(op: &RelOp) -> Option<(&'static str, &'static str)> {
     Some(match op {
-        RelOp::NodeScan { .. } => ("the graph step MATCH", DB18),
-        RelOp::Expand { .. } => ("the graph step FOLLOW", DB18),
-        RelOp::PathSearch { .. } => ("the graph step REACH", DB18),
         RelOp::GraphWrite { .. } => ("a graph write", DB18),
         RelOp::Hierarchy {
             ancestors: true, ..

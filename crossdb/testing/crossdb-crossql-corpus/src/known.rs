@@ -23,8 +23,6 @@ pub struct Known {
     pub refusal: Refusal,
 }
 
-const MATCH: Refusal =
-    Refusal::Unbuilt("not yet supported: the graph step MATCH (planned in DB 18)");
 const GRAPH_WRITE: Refusal =
     Refusal::Unbuilt("not yet supported: a graph write (planned in DB 18)");
 const DESCENDANTS: Refusal =
@@ -50,14 +48,6 @@ pub const KNOWN: &[Known] = &[
         "C ABI named parameters (not planned)",
         Refusal::NamedParameter("$wanted"),
     ),
-    k("gql-match-return", "DB 18", MATCH),
-    k("gql-return-nodes", "DB 18", MATCH),
-    k("gql-path-variable", "DB 18", MATCH),
-    k("gql-label-expressions-and-quantifiers", "DB 18", MATCH),
-    k("gql-arrow-kinds", "DB 18", MATCH),
-    k("gql-optional-let-filter-limit", "DB 18", MATCH),
-    k("gql-next-and-union", "DB 18", MATCH),
-    k("gql-group-by", "DB 18", MATCH),
     k("gql-insert-set-remove-delete", "DB 18", GRAPH_WRITE),
     k("hierarchy-descendants-step", "DB 69", DESCENDANTS),
     k("hierarchy-ancestors-inclusive", "DB 69", ANCESTORS),
@@ -67,24 +57,11 @@ pub const KNOWN: &[Known] = &[
         "C ABI named parameters (not planned)",
         Refusal::NamedParameter("$status"),
     ),
-    k("match-step-equals-gql", "DB 18", MATCH),
-    k("match-correlated", "DB 18", MATCH),
-    k("match-output-columns", "DB 18", MATCH),
-    k("match-no-match-drops-row", "DB 18", MATCH),
-    k("match-optional-keeps-row", "DB 18", MATCH),
-    k("match-use-sets-graph", "DB 18", MATCH),
-    k("match-simplified-equals-full", "DB 18", MATCH),
-    k("match-simplified-override-and-quantifier", "DB 18", MATCH),
-    k("match-simplified-negated-group", "DB 18", MATCH),
-    k("match-shortest-without-count", "DB 18", MATCH),
     k(
         "match-path-count-parameter",
         "C ABI named parameters (not planned)",
         Refusal::NamedParameter("$k"),
     ),
-    k("pgq-graph-table-equals-gql", "DB 18", MATCH),
-    k("pgq-graph-table-join", "DB 18", MATCH),
-    k("pgq-graph-table-pipe", "DB 18", MATCH),
     k(
         "pipe-if-parameter",
         "C ABI named parameters (not planned)",
@@ -93,9 +70,6 @@ pub const KNOWN: &[Known] = &[
     k("pipe-pivot-unpivot", "DB 86", PIVOT),
     k("pipe-tablesample-with", "DB 86", TABLESAMPLE),
     k("query-tablesample", "DB 86", TABLESAMPLE),
-    k("result-mixed-models", "DB 18", MATCH),
-    k("result-node-identity", "DB 18", MATCH),
-    k("result-gql-returns-a-relation", "DB 18", MATCH),
     k(
         "txn-set-transaction-and-characteristics",
         "DB 25",

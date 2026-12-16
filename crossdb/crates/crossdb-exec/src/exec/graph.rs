@@ -24,6 +24,13 @@ use crate::graph::{ElemRef, GraphDef, PlanGraphs};
 use crate::pipeline::{Flow, collect};
 use crate::source::{AdjDir, ROWID, Row};
 
+/// How a graph step finds its start elements for one input row.
+type StartsFn<'a, E> =
+    dyn Fn(&E, &GraphDef, &PlanGraphs, &Input, &Row, &Cx<'_>) -> Result<Vec<ElemRef>> + Sync + 'a;
+/// The extra output columns a graph step derives from one found path.
+type ExtraFn<'a> =
+    dyn Fn(&PlanGraphs, &GraphDef, &Found) -> Result<Vec<(ColId, Option<Value>)>> + Sync + 'a;
+
 /// A materialized input: its layout, types and rows.
 struct Input {
     layout: Vec<ColId>,
@@ -428,13 +435,8 @@ impl Exec<'_> {
         mode: Option<PathMode>,
         sel: Sel,
         optional: bool,
-        starts: &(
-             dyn Fn(&Self, &GraphDef, &PlanGraphs, &Input, &Row, &Cx<'_>) -> Result<Vec<ElemRef>>
-                 + Sync
-         ),
-        extra: &(
-             dyn Fn(&PlanGraphs, &GraphDef, &Found) -> Result<Vec<(ColId, Option<Value>)>> + Sync
-         ),
+        starts: &StartsFn<'_, Self>,
+        extra: &ExtraFn<'_>,
         post: Option<ExprId>,
     ) -> Result<Flow> {
         let graphs = Arc::clone(self.plan_graphs()?);

@@ -102,7 +102,7 @@ Some common words stay reserved because a real ambiguity needs them:
 
 **Reserved words** (137): `ALL`, `AND`, `ANY`, `ARRAY`, `AS`, `ASC`, `ASYMMETRIC`, `AT`, `BETWEEN`, `BIGINT`, `BINARY`, `BLOB`, `BOOL`, `BOOLEAN`, `CASCADE`, `CASE`, `CAST`, `CHAR`, `CHARACTER`, `CLOB`, `COLLATE`, `COLUMNS`, `CUBE`, `CURRENT_DATE`, `CURRENT_TIME`, `CURRENT_TIMESTAMP`, `DATE`, `DAY`, `DEC`, `DECIMAL`, `DEFAULT`, `DESC`, `DISTINCT`, `DOCUMENT`, `DOUBLE`, `DROP`, `EDGE`, `ESCAPE`, `EXISTS`, `FALSE`, `FILTER`, `FLAG`, `FLOAT`, `FLOAT128`, `FLOAT16`, `FLOAT256`, `FLOAT32`, `FLOAT64`, `FROM`, `GRAPH_TABLE`, `GROUP`, `GROUPING`, `HAS`, `HIERARCHY`, `HOUR`, `IF`, `IGNORE`, `IN`, `INITIAL`, `INT`, `INT128`, `INT16`, `INT256`, `INT32`, `INT64`, `INT8`, `INTEGER`, `INTERVAL`, `IS`, `JSON`, `KEY`, `LATERAL`, `LAX`, `LIKE`, `LIKE_REGEX`, `LOCALTIME`, `LOCALTIMESTAMP`, `MATCH`, `MINUTE`, `MONTH`, `MULTISET`, `NODE`, `NOT`, `NULL`, `NULLS`, `NUMERIC`, `OF`, `ON`, `OR`, `OVER`, `OVERLAPS`, `PATH`, `PATTERN`, `PERMUTE`, `PRECISION`, `REAL`, `RECORD`, `RESPECT`, `RESTRICT`, `ROLLUP`, `ROW`, `SAVEPOINT`, `SECOND`, `SEEK`, `SET`, `SIMILAR`, `SMALLINT`, `SOME`, `STRICT`, `SYMMETRIC`, `TABLE`, `TEXT`, `TIME`, `TIMESTAMP`, `TO`, `TRUE`, `UBIGINT`, `UINT`, `UINT128`, `UINT16`, `UINT256`, `UINT32`, `UINT64`, `UINT8`, `UNBOUNDED`, `UNKNOWN`, `USING`, `USMALLINT`, `UUID`, `VALUES`, `VARBINARY`, `VARCHAR`, `WHEN`, `WITH`, `WITHIN`, `XOR`, `YEAR`.
 
-**Non-reserved words** (175): `ACTION`, `ADD`, `AFTER`, `AGGREGATE`, `ALLOW`, `ALLOWED`, `ALTER`, `ALWAYS`, `ANALYZE`, `ANCESTOR`, `ANCESTORS`, `ASSERT`, `ATOMIC`, `BUSINESS`, `BY`, `CHAIN`, `CHANGE`, `CHARACTERISTICS`, `CHECK`, `COLUMN`, `COMMIT`, `COMMITTED`, `COMPRESSION`, `CONNECT`, `CONSTRAINT`, `CREATE`, `CROSS`, `CURRENT`, `DATA`, `DEFINE`, `DELETE`, `DEPENDENCY`, `DEPTH`, `DESCENDANT`, `DESCENDANTS`, `DESCRIBE`, `DESTINATION`, `DISCONNECT`, `EACH`, `EDGES`, `EITHER`, `ELSE`, `ELSEIF`, `EMPTY`, `END`, `EXCEPT`, `EXCLUDE`, `EXPLAIN`, `EXPORT`, `EXTEND`, `FINISH`, `FIRST`, `FOLLOW`, `FOLLOWING`, `FOR`, `FORBID`, `FOREIGN`, `FORK`, `FORMAT`, `FULL`, `FUNCTIONAL`, `GENERATED`, `GRAPH`, `GROUPS`, `IDENTITY`, `INCLUDE`, `INCLUSIVE`, `INDEX`, `INNER`, `INSERT`, `INTERSECT`, `INTO`, `ISOLATION`, `JOIN`, `LABEL`, `LARGE`, `LAST`, `LEFT`, `LEVEL`, `LIMIT`, `LOCAL`, `MATCHED`, `MATCHES`, `MATCH_RECOGNIZE`, `MAX`, `MEASURES`, `MERGE`, `MORE`, `MULTIVALUED`, `NAME`, `NATURAL`, `NAVIGATE`, `NEXT`, `NO`, `NODES`, `NULLABLE`, `OBJECT`, `OFFSET`, `OMIT`, `ONE`, `ONLY`, `OPTIONAL`, `ORDER`, `ORDINALITY`, `OTHERS`, `OUT`, `OUTER`, `OVERWRITE`, `PARTITION`, `PAST`, `PATHS`, `PER`, `PERCENT`, `PIVOT`, `POLICY`, `PRECEDING`, `PRESERVE`, `PRIMARY`, `PROPERTIES`, `PROPERTY`, `RANGE`, `REACH`, `READ`, `REASON`, `RECURSIVE`, `REFERENCES`, `RELEASE`, `REMOVE`, `RENAME`, `REPEATABLE`, `REPEATED`, `REPEATS`, `REPLACE`, `RIGHT`, `ROLLBACK`, `ROWS`, `SCAN`, `SCHEMA`, `SELECT`, `SERIALIZABLE`, `SESSION`, `SETS`, `SHORTEST`, `SHOW`, `SKIP`, `SOURCE`, `START`, `SUBSET`, `TABLES`, `TABLESAMPLE`, `TEE`, `TEMP`, `TEMPORARY`, `THEN`, `TIES`, `TIMES`, `TRANSACTION`, `TRUNCATE`, `TYPE`, `TYPED`, `UNCOMMITTED`, `UNION`, `UNIQUE`, `UNMATCHED`, `UNNEST`, `UNPIVOT`, `UPDATE`, `UPSERT`, `USE`, `VARYING`, `WHERE`, `WITHOUT`, `WORK`, `WRITE`, `ZONE`.
+**Non-reserved words** (177): `ACTION`, `ADD`, `AFTER`, `AGGREGATE`, `ALLOW`, `ALLOWED`, `ALTER`, `ALWAYS`, `ANALYZE`, `ANCESTOR`, `ANCESTORS`, `ASSERT`, `ATOMIC`, `BUSINESS`, `BY`, `CHAIN`, `CHANGE`, `CHARACTERISTICS`, `CHECK`, `COLUMN`, `COMMIT`, `COMMITTED`, `COMPRESSION`, `CONNECT`, `CONSTRAINT`, `CREATE`, `CROSS`, `CURRENT`, `DATA`, `DEFINE`, `DELETE`, `DEPENDENCY`, `DEPTH`, `DESCENDANT`, `DESCENDANTS`, `DESCRIBE`, `DESTINATION`, `DISCONNECT`, `EACH`, `EDGES`, `EITHER`, `ELSE`, `ELSEIF`, `EMPTY`, `END`, `EXCEPT`, `EXCLUDE`, `EXPLAIN`, `EXPORT`, `EXTEND`, `FINISH`, `FIRST`, `FOLLOW`, `FOLLOWING`, `FOR`, `FORBID`, `FOREIGN`, `FORK`, `FORMAT`, `FULL`, `FUNCTIONAL`, `GENERATED`, `GRAPH`, `GROUPS`, `IDENTITY`, `INCLUDE`, `INCLUSIVE`, `INDEX`, `INNER`, `INSERT`, `INTERSECT`, `INTO`, `INVERTED`, `ISOLATION`, `JOIN`, `LABEL`, `LARGE`, `LAST`, `LEFT`, `LEVEL`, `LIMIT`, `LOCAL`, `MATCHED`, `MATCHES`, `MATCH_RECOGNIZE`, `MAX`, `MEASURES`, `MERGE`, `MORE`, `MULTIVALUED`, `NAME`, `NATURAL`, `NAVIGATE`, `NEXT`, `NO`, `NODES`, `NULLABLE`, `OBJECT`, `OFFSET`, `OMIT`, `ONE`, `ONLY`, `OPTIONAL`, `ORDER`, `ORDINALITY`, `OTHERS`, `OUT`, `OUTER`, `OVERWRITE`, `PARTITION`, `PAST`, `PATHS`, `PER`, `PERCENT`, `PIVOT`, `POLICY`, `PRECEDING`, `PRESERVE`, `PRIMARY`, `PROPERTIES`, `PROPERTY`, `RANGE`, `REACH`, `READ`, `REASON`, `RECURSIVE`, `REFERENCES`, `RELEASE`, `REMOVE`, `RENAME`, `REPEATABLE`, `REPEATED`, `REPEATS`, `REPLACE`, `RIGHT`, `ROLLBACK`, `ROWS`, `SCAN`, `SCHEMA`, `SELECT`, `SERIALIZABLE`, `SESSION`, `SETS`, `SHORTEST`, `SHOW`, `SKIP`, `SOURCE`, `START`, `SUBSET`, `TABLES`, `TABLESAMPLE`, `TEE`, `TEMP`, `TEMPORARY`, `THEN`, `TIES`, `TIMES`, `TRANSACTION`, `TRUNCATE`, `TYPE`, `TYPED`, `UNCOMMITTED`, `UNION`, `UNIQUE`, `UNMATCHED`, `UNNEST`, `UNPIVOT`, `UPDATE`, `UPSERT`, `USE`, `VARYING`, `VERSIONS`, `WHERE`, `WITHOUT`, `WORK`, `WRITE`, `ZONE`.
 
 <!-- crossql:end keywords -->
 
@@ -766,6 +766,13 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-DDL-0003` | `2BP01` | run | relational | other objects depend on the table: DROP ... RESTRICT and CREATE OR REPLACE refuse |
 | `CQ-DDL-0004` | `42P16` | bind | relational | ON COMMIT is only for a TEMPORARY table |
 | `CQ-DDL-0005` | `42P16` | bind | relational | a column of the pipe's CREATE TABLE list isn't a column of its input |
+| `CQ-DDL-0006` | `42P17` | run | document | a JSON Schema isn't valid: it fails its meta-schema, names an unknown $schema or reference, or loops while evaluating |
+| `CQ-DDL-0007` | `42710` | run | document | a JSON Schema with this $id already exists |
+| `CQ-DDL-0008` | `2BP01` | run | document | a column declares the JSON Schema: DROP JSON SCHEMA refuses |
+| `CQ-DDL-0009` | `42804` | bind | document | JSON SCHEMA is only for a DOCUMENT or JSON column |
+| `CQ-DDL-0010` | `42P16` | bind | relational | a KEY_VALUE table has only its primary key and values: it needs a PRIMARY KEY, and takes no index, no UNIQUE constraint or business key beyond its key, and no part in a property graph |
+| `CQ-DDL-0011` | `22023` | bind | relational | an unknown or repeated table option, or an unknown MODEL: WITH takes MODEL = RELATIONAL or KEY_VALUE |
+| `CQ-DDL-0012` | `42P16` | bind | document | a path or inverted index needs a DOCUMENT or JSON column, at most one NAVIGATE part, a key-able type and a path of member steps, .*, [*] and integer literal subscripts |
 | `CQ-DIAL-0001` | `0A000` | retired | - | this CrossQL version doesn't exist; DIALECT CROSSQL 1 is the only version |
 | `CQ-DIAL-0002` | `0A000` | retired | - | the T-SQL dialect isn't available yet (DB 50) |
 | `CQ-DML-0001` | `42601` | bind | relational | INSERT has a different number of values than target columns |
@@ -776,11 +783,12 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-DML-0006` | `21000` | run | relational | MERGE matched one target row with more than one source row |
 | `CQ-DML-0007` | `428C9` | run | relational | an identity column GENERATED ALWAYS or a generated column was given a value |
 | `CQ-DML-0008` | `21000` | run | relational | one statement would change the same row more than once |
-| `CQ-DML-0009` | `42601` | bind | relational | a statement makes one change: a change step follows another |
+| `CQ-DML-0009` | `23514` | run | document | a document doesn't match the JSON Schema its column declares |
 | `CQ-DML-0010` | `42P10` | bind | relational | UPSERT's key isn't the table's primary key or a unique key |
 | `CQ-DML-0011` | `42601` | bind | relational | UPDATE and DELETE need a pipe that starts FROM a table |
 | `CQ-DML-0012` | `0A000` | bind | relational | TRUNCATE: another table's foreign key references the table |
 | `CQ-DML-0013` | `42601` | bind | relational | DEFAULT outside a value a column takes |
+| `CQ-DML-0014` | `42601` | bind | relational | a statement makes one change: a change step follows another |
 | `CQ-DOC-0001` | `2203A` | run | document | STRICT path: the member doesn't exist |
 | `CQ-DOC-0002` | `22033` | run | document | STRICT path: the subscript is out of range |
 | `CQ-DOC-0003` | `22034` | run | document | the path found more than one item where its type needs one |
@@ -869,7 +877,7 @@ The catalogue's source is `crossdb/crates/crossdb-crossql/grammar/errors-1.txt`.
 | `CQ-RUN-0019` | `22004` | run | relational | a window frame's PRECEDING or FOLLOWING offset is NULL |
 | `CQ-RUN-0020` | `22000` | run | relational | AFTER MATCH SKIP TO names a variable that maps no row of the match, or the match's first row |
 | `CQ-RUN-0021` | `54001` | run | - | a regular expression used up its step budget while matching |
-| `CQ-RUN-0022` | `22023` | run | graph | a path search count (ANY k, SHORTEST k) is negative or NULL |
+| `CQ-RUN-0022` | `22023` | run | graph | a path search count (ANY k, SHORTEST k) or a REACH bound is negative or NULL, or a REACH lower bound is greater than its upper bound |
 | `CQ-SYN-0001` | `42601` | parse | - | unexpected token |
 | `CQ-SYN-0002` | `42601` | parse | - | unexpected end of input |
 | `CQ-SYN-0003` | `42601` | parse | - | the characters of a dependency arrow (-> or ->>) or a row-pattern exclusion ({- -}) must touch |
@@ -1213,7 +1221,7 @@ PipeOperator ::= 'SELECT' SetQuantifier? SelectList
                | 'TEE' (Subpipeline (',' Subpipeline)*)?
                | 'FORK' Subpipeline (',' Subpipeline)*
                | 'FINISH'
-               | 'CREATE' CreateTableHead ('(' TableElement (',' TableElement)* ')')? OnCommit?
+               | 'CREATE' CreateTableHead ('(' TableElement (',' TableElement)* ')')? TableOptions? OnCommit?
                | 'EXPORT' 'DATA' 'TO' (StringLiteral | PARAMETER | '?') 'FORMAT' Identifier 'OVERWRITE'? ('COMPRESSION' Identifier)?
                | ChangeStep
                | GraphStep
@@ -1336,9 +1344,11 @@ JSON SCHEMA constraint names a registered $id, and DROP JSON SCHEMA names one to
 CreateStatement ::= 'CREATE' ( TemporaryWord? 'TABLE' IfNotExists? Name '(' TableElement (',' TableElement)* ')' TableOptions? OnCommit?
                              | 'UNIQUE' 'INDEX' IndexRest
                              | 'INDEX' IndexRest
+                             | 'INVERTED' 'INDEX' InvertedIndexRest
                              | 'PROPERTY' 'GRAPH' IfNotExists? Name PropertyGraphTables
-                             | 'OR' 'REPLACE' TemporaryWord? 'TABLE' Name '(' TableElement (',' TableElement)* ')' OnCommit?
-                             | 'SCHEMA' IfNotExists? Name )
+                             | 'OR' 'REPLACE' TemporaryWord? 'TABLE' Name '(' TableElement (',' TableElement)* ')' TableOptions? OnCommit?
+                             | 'SCHEMA' IfNotExists? Name
+                             | 'JSON' 'SCHEMA' IfNotExists? CHARACTER_STRING )
 IfNotExists ::= 'IF' 'NOT' 'EXISTS'
 /* CREATE [OR REPLACE] [TEMPORARY] TABLE. OR REPLACE and IF NOT EXISTS contradict each other, so they never meet; ON
    COMMIT is only for a temporary table (the binder checks it, since the pipe form shares this head). */
@@ -1346,13 +1356,17 @@ CreateTableHead ::= TemporaryWord? 'TABLE' IfNotExists? Name
                   | 'OR' 'REPLACE' TemporaryWord? 'TABLE' Name
 TemporaryWord ::= 'TEMPORARY' | 'TEMP'
 OnCommit ::= 'ON' 'COMMIT' ('PRESERVE' | 'DELETE') 'ROWS'
+/* Table options (DB 18, JAM-745): WITH (MODEL = RELATIONAL | KEY_VALUE). The binder checks the option names and
+   values, so neither MODEL nor KEY_VALUE is a keyword. */
+TableOptions ::= 'WITH' '(' TableOption (',' TableOption)* ')'
+TableOption ::= Identifier '=' (Identifier | EXACT_NUMBER)
 IfExists ::= 'IF' 'EXISTS'
 IndexRest ::= IfNotExists? Identifier 'ON' Name '(' IndexKeyPart (',' IndexKeyPart)* ')'
 IndexKeyPart ::= Identifier IndexPath? ('ASC' | 'DESC')?
 IndexColumn ::= Identifier ('ASC' | 'DESC')?
 /* A path key part (DB 18, JAM-745): one key column holding each value the SQL/JSON path finds in a DOCUMENT or JSON
    column, converted to the type. An index has at most one; the binder checks that, the path and the type. */
-IndexPath ::= 'PATH' CHARACTER_STRING 'AS' Type
+IndexPath ::= 'NAVIGATE' DocumentPath 'AS' Type
 /* An inverted index (DB 18, JAM-745) keys every leaf of one DOCUMENT or JSON column by its path and value. */
 InvertedIndexRest ::= IfNotExists? Identifier 'ON' Name '(' Identifier ')'
 
@@ -1400,7 +1414,8 @@ AlterGraphAction ::= 'ADD' ( 'NODE' 'TABLES' '(' NodeTable (',' NodeTable)* ')'
 DropStatement ::= 'DROP' ( 'TABLE' IfExists? Name DropBehavior?
                          | 'INDEX' IfExists? Name
                          | 'PROPERTY' 'GRAPH' IfExists? Name DropBehavior?
-                         | 'SCHEMA' IfExists? Name )
+                         | 'SCHEMA' IfExists? Name
+                         | 'JSON' 'SCHEMA' IfExists? CHARACTER_STRING )
 
 /* Property graphs keep SQL/PGQ's shape: a graph is a mapping over tables (ISO/IEC 9075-16; not verified against the
    ISO text). Edges are always directed, from SOURCE to DESTINATION. */
@@ -1598,19 +1613,20 @@ NonReservedWord ::= 'ACTION' | 'ADD' | 'AFTER' | 'AGGREGATE' | 'ALLOW' | 'ALLOWE
                   | 'EDGES' | 'EITHER' | 'ELSE' | 'ELSEIF' | 'EMPTY' | 'END' | 'EXCEPT' | 'EXCLUDE' | 'EXPLAIN'
                   | 'EXPORT' | 'EXTEND' | 'FINISH' | 'FIRST' | 'FOLLOW' | 'FOLLOWING' | 'FOR' | 'FORBID' | 'FOREIGN'
                   | 'FORK' | 'FORMAT' | 'FULL' | 'FUNCTIONAL' | 'GENERATED' | 'GRAPH' | 'GROUPS' | 'IDENTITY'
-                  | 'INCLUDE' | 'INCLUSIVE' | 'INDEX' | 'INNER' | 'INSERT' | 'INTERSECT' | 'INTO' | 'ISOLATION'
-                  | 'JOIN' | 'LABEL' | 'LARGE' | 'LAST' | 'LEFT' | 'LEVEL' | 'LIMIT' | 'LOCAL' | 'MATCHED' | 'MATCHES'
-                  | 'MATCH_RECOGNIZE' | 'MAX' | 'MEASURES' | 'MERGE' | 'MORE' | 'MULTIVALUED' | 'NAME' | 'NATURAL'
-                  | 'NAVIGATE' | 'NEXT' | 'NO' | 'NODES' | 'NULLABLE' | 'OBJECT' | 'OFFSET' | 'OMIT' | 'ONE' | 'ONLY'
-                  | 'OPTIONAL' | 'ORDER' | 'ORDINALITY' | 'OTHERS' | 'OUT' | 'OUTER' | 'OVERWRITE' | 'PARTITION'
-                  | 'PAST' | 'PATHS' | 'PER' | 'PERCENT' | 'PIVOT' | 'POLICY' | 'PRECEDING' | 'PRESERVE' | 'PRIMARY'
-                  | 'PROPERTIES' | 'PROPERTY' | 'RANGE' | 'REACH' | 'READ' | 'REASON' | 'RECURSIVE' | 'REFERENCES'
-                  | 'RELEASE' | 'REMOVE' | 'RENAME' | 'REPEATABLE' | 'REPEATED' | 'REPEATS' | 'REPLACE' | 'RIGHT'
-                  | 'ROLLBACK' | 'ROWS' | 'SCAN' | 'SCHEMA' | 'SELECT' | 'SERIALIZABLE' | 'SESSION' | 'SETS'
-                  | 'SHORTEST' | 'SHOW' | 'SKIP' | 'SOURCE' | 'START' | 'SUBSET' | 'TABLES' | 'TABLESAMPLE' | 'TEE'
-                  | 'TEMP' | 'TEMPORARY' | 'THEN' | 'TIES' | 'TIMES' | 'TRANSACTION' | 'TRUNCATE' | 'TYPE' | 'TYPED'
-                  | 'UNCOMMITTED' | 'UNION' | 'UNIQUE' | 'UNMATCHED' | 'UNNEST' | 'UNPIVOT' | 'UPDATE' | 'UPSERT'
-                  | 'USE' | 'VARYING' | 'WHERE' | 'WITHOUT' | 'WORK' | 'WRITE' | 'ZONE'
+                  | 'INCLUDE' | 'INCLUSIVE' | 'INDEX' | 'INNER' | 'INSERT' | 'INTERSECT' | 'INTO' | 'INVERTED'
+                  | 'ISOLATION' | 'JOIN' | 'LABEL' | 'LARGE' | 'LAST' | 'LEFT' | 'LEVEL' | 'LIMIT' | 'LOCAL'
+                  | 'MATCHED' | 'MATCHES' | 'MATCH_RECOGNIZE' | 'MAX' | 'MEASURES' | 'MERGE' | 'MORE' | 'MULTIVALUED'
+                  | 'NAME' | 'NATURAL' | 'NAVIGATE' | 'NEXT' | 'NO' | 'NODES' | 'NULLABLE' | 'OBJECT' | 'OFFSET'
+                  | 'OMIT' | 'ONE' | 'ONLY' | 'OPTIONAL' | 'ORDER' | 'ORDINALITY' | 'OTHERS' | 'OUT' | 'OUTER'
+                  | 'OVERWRITE' | 'PARTITION' | 'PAST' | 'PATHS' | 'PER' | 'PERCENT' | 'PIVOT' | 'POLICY'
+                  | 'PRECEDING' | 'PRESERVE' | 'PRIMARY' | 'PROPERTIES' | 'PROPERTY' | 'RANGE' | 'REACH' | 'READ'
+                  | 'REASON' | 'RECURSIVE' | 'REFERENCES' | 'RELEASE' | 'REMOVE' | 'RENAME' | 'REPEATABLE'
+                  | 'REPEATED' | 'REPEATS' | 'REPLACE' | 'RIGHT' | 'ROLLBACK' | 'ROWS' | 'SCAN' | 'SCHEMA' | 'SELECT'
+                  | 'SERIALIZABLE' | 'SESSION' | 'SETS' | 'SHORTEST' | 'SHOW' | 'SKIP' | 'SOURCE' | 'START' | 'SUBSET'
+                  | 'TABLES' | 'TABLESAMPLE' | 'TEE' | 'TEMP' | 'TEMPORARY' | 'THEN' | 'TIES' | 'TIMES'
+                  | 'TRANSACTION' | 'TRUNCATE' | 'TYPE' | 'TYPED' | 'UNCOMMITTED' | 'UNION' | 'UNIQUE' | 'UNMATCHED'
+                  | 'UNNEST' | 'UNPIVOT' | 'UPDATE' | 'UPSERT' | 'USE' | 'VARYING' | 'VERSIONS' | 'WHERE' | 'WITHOUT'
+                  | 'WORK' | 'WRITE' | 'ZONE'
 IdentifierList ::= Identifier (',' Identifier)*
 Name ::= Identifier ('.' Identifier)*
 ```

@@ -1222,7 +1222,7 @@ impl Binder<'_> {
             if !ty.is_keyable() {
                 return Err(self.err(
                     Code::Ddl0012,
-                    span,
+                    self.ast.span(p.ty),
                     format!("a NAVIGATE key part's type must be key-able, and {ty} isn't"),
                 ));
             }

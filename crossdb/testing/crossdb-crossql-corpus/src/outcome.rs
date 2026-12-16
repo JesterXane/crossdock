@@ -163,7 +163,8 @@ fn element_matches(col: &TColumn, expected: &CValue, actual: &GraphElement) -> R
             col.graph
         ));
     }
-    if !col.labels.iter().any(|l| l == ident(label)) {
+    // A pattern with no label test gives the column no labels (R1), and then any label fits.
+    if !col.labels.is_empty() && !col.labels.iter().any(|l| l == ident(label)) {
         return Err(format!(
             "label {} is not one of the column's labels {:?}",
             ident(label),
