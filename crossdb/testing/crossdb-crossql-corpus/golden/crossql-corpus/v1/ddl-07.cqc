@@ -1,6 +1,7 @@
 crossql-corpus 1
-# Revised ddl cases (DB 46b, JAM-1057, decisions 24 and 25). Each replaces the case of the same id in ddl-01, which is
-# on the withdrawn list.
+# Revised ddl cases (DB 46b, JAM-1057, decisions 24 and 25). Each replaces the case of the same id in ddl-01, ddl-04,
+# ddl-05 or ddl-06, which is on the withdrawn list: DB 18's key-value, wide-column and document index cases (JAM-745)
+# with pipe change steps and NAVIGATE key parts (decisions 250 and 25dh).
 
 case ddl-schema
 spec CrossDB-CrossQL-Reference#schema-definition
@@ -53,4 +54,132 @@ spec CrossDB-CrossQL-Reference#create-or-replace
 given supply-tables
 expect error 2BP01 CQ-DDL-0003 1:1-1:67
 CREATE OR REPLACE TABLE customers (id TEXT PRIMARY KEY, name TEXT)
+====
+
+case kv-create-get
+spec CrossDB-CrossQL-Reference#key-value-tables
+expect valid
+CREATE TABLE sessions (id TEXT PRIMARY KEY, state TEXT NOT NULL) WITH (MODEL = KEY_VALUE);
+VALUES ('s1', 'open'), ('s2', 'closed') |> INSERT INTO sessions;
+FROM sessions |> WHERE id = 's2' |> SELECT state
+----
+order exact
+column state TEXT
+row 'closed'
+====
+
+case kv-key-range
+spec CrossDB-CrossQL-Reference#key-value-tables
+expect valid
+CREATE TABLE ranges (k BIGINT PRIMARY KEY, v TEXT) WITH (model = key_value);
+VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd') |> INSERT INTO ranges;
+FROM ranges |> WHERE k >= 2 AND k < 4 |> SELECT v |> ORDER BY v
+----
+order exact
+column v TEXT
+row 'b'
+row 'c'
+====
+
+case wc-versions-newest
+spec CrossDB-CrossQL-Reference#wide-column-tables
+expect valid
+CREATE TABLE m (host TEXT, metric TEXT, taken TIMESTAMP, reading BIGINT, PRIMARY KEY (host, metric, taken DESC)) WITH (MODEL = WIDE_COLUMN);
+VALUES ('h1', 'cpu', TIMESTAMP '2026-12-14 10:00:00', 1), ('h1', 'cpu', TIMESTAMP '2026-12-14 10:01:00', 2), ('h1', 'cpu', TIMESTAMP '2026-12-14 10:02:00', 3), ('h2', 'cpu', TIMESTAMP '2026-12-14 10:00:00', 7) |> INSERT INTO m;
+FROM m |> VERSIONS 2 |> SELECT host, reading |> ORDER BY host, reading
+----
+order exact
+column host TEXT
+column reading BIGINT
+row 'h1', 2
+row 'h1', 3
+row 'h2', 7
+====
+
+case wc-versions-after-where
+spec CrossDB-CrossQL-Reference#wide-column-tables
+expect valid
+CREATE TABLE m (host TEXT, metric TEXT, taken TIMESTAMP, reading BIGINT, PRIMARY KEY (host, metric, taken DESC)) WITH (MODEL = WIDE_COLUMN);
+VALUES ('h1', 'cpu', TIMESTAMP '2026-12-14 10:00:00', 1), ('h1', 'cpu', TIMESTAMP '2026-12-14 10:01:00', 2), ('h1', 'cpu', TIMESTAMP '2026-12-14 10:02:00', 3), ('h2', 'cpu', TIMESTAMP '2026-12-14 10:00:00', 7) |> INSERT INTO m;
+FROM m |> WHERE host = 'h1' |> VERSIONS 1 |> SELECT reading
+----
+order exact
+column reading BIGINT
+row 3
+====
+
+case wc-max-versions
+spec CrossDB-CrossQL-Reference#wide-column-tables
+expect valid
+CREATE TABLE m (host TEXT, metric TEXT, taken TIMESTAMP, reading BIGINT, PRIMARY KEY (host, metric, taken DESC)) WITH (MODEL = WIDE_COLUMN, MAX_VERSIONS = 2);
+VALUES ('h1', 'cpu', TIMESTAMP '2026-12-14 10:00:00', 1), ('h1', 'cpu', TIMESTAMP '2026-12-14 10:01:00', 2), ('h1', 'cpu', TIMESTAMP '2026-12-14 10:02:00', 3), ('h2', 'cpu', TIMESTAMP '2026-12-14 10:00:00', 7) |> INSERT INTO m;
+FROM m |> SELECT host, reading |> ORDER BY host, reading
+----
+order exact
+column host TEXT
+column reading BIGINT
+row 'h1', 2
+row 'h1', 3
+row 'h2', 7
+====
+
+case path-index
+spec CrossDB-CrossQL-Reference#path-and-inverted-indexes
+expect valid
+CREATE TABLE orders (id BIGINT PRIMARY KEY, doc DOCUMENT);
+CREATE INDEX orders_sku ON orders (doc NAVIGATE lines[*].sku AS TEXT, id DESC);
+VALUES (1, '{"lines":[{"sku":"A-1"},{"sku":"B-2"}]}'::DOCUMENT) |> INSERT INTO orders;
+FROM orders |> SELECT id
+----
+order any
+column id BIGINT
+row 1
+====
+
+case inverted-index
+spec CrossDB-CrossQL-Reference#path-and-inverted-indexes
+expect valid
+CREATE TABLE orders (id BIGINT PRIMARY KEY, doc JSON);
+CREATE INVERTED INDEX IF NOT EXISTS orders_doc ON orders (doc);
+VALUES (1, CAST('{"status":"open"}' AS JSON)) |> INSERT INTO orders;
+FROM orders |> SELECT id
+----
+order any
+column id BIGINT
+row 1
+====
+
+case path-index-needs-a-document-column
+spec CrossDB-CrossQL-Reference#path-and-inverted-indexes
+expect error 42P16 CQ-DDL-0012 2:37-2:41
+CREATE TABLE orders (id BIGINT PRIMARY KEY, note TEXT);
+CREATE INDEX orders_note ON orders (note NAVIGATE a AS TEXT)
+====
+
+case path-index-has-one-path-part
+spec CrossDB-CrossQL-Reference#path-and-inverted-indexes
+expect error 42P16 CQ-DDL-0012 2:66-2:71
+CREATE TABLE orders (id BIGINT PRIMARY KEY, doc DOCUMENT);
+CREATE INDEX orders_two ON orders (doc NAVIGATE a AS TEXT, doc NAVIGATE b AS TEXT)
+====
+
+case path-index-needs-a-keyable-type
+spec CrossDB-CrossQL-Reference#path-and-inverted-indexes
+expect error 42P16 CQ-DDL-0012 2:43-2:48
+CREATE TABLE orders (id BIGINT PRIMARY KEY, doc DOCUMENT);
+CREATE INDEX orders_a ON orders (doc NAVIGATE a AS JSON)
+====
+
+case path-index-path-is-checked-at-bind
+spec CrossDB-CrossQL-Reference#path-and-inverted-indexes
+expect error 42P16 CQ-DDL-0012 2:43-2:49
+CREATE TABLE orders (id BIGINT PRIMARY KEY, doc DOCUMENT);
+CREATE INDEX orders_a ON orders (doc NAVIGATE a[* WHERE @ = 'x'] AS TEXT)
+====
+
+case path-index-path-is-lax
+spec CrossDB-CrossQL-Reference#path-and-inverted-indexes
+expect error 42P16 CQ-DDL-0012 2:43-2:49
+CREATE TABLE orders (id BIGINT PRIMARY KEY, doc DOCUMENT);
+CREATE INDEX orders_a ON orders (doc NAVIGATE STRICT a AS TEXT)
 ====

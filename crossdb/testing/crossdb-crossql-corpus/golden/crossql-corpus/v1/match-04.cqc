@@ -1,7 +1,8 @@
 crossql-corpus 1
 # The MATCH, FOLLOW and REACH steps, USE and OPTIONAL (DB 46b, JAM-1057, decisions 24 and 25). GQL's path patterns
-# are gone; REACH's bounds, path selection and label expressions do their work. Each case with an id from match-01
-# or match-02 replaces that case, which is on the withdrawn list.
+# are gone; REACH's bounds, path selection and label expressions do their work. Each case with an id from match-01,
+# match-02 or match-03 replaces that case, which is on the withdrawn list. match-03's cases (DB 18 decision 246,
+# JAM-745) become REACH's repetition rule: REPEATS ALLOWED needs an upper bound or an ANY or SHORTEST selection.
 
 case match-step-equals-gql
 spec CrossDB-CrossQL-Reference#graphs
@@ -213,5 +214,75 @@ given supply-graph
 expect valid
 MATCH ON supply NODE c IS Customer
 |> REACH ANY $k PATHS OUT SHIPS_TO 1 TIMES TO w IS Warehouse
+|> SELECT c.name AS name
+====
+
+case match-unbounded-needs-prefix
+spec CrossDB-CrossQL-Reference#path-patterns
+given supply-tables
+given supply-graph
+expect error 42601 CQ-GRAPH-0009 2:4-2:58
+MATCH ON supply NODE c IS Customer
+|> REACH REPEATS ALLOWED OUT SHIPS_TO 1 OR MORE TIMES TO w
+|> SELECT c.name AS name
+====
+
+case match-unbounded-all-is-not-selective
+spec CrossDB-CrossQL-Reference#path-patterns
+given supply-tables
+given supply-graph
+expect error 42601 CQ-GRAPH-0009 2:4-2:68
+MATCH ON supply NODE c IS Customer
+|> REACH ALL PATHS REPEATS ALLOWED OUT SHIPS_TO 0 OR MORE TIMES TO w
+|> SELECT c.name AS name
+====
+
+case match-unbounded-any-shortest
+spec CrossDB-CrossQL-Reference#path-patterns
+given supply-tables
+given supply-graph
+expect valid
+MATCH ON supply NODE c IS Customer
+|> REACH SHORTEST PATH REPEATS ALLOWED OUT SHIPS_TO 1 OR MORE TIMES TO w
+|> SELECT c.name AS name
+====
+
+case match-unbounded-trail
+spec CrossDB-CrossQL-Reference#path-patterns
+given supply-tables
+given supply-graph
+expect valid
+MATCH ON supply NODE c IS Customer
+|> REACH NO REPEATED EDGES OUT SHIPS_TO 1 OR MORE TIMES TO w
+|> SELECT c.name AS name
+====
+
+case match-unbounded-restrictive-group
+spec CrossDB-CrossQL-Reference#path-patterns
+given supply-tables
+given supply-graph
+expect valid
+MATCH ON supply NODE c IS Customer
+|> REACH NO REPEATED NODES (FOLLOW OUT SHIPS_TO TO b) 1 OR MORE TIMES TO w
+|> SELECT c.name AS name
+====
+
+case match-unbounded-repeated-group
+spec CrossDB-CrossQL-Reference#path-patterns
+given supply-tables
+given supply-graph
+expect error 42601 CQ-GRAPH-0009 2:4-2:73
+MATCH ON supply NODE c IS Customer
+|> REACH REPEATS ALLOWED (FOLLOW OUT SHIPS_TO TO b) 0 OR MORE TIMES TO w
+|> SELECT c.name AS name
+====
+
+case match-unbounded-keep
+spec CrossDB-CrossQL-Reference#path-patterns
+given supply-tables
+given supply-graph
+expect valid
+MATCH ON supply NODE c IS Customer
+|> REACH ANY PATH REPEATS ALLOWED OUT SHIPS_TO 1 OR MORE TIMES TO w
 |> SELECT c.name AS name
 ====

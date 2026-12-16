@@ -36,6 +36,31 @@ pub const WITHDRAWN: &[Withdrawn] = &[
         ],
     },
     Withdrawn {
+        file: "ddl-04.cqc",
+        reason: "written with the INSERT statement and the SELECT-FROM block, which became pipe steps (decision 24); DB 18's key-value tables are unchanged",
+        successor: None,
+        ids: &["kv-create-get", "kv-key-range"],
+    },
+    Withdrawn {
+        file: "ddl-05.cqc",
+        reason: "written with the INSERT statement, which became a pipe change step (decision 24); DB 18's wide-column tables and VERSIONS are unchanged",
+        successor: None,
+        ids: &["wc-versions-newest", "wc-versions-after-where", "wc-max-versions"],
+    },
+    Withdrawn {
+        file: "ddl-06.cqc",
+        reason: "a path key part is written with a NAVIGATE path, not an SQL/JSON path (decisions 250 and 25dh), and INSERT and SELECT-FROM became pipe steps (decision 24)",
+        successor: None,
+        ids: &[
+            "path-index",
+            "inverted-index",
+            "path-index-needs-a-document-column",
+            "path-index-has-one-path-part",
+            "path-index-needs-a-keyable-type",
+            "path-index-path-is-checked-at-bind",
+        ],
+    },
+    Withdrawn {
         file: "dialect-01.cqc",
         reason: "DIALECT and GQL statements are gone: the parser accepts CrossQL syntax only (decision 25)",
         successor: None,
@@ -277,6 +302,20 @@ pub const WITHDRAWN: &[Withdrawn] = &[
             "match-quantifier-bounds",
             "match-shortest-without-count",
             "match-path-count-parameter",
+        ],
+    },
+    Withdrawn {
+        file: "match-03.cqc",
+        reason: "GQL's path patterns are gone (decision 24): REACH's repetition rule takes over DB 18 decision 246's unbounded-quantifier check (decisions 24k and 25be)",
+        successor: None,
+        ids: &[
+            "match-unbounded-needs-prefix",
+            "match-unbounded-all-is-not-selective",
+            "match-unbounded-any-shortest",
+            "match-unbounded-trail",
+            "match-unbounded-restrictive-group",
+            "match-unbounded-repeated-group",
+            "match-unbounded-keep",
         ],
     },
     Withdrawn {
