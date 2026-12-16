@@ -11,6 +11,8 @@ publish.workspace = true
 layer = "runtime"
 
 [dependencies]
+# Counters and gauges, re-exported as arch_chassis::telemetry (JAM-678 decision 53). Foundation layer.
+arch-telemetry = { path = "../arch-telemetry" }
 arch-catalog-model = { path = "../arch-catalog-model" }
 arch-descriptor = { path = "../arch-descriptor" }
 arch-http = { path = "../arch-http" }

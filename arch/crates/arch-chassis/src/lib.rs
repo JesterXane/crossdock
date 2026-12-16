@@ -21,7 +21,8 @@
 pub mod clock;
 pub mod problem;
 mod router;
-pub mod telemetry;
+/// The telemetry registration point, in its own crate since ARCH 11 (JAM-678 decision 53).
+pub use arch_telemetry as telemetry;
 pub mod wire;
 
 use arch_catalog_model::{PortProtocol, Role, StoreKind};

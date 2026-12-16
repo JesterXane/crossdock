@@ -1,10 +1,15 @@
-//! The telemetry registration point (decision 7): in-process counters and gauges, registered once per service.
+//! `arch-telemetry`: the telemetry registration point (ARCH 4, JAM-671 decision 7), in its own crate since ARCH 11
+//! (JAM-678 decision 53) so that crates below the chassis, such as arch-resilience, can count without depending on
+//! it. `arch-chassis` re-exports it as `arch_chassis::telemetry`.
+//!
+//! In-process counters and gauges, registered once per service.
 //! There is no exporter yet; ARCH 4c (JAM-1066) sends them to OBS once OBS 3 exists.
 //!
 //! Since ARCH 13 (JAM-680, decision 28) a counter may carry tags, `name` plus `key=value` pairs, and a name may
 //! contain `.`, so the resilience pipeline registers the same names and tags as C#'s `System.Diagnostics.Metrics`
 //! (wiki ARCH-Resilience-Policy-Format, "Telemetry"). A tagged metric's key in [`Telemetry::snapshot`] is
 //! `name{key=value,...}`, its tags in the order given.
+#![forbid(unsafe_code)]
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::rc::Rc;

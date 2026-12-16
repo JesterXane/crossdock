@@ -36,6 +36,7 @@ dependencies = [
  "arch-http",
  "arch-json",
  "arch-rpc",
+ "arch-telemetry",
  "arch-wire",
  "arch-wire-compile",
  "arch-wire-compile-kernel",
@@ -226,6 +227,7 @@ dependencies = [
  "arch-http",
  "arch-policy",
  "arch-rpc",
+ "arch-telemetry",
  "arch-wire",
  "arch-wire-compile",
  "arch-wire-compile-kernel",
@@ -378,6 +380,10 @@ dependencies = [
  "arch-scaffold",
  "crossdb-policy",
 ]
+
+[[package]]
+name = "arch-telemetry"
+version = "0.1.0"
 
 [[package]]
 name = "arch-topology"

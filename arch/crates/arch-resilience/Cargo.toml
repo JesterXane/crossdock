@@ -11,7 +11,7 @@ publish.workspace = true
 layer = "runtime"
 
 [dependencies]
-arch-chassis = { path = "../arch-chassis" }
+arch-telemetry = { path = "../arch-telemetry" }
 arch-http = { path = "../arch-http" }
 arch-wire = { path = "../arch-wire" }
 crossdb-prims = { path = "../../../crossdb/crates/crossdb-prims" }
@@ -19,6 +19,7 @@ crossdb-rt = { path = "../../../crossdb/crates/crossdb-rt" }
 crossdb-sys = { path = "../../../crossdb/crates/crossdb-sys" }
 
 [dev-dependencies]
+arch-chassis = { path = "../arch-chassis" }
 arch-policy = { path = "../arch-policy" }
 arch-rpc = { path = "../arch-rpc" }
 arch-wire-compile = { path = "../../testing/arch-wire-compile" }

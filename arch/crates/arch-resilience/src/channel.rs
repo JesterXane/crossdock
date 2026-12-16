@@ -19,8 +19,8 @@ use std::rc::Rc;
 use std::task::{Poll, Waker};
 use std::time::Duration;
 
-use arch_chassis::telemetry::{Counter, Telemetry};
 use arch_http::local::{Either, race};
+use arch_telemetry::{Counter, Telemetry};
 use arch_wire::call::{Call, CallStart, Channel};
 use arch_wire::frame::DEFAULT_MAX_MESSAGE_BYTES;
 use arch_wire::{Failure, LocalBoxFuture, Status};
