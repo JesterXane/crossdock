@@ -32,14 +32,14 @@ An **instance** is one process of a unit in the topology. Its record:
 | Field | Meaning |
 | -- | -- |
 | `id` | `<service>@<address>`, for example `pim@127.0.0.1:8101` (decision 21) |
-| `service` | the unit's service name |
+| `service` | the unit's service name; the contract's field `service_name`, because `service` is a keyword of the IDL |
 | `address` | where it listens, for its HTTP API and its rpc/1 |
 | `zone`, `cell` | from the topology, `default` when not set (decision 27) |
 | `build` | the executable's package version: Cargo's `CARGO_PKG_VERSION`, or .NET's assembly informational version (decision 27) |
 | `incarnation` | a UUIDv7 the process takes when it starts (decision 35) |
 | `revision` | a counter the process starts at 1 and raises each time it changes its own record |
 | `status` | what the instance reports: `STARTING`, `UP` or `DOWN` |
-| `override` | `OUT_OF_SERVICE` set by an admin, or none, with its stamp (decision 36) |
+| `override` | `OUT_OF_SERVICE` set by an admin, or none, with its stamp (decision 36); the contract's field `admin_override`, because `override` is a reserved word in Rust |
 
 **Effective status.** An instance's effective status is `OUT_OF_SERVICE` when its override is set, and otherwise its reported status. Clients route only to instances whose effective status is `UP`. These are four of Eureka's `InstanceStatus` values; Eureka's fifth, `UNKNOWN`, is not used ([InstanceInfo.java](https://github.com/Netflix/eureka/blob/master/eureka-client/src/main/java/com/netflix/appinfo/InstanceInfo.java)).
 
@@ -81,7 +81,7 @@ This is Eureka's peer replication (decision 6; [Understanding Eureka Peer to Pee
 
 ### Startup
 
-A starting node asks each other node in turn for `fetch_full`, in the manifest's order, and stores every record from the first that answers. Each record gets a fresh lease at `now + expire`. If no node answers, it accepts writes at once but answers every fetch with `syncing` for `sync-empty-wait`, so clients don't take an empty view for the truth. Eureka does the same with `waitTimeInMsWhenSyncEmpty` ([DefaultEurekaServerConfig.java](https://github.com/Netflix/eureka/blob/master/eureka-core/src/main/java/com/netflix/eureka/DefaultEurekaServerConfig.java)).
+A starting node asks each other node in turn for `fetch_full`, in the manifest's order, and stores every record from the first that answers. Each record gets a fresh lease at `now + expire`. A record that a write stored while the sync ran is kept when its version is greater. Until the sync ends, the node answers every fetch with `syncing`. If no node answers, it accepts writes at once but answers every fetch with `syncing` for `sync-empty-wait`, so clients don't take an empty view for the truth. Eureka does the same with `waitTimeInMsWhenSyncEmpty` ([DefaultEurekaServerConfig.java](https://github.com/Netflix/eureka/blob/master/eureka-core/src/main/java/com/netflix/eureka/DefaultEurekaServerConfig.java)).
 
 ### Eviction
 
@@ -177,7 +177,7 @@ record Override {
 /// One process of a unit, as it registers itself.
 record Instance {
   1: id: text;
-  2: service: text;
+  2: service_name: text;
   3: address: text;
   4: zone: text;
   5: cell: text;
@@ -185,7 +185,7 @@ record Instance {
   7: incarnation: uuid;
   8: revision: uint64;
   9: status: InstanceStatus;
-  10: override: Override?;
+  10: admin_override: Override?;
 }
 
 /// The whole registry.
@@ -240,7 +240,7 @@ service Registry {
 
 A write answers `true` when it changed the node's registry and `false` when it changed nothing.
 
-**Valid records.** `id` is exactly `service`, `@` and `address`. `service` is a word (`[a-z][a-z0-9]*(-[a-z0-9]+)*`, 1 to 64 characters). `address` is an address as the topology defines it. `zone` and `cell` are words. `build` is 1 to 64 printable ASCII characters. `revision` is at least 1. `status` is not `out_of_service`. Anything else is `invalid_instance`.
+**Valid records.** `id` is exactly `service_name`, `@` and `address`. `service_name` is a word (`[a-z][a-z0-9]*(-[a-z0-9]+)*`, 1 to 64 characters). `address` is an address as the topology defines it. `zone` and `cell` are words. `build` is 1 to 64 printable ASCII characters. `revision` is at least 1. `status` is not `out_of_service`. Anything else is `invalid_instance`.
 
 ## The digest
 
@@ -265,7 +265,7 @@ The digest covers what routing depends on, the effective status, and the version
 
 ## Telemetry
 
-Through the chassis's telemetry in Rust, and `System.Diagnostics.Metrics` (meter `Crossdock.Registry`) in C#, with the same names (decision 15).
+Through the chassis's telemetry in Rust, and `System.Diagnostics.Metrics` (meter `Crossdock.Registry`) in C#, with the same names (decision 15). Names use `-`, not `_`, as the chassis requires (decision 45).
 
 **A node's**, each tagged `node` (its position):
 
@@ -276,7 +276,7 @@ Through the chassis's telemetry in Rust, and `System.Diagnostics.Metrics` (meter
 | `registry.cancels` | counter | – | applied cancels |
 | `registry.evictions` | counter | – | evicted leases |
 | `registry.replications` | counter | `result`: `sent`, `failed` | forwarded calls |
-| `registry.self_preservation` | gauge | – | 1 while on, else 0 |
+| `registry.self-preservation` | gauge | – | 1 while on, else 0 |
 | `registry.instances` | gauge | `status`: each effective status | records held |
 
 **A client's**:
@@ -284,7 +284,7 @@ Through the chassis's telemetry in Rust, and `System.Diagnostics.Metrics` (meter
 | Name | Kind | Extra tag | Counts |
 | -- | -- | -- | -- |
 | `registry.client.fetches` | counter | `kind`: `full`, `delta`; `result`: `ok`, `failed` | fetches |
-| `registry.client.digest_mismatches` | counter | – | deltas whose digest differed |
+| `registry.client.digest-mismatches` | counter | – | deltas whose digest differed |
 | `registry.client.stale` | gauge | – | 1 while the cache is stale, else 0 |
 
 ## Shared vectors, format 1

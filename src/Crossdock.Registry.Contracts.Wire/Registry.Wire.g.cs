@@ -8,26 +8,239 @@
 // clients, dispatch and endpoint mapping.
 namespace Crossdock.Registry.Contracts.Wire;
 
-/// <summary>The cxw and JSON codec of Item.</summary>
+/// <summary>The numbers and names of <see cref="global::Crossdock.Registry.Contracts.InstanceStatus"/>.</summary>
 [global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
-public sealed class ItemCodec : global::Crossdock.Rpc.IRecordCodec<global::Crossdock.Registry.Contracts.Item>
+public static class InstanceStatusCodec
 {
-    public static readonly ItemCodec Instance = new();
+    public static readonly global::Crossdock.Rpc.EnumCodec<global::Crossdock.Registry.Contracts.InstanceStatus> Instance = new(
+        (global::Crossdock.Registry.Contracts.InstanceStatus.Starting, 1, "starting"),
+        (global::Crossdock.Registry.Contracts.InstanceStatus.Up, 2, "up"),
+        (global::Crossdock.Registry.Contracts.InstanceStatus.Down, 3, "down"),
+        (global::Crossdock.Registry.Contracts.InstanceStatus.OutOfService, 4, "out_of_service"));
+}
+
+/// <summary>The cxw and JSON codec of Override.</summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
+public sealed class OverrideCodec : global::Crossdock.Rpc.IRecordCodec<global::Crossdock.Registry.Contracts.Override>
+{
+    public static readonly OverrideCodec Instance = new();
+
+    private static readonly global::Crossdock.Rpc.IField<bool> _f1 = new global::Crossdock.Rpc.Req<bool>(global::Crossdock.Rpc.BooleanCodec.Instance);
+
+    private static readonly global::Crossdock.Rpc.IField<ulong> _f2 = new global::Crossdock.Rpc.Req<ulong>(global::Crossdock.Rpc.UInt64Codec.Instance);
+
+    private static readonly global::Crossdock.Rpc.IField<uint> _f3 = new global::Crossdock.Rpc.Req<uint>(global::Crossdock.Rpc.UInt32Codec.Instance);
+
+    public void WriteBody(global::Crossdock.Rpc.CxwWriter w, global::Crossdock.Registry.Contracts.Override v)
+    {
+        _f1.WriteField(w, 1, v.OutOfService);
+        _f2.WriteField(w, 2, v.Revision);
+        _f3.WriteField(w, 3, v.Node);
+    }
+
+    public global::Crossdock.Registry.Contracts.Override ReadBody(global::Crossdock.Rpc.CxwReader r)
+    {
+        var f1 = default(global::Crossdock.Rpc.Slot<bool>);
+        var f2 = default(global::Crossdock.Rpc.Slot<ulong>);
+        var f3 = default(global::Crossdock.Rpc.Slot<uint>);
+        while (r.NextField() is (var n, var wt))
+        {
+            switch (n)
+            {
+                case 1: _f1.ReadField(r, 1, wt, ref f1); break;
+                case 2: _f2.ReadField(r, 2, wt, ref f2); break;
+                case 3: _f3.ReadField(r, 3, wt, ref f3); break;
+                default: r.Skip(wt); break;
+            }
+        }
+
+        return new global::Crossdock.Registry.Contracts.Override(_f1.Finish(f1, 1), _f2.Finish(f2, 2), _f3.Finish(f3, 3));
+    }
+
+    public global::Crossdock.Rpc.JsonValue ToJson(global::Crossdock.Registry.Contracts.Override v)
+    {
+        var m = new global::System.Collections.Generic.List<global::System.Collections.Generic.KeyValuePair<string, global::Crossdock.Rpc.JsonValue>>();
+        if (_f1.ToJsonMember(v.OutOfService) is { } j1)
+        {
+            m.Add(new("out_of_service", j1));
+        }
+
+        if (_f2.ToJsonMember(v.Revision) is { } j2)
+        {
+            m.Add(new("revision", j2));
+        }
+
+        if (_f3.ToJsonMember(v.Node) is { } j3)
+        {
+            m.Add(new("node", j3));
+        }
+
+        return global::Crossdock.Rpc.JsonValue.Object(m);
+    }
+
+    public global::Crossdock.Registry.Contracts.Override ReadJson(global::Crossdock.Rpc.JsonValue v, int depth)
+    {
+        var m = global::Crossdock.Rpc.WireCodec.Members(v, ["out_of_service", "revision", "node"]);
+        return new global::Crossdock.Registry.Contracts.Override(_f1.ReadJsonMember(m[0], depth), _f2.ReadJsonMember(m[1], depth), _f3.ReadJsonMember(m[2], depth));
+    }
+}
+
+/// <summary>The cxw and JSON codec of Instance.</summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
+public sealed class InstanceCodec : global::Crossdock.Rpc.IRecordCodec<global::Crossdock.Registry.Contracts.Instance>
+{
+    public static readonly InstanceCodec Instance = new();
 
     private static readonly global::Crossdock.Rpc.IField<string> _f1 = new global::Crossdock.Rpc.Req<string>(global::Crossdock.Rpc.TextCodec.Instance);
 
     private static readonly global::Crossdock.Rpc.IField<string> _f2 = new global::Crossdock.Rpc.Req<string>(global::Crossdock.Rpc.TextCodec.Instance);
 
-    public void WriteBody(global::Crossdock.Rpc.CxwWriter w, global::Crossdock.Registry.Contracts.Item v)
+    private static readonly global::Crossdock.Rpc.IField<string> _f3 = new global::Crossdock.Rpc.Req<string>(global::Crossdock.Rpc.TextCodec.Instance);
+
+    private static readonly global::Crossdock.Rpc.IField<string> _f4 = new global::Crossdock.Rpc.Req<string>(global::Crossdock.Rpc.TextCodec.Instance);
+
+    private static readonly global::Crossdock.Rpc.IField<string> _f5 = new global::Crossdock.Rpc.Req<string>(global::Crossdock.Rpc.TextCodec.Instance);
+
+    private static readonly global::Crossdock.Rpc.IField<string> _f6 = new global::Crossdock.Rpc.Req<string>(global::Crossdock.Rpc.TextCodec.Instance);
+
+    private static readonly global::Crossdock.Rpc.IField<global::System.Guid> _f7 = new global::Crossdock.Rpc.Req<global::System.Guid>(global::Crossdock.Rpc.UuidCodec.Instance);
+
+    private static readonly global::Crossdock.Rpc.IField<ulong> _f8 = new global::Crossdock.Rpc.Req<ulong>(global::Crossdock.Rpc.UInt64Codec.Instance);
+
+    private static readonly global::Crossdock.Rpc.IField<global::Crossdock.Registry.Contracts.InstanceStatus> _f9 = new global::Crossdock.Rpc.Req<global::Crossdock.Registry.Contracts.InstanceStatus>(global::Crossdock.Registry.Contracts.Wire.InstanceStatusCodec.Instance);
+
+    private static readonly global::Crossdock.Rpc.IField<global::Crossdock.Registry.Contracts.Override?> _f10 = new global::Crossdock.Rpc.OptRef<global::Crossdock.Registry.Contracts.Override>(new global::Crossdock.Rpc.Rec<global::Crossdock.Registry.Contracts.Override>(global::Crossdock.Registry.Contracts.Wire.OverrideCodec.Instance));
+
+    public void WriteBody(global::Crossdock.Rpc.CxwWriter w, global::Crossdock.Registry.Contracts.Instance v)
     {
         _f1.WriteField(w, 1, v.Id);
-        _f2.WriteField(w, 2, v.Name);
+        _f2.WriteField(w, 2, v.ServiceName);
+        _f3.WriteField(w, 3, v.Address);
+        _f4.WriteField(w, 4, v.Zone);
+        _f5.WriteField(w, 5, v.Cell);
+        _f6.WriteField(w, 6, v.Build);
+        _f7.WriteField(w, 7, v.Incarnation);
+        _f8.WriteField(w, 8, v.Revision);
+        _f9.WriteField(w, 9, v.Status);
+        _f10.WriteField(w, 10, v.AdminOverride);
     }
 
-    public global::Crossdock.Registry.Contracts.Item ReadBody(global::Crossdock.Rpc.CxwReader r)
+    public global::Crossdock.Registry.Contracts.Instance ReadBody(global::Crossdock.Rpc.CxwReader r)
     {
         var f1 = default(global::Crossdock.Rpc.Slot<string>);
         var f2 = default(global::Crossdock.Rpc.Slot<string>);
+        var f3 = default(global::Crossdock.Rpc.Slot<string>);
+        var f4 = default(global::Crossdock.Rpc.Slot<string>);
+        var f5 = default(global::Crossdock.Rpc.Slot<string>);
+        var f6 = default(global::Crossdock.Rpc.Slot<string>);
+        var f7 = default(global::Crossdock.Rpc.Slot<global::System.Guid>);
+        var f8 = default(global::Crossdock.Rpc.Slot<ulong>);
+        var f9 = default(global::Crossdock.Rpc.Slot<global::Crossdock.Registry.Contracts.InstanceStatus>);
+        var f10 = default(global::Crossdock.Rpc.Slot<global::Crossdock.Registry.Contracts.Override?>);
+        while (r.NextField() is (var n, var wt))
+        {
+            switch (n)
+            {
+                case 1: _f1.ReadField(r, 1, wt, ref f1); break;
+                case 2: _f2.ReadField(r, 2, wt, ref f2); break;
+                case 3: _f3.ReadField(r, 3, wt, ref f3); break;
+                case 4: _f4.ReadField(r, 4, wt, ref f4); break;
+                case 5: _f5.ReadField(r, 5, wt, ref f5); break;
+                case 6: _f6.ReadField(r, 6, wt, ref f6); break;
+                case 7: _f7.ReadField(r, 7, wt, ref f7); break;
+                case 8: _f8.ReadField(r, 8, wt, ref f8); break;
+                case 9: _f9.ReadField(r, 9, wt, ref f9); break;
+                case 10: _f10.ReadField(r, 10, wt, ref f10); break;
+                default: r.Skip(wt); break;
+            }
+        }
+
+        return new global::Crossdock.Registry.Contracts.Instance(_f1.Finish(f1, 1), _f2.Finish(f2, 2), _f3.Finish(f3, 3), _f4.Finish(f4, 4), _f5.Finish(f5, 5), _f6.Finish(f6, 6), _f7.Finish(f7, 7), _f8.Finish(f8, 8), _f9.Finish(f9, 9), _f10.Finish(f10, 10));
+    }
+
+    public global::Crossdock.Rpc.JsonValue ToJson(global::Crossdock.Registry.Contracts.Instance v)
+    {
+        var m = new global::System.Collections.Generic.List<global::System.Collections.Generic.KeyValuePair<string, global::Crossdock.Rpc.JsonValue>>();
+        if (_f1.ToJsonMember(v.Id) is { } j1)
+        {
+            m.Add(new("id", j1));
+        }
+
+        if (_f2.ToJsonMember(v.ServiceName) is { } j2)
+        {
+            m.Add(new("service_name", j2));
+        }
+
+        if (_f3.ToJsonMember(v.Address) is { } j3)
+        {
+            m.Add(new("address", j3));
+        }
+
+        if (_f4.ToJsonMember(v.Zone) is { } j4)
+        {
+            m.Add(new("zone", j4));
+        }
+
+        if (_f5.ToJsonMember(v.Cell) is { } j5)
+        {
+            m.Add(new("cell", j5));
+        }
+
+        if (_f6.ToJsonMember(v.Build) is { } j6)
+        {
+            m.Add(new("build", j6));
+        }
+
+        if (_f7.ToJsonMember(v.Incarnation) is { } j7)
+        {
+            m.Add(new("incarnation", j7));
+        }
+
+        if (_f8.ToJsonMember(v.Revision) is { } j8)
+        {
+            m.Add(new("revision", j8));
+        }
+
+        if (_f9.ToJsonMember(v.Status) is { } j9)
+        {
+            m.Add(new("status", j9));
+        }
+
+        if (_f10.ToJsonMember(v.AdminOverride) is { } j10)
+        {
+            m.Add(new("admin_override", j10));
+        }
+
+        return global::Crossdock.Rpc.JsonValue.Object(m);
+    }
+
+    public global::Crossdock.Registry.Contracts.Instance ReadJson(global::Crossdock.Rpc.JsonValue v, int depth)
+    {
+        var m = global::Crossdock.Rpc.WireCodec.Members(v, ["id", "service_name", "address", "zone", "cell", "build", "incarnation", "revision", "status", "admin_override"]);
+        return new global::Crossdock.Registry.Contracts.Instance(_f1.ReadJsonMember(m[0], depth), _f2.ReadJsonMember(m[1], depth), _f3.ReadJsonMember(m[2], depth), _f4.ReadJsonMember(m[3], depth), _f5.ReadJsonMember(m[4], depth), _f6.ReadJsonMember(m[5], depth), _f7.ReadJsonMember(m[6], depth), _f8.ReadJsonMember(m[7], depth), _f9.ReadJsonMember(m[8], depth), _f10.ReadJsonMember(m[9], depth));
+    }
+}
+
+/// <summary>The cxw and JSON codec of Snapshot.</summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
+public sealed class SnapshotCodec : global::Crossdock.Rpc.IRecordCodec<global::Crossdock.Registry.Contracts.Snapshot>
+{
+    public static readonly SnapshotCodec Instance = new();
+
+    private static readonly global::Crossdock.Rpc.IField<global::System.Collections.Generic.IReadOnlyList<global::Crossdock.Registry.Contracts.Instance>> _f1 = new global::Crossdock.Rpc.ListField<global::Crossdock.Registry.Contracts.Instance>(new global::Crossdock.Rpc.Rec<global::Crossdock.Registry.Contracts.Instance>(global::Crossdock.Registry.Contracts.Wire.InstanceCodec.Instance));
+
+    private static readonly global::Crossdock.Rpc.IField<ulong> _f2 = new global::Crossdock.Rpc.Req<ulong>(global::Crossdock.Rpc.UInt64Codec.Instance);
+
+    public void WriteBody(global::Crossdock.Rpc.CxwWriter w, global::Crossdock.Registry.Contracts.Snapshot v)
+    {
+        _f1.WriteField(w, 1, v.Instances);
+        _f2.WriteField(w, 2, v.Digest);
+    }
+
+    public global::Crossdock.Registry.Contracts.Snapshot ReadBody(global::Crossdock.Rpc.CxwReader r)
+    {
+        var f1 = default(global::Crossdock.Rpc.Slot<global::System.Collections.Generic.IReadOnlyList<global::Crossdock.Registry.Contracts.Instance>>);
+        var f2 = default(global::Crossdock.Rpc.Slot<ulong>);
         while (r.NextField() is (var n, var wt))
         {
             switch (n)
@@ -38,120 +251,319 @@ public sealed class ItemCodec : global::Crossdock.Rpc.IRecordCodec<global::Cross
             }
         }
 
-        return new global::Crossdock.Registry.Contracts.Item(_f1.Finish(f1, 1), _f2.Finish(f2, 2));
+        return new global::Crossdock.Registry.Contracts.Snapshot(_f1.Finish(f1, 1), _f2.Finish(f2, 2));
     }
 
-    public global::Crossdock.Rpc.JsonValue ToJson(global::Crossdock.Registry.Contracts.Item v)
+    public global::Crossdock.Rpc.JsonValue ToJson(global::Crossdock.Registry.Contracts.Snapshot v)
     {
         var m = new global::System.Collections.Generic.List<global::System.Collections.Generic.KeyValuePair<string, global::Crossdock.Rpc.JsonValue>>();
-        if (_f1.ToJsonMember(v.Id) is { } j1)
+        if (_f1.ToJsonMember(v.Instances) is { } j1)
         {
-            m.Add(new("id", j1));
+            m.Add(new("instances", j1));
         }
 
-        if (_f2.ToJsonMember(v.Name) is { } j2)
+        if (_f2.ToJsonMember(v.Digest) is { } j2)
         {
-            m.Add(new("name", j2));
+            m.Add(new("digest", j2));
         }
 
         return global::Crossdock.Rpc.JsonValue.Object(m);
     }
 
-    public global::Crossdock.Registry.Contracts.Item ReadJson(global::Crossdock.Rpc.JsonValue v, int depth)
+    public global::Crossdock.Registry.Contracts.Snapshot ReadJson(global::Crossdock.Rpc.JsonValue v, int depth)
     {
-        var m = global::Crossdock.Rpc.WireCodec.Members(v, ["id", "name"]);
-        return new global::Crossdock.Registry.Contracts.Item(_f1.ReadJsonMember(m[0], depth), _f2.ReadJsonMember(m[1], depth));
+        var m = global::Crossdock.Rpc.WireCodec.Members(v, ["instances", "digest"]);
+        return new global::Crossdock.Registry.Contracts.Snapshot(_f1.ReadJsonMember(m[0], depth), _f2.ReadJsonMember(m[1], depth));
     }
 }
 
-/// <summary>The cxw and JSON codec of RegistryItemCreated.</summary>
+/// <summary>The cxw and JSON codec of Delta.</summary>
 [global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
-public sealed class RegistryItemCreatedCodec : global::Crossdock.Rpc.IRecordCodec<global::Crossdock.Registry.Contracts.RegistryItemCreated>
+public sealed class DeltaCodec : global::Crossdock.Rpc.IRecordCodec<global::Crossdock.Registry.Contracts.Delta>
 {
-    public static readonly RegistryItemCreatedCodec Instance = new();
+    public static readonly DeltaCodec Instance = new();
 
-    private static readonly global::Crossdock.Rpc.IField<global::Crossdock.Registry.Contracts.Item> _f1 = new global::Crossdock.Rpc.Req<global::Crossdock.Registry.Contracts.Item>(new global::Crossdock.Rpc.Rec<global::Crossdock.Registry.Contracts.Item>(global::Crossdock.Registry.Contracts.Wire.ItemCodec.Instance));
+    private static readonly global::Crossdock.Rpc.IField<global::System.Collections.Generic.IReadOnlyList<global::Crossdock.Registry.Contracts.Instance>> _f1 = new global::Crossdock.Rpc.ListField<global::Crossdock.Registry.Contracts.Instance>(new global::Crossdock.Rpc.Rec<global::Crossdock.Registry.Contracts.Instance>(global::Crossdock.Registry.Contracts.Wire.InstanceCodec.Instance));
 
-    public void WriteBody(global::Crossdock.Rpc.CxwWriter w, global::Crossdock.Registry.Contracts.RegistryItemCreated v)
+    private static readonly global::Crossdock.Rpc.IField<global::System.Collections.Generic.IReadOnlyList<string>> _f2 = new global::Crossdock.Rpc.ListField<string>(global::Crossdock.Rpc.TextCodec.Instance);
+
+    private static readonly global::Crossdock.Rpc.IField<ulong> _f3 = new global::Crossdock.Rpc.Req<ulong>(global::Crossdock.Rpc.UInt64Codec.Instance);
+
+    public void WriteBody(global::Crossdock.Rpc.CxwWriter w, global::Crossdock.Registry.Contracts.Delta v)
     {
-        _f1.WriteField(w, 1, v.Item);
+        _f1.WriteField(w, 1, v.Changed);
+        _f2.WriteField(w, 2, v.Removed);
+        _f3.WriteField(w, 3, v.Digest);
     }
 
-    public global::Crossdock.Registry.Contracts.RegistryItemCreated ReadBody(global::Crossdock.Rpc.CxwReader r)
+    public global::Crossdock.Registry.Contracts.Delta ReadBody(global::Crossdock.Rpc.CxwReader r)
     {
-        var f1 = default(global::Crossdock.Rpc.Slot<global::Crossdock.Registry.Contracts.Item>);
+        var f1 = default(global::Crossdock.Rpc.Slot<global::System.Collections.Generic.IReadOnlyList<global::Crossdock.Registry.Contracts.Instance>>);
+        var f2 = default(global::Crossdock.Rpc.Slot<global::System.Collections.Generic.IReadOnlyList<string>>);
+        var f3 = default(global::Crossdock.Rpc.Slot<ulong>);
         while (r.NextField() is (var n, var wt))
         {
             switch (n)
             {
                 case 1: _f1.ReadField(r, 1, wt, ref f1); break;
+                case 2: _f2.ReadField(r, 2, wt, ref f2); break;
+                case 3: _f3.ReadField(r, 3, wt, ref f3); break;
                 default: r.Skip(wt); break;
             }
         }
 
-        return new global::Crossdock.Registry.Contracts.RegistryItemCreated(_f1.Finish(f1, 1));
+        return new global::Crossdock.Registry.Contracts.Delta(_f1.Finish(f1, 1), _f2.Finish(f2, 2), _f3.Finish(f3, 3));
     }
 
-    public global::Crossdock.Rpc.JsonValue ToJson(global::Crossdock.Registry.Contracts.RegistryItemCreated v)
+    public global::Crossdock.Rpc.JsonValue ToJson(global::Crossdock.Registry.Contracts.Delta v)
     {
         var m = new global::System.Collections.Generic.List<global::System.Collections.Generic.KeyValuePair<string, global::Crossdock.Rpc.JsonValue>>();
-        if (_f1.ToJsonMember(v.Item) is { } j1)
+        if (_f1.ToJsonMember(v.Changed) is { } j1)
         {
-            m.Add(new("item", j1));
+            m.Add(new("changed", j1));
+        }
+
+        if (_f2.ToJsonMember(v.Removed) is { } j2)
+        {
+            m.Add(new("removed", j2));
+        }
+
+        if (_f3.ToJsonMember(v.Digest) is { } j3)
+        {
+            m.Add(new("digest", j3));
         }
 
         return global::Crossdock.Rpc.JsonValue.Object(m);
     }
 
-    public global::Crossdock.Registry.Contracts.RegistryItemCreated ReadJson(global::Crossdock.Rpc.JsonValue v, int depth)
+    public global::Crossdock.Registry.Contracts.Delta ReadJson(global::Crossdock.Rpc.JsonValue v, int depth)
     {
-        var m = global::Crossdock.Rpc.WireCodec.Members(v, ["item"]);
-        return new global::Crossdock.Registry.Contracts.RegistryItemCreated(_f1.ReadJsonMember(m[0], depth));
+        var m = global::Crossdock.Rpc.WireCodec.Members(v, ["changed", "removed", "digest"]);
+        return new global::Crossdock.Registry.Contracts.Delta(_f1.ReadJsonMember(m[0], depth), _f2.ReadJsonMember(m[1], depth), _f3.ReadJsonMember(m[2], depth));
     }
 }
 
-/// <summary>The numbers and names of <see cref="global::Crossdock.Registry.Contracts.ItemErrorCode"/>.</summary>
+/// <summary>The cxw and JSON codec of NodeStatus.</summary>
 [global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
-public static class ItemErrorCodeCodec
+public sealed class NodeStatusCodec : global::Crossdock.Rpc.IRecordCodec<global::Crossdock.Registry.Contracts.NodeStatus>
 {
-    public static readonly global::Crossdock.Rpc.EnumCodec<global::Crossdock.Registry.Contracts.ItemErrorCode> Instance = new(
-        (global::Crossdock.Registry.Contracts.ItemErrorCode.ItemNotFound, 1, "item_not_found"));
+    public static readonly NodeStatusCodec Instance = new();
+
+    private static readonly global::Crossdock.Rpc.IField<uint> _f1 = new global::Crossdock.Rpc.Req<uint>(global::Crossdock.Rpc.UInt32Codec.Instance);
+
+    private static readonly global::Crossdock.Rpc.IField<bool> _f2 = new global::Crossdock.Rpc.Req<bool>(global::Crossdock.Rpc.BooleanCodec.Instance);
+
+    private static readonly global::Crossdock.Rpc.IField<uint> _f3 = new global::Crossdock.Rpc.Req<uint>(global::Crossdock.Rpc.UInt32Codec.Instance);
+
+    private static readonly global::Crossdock.Rpc.IField<uint> _f4 = new global::Crossdock.Rpc.Req<uint>(global::Crossdock.Rpc.UInt32Codec.Instance);
+
+    private static readonly global::Crossdock.Rpc.IField<uint> _f5 = new global::Crossdock.Rpc.Req<uint>(global::Crossdock.Rpc.UInt32Codec.Instance);
+
+    private static readonly global::Crossdock.Rpc.IField<bool> _f6 = new global::Crossdock.Rpc.Req<bool>(global::Crossdock.Rpc.BooleanCodec.Instance);
+
+    public void WriteBody(global::Crossdock.Rpc.CxwWriter w, global::Crossdock.Registry.Contracts.NodeStatus v)
+    {
+        _f1.WriteField(w, 1, v.Node);
+        _f2.WriteField(w, 2, v.SelfPreservation);
+        _f3.WriteField(w, 3, v.Expected);
+        _f4.WriteField(w, 4, v.Threshold);
+        _f5.WriteField(w, 5, v.LastWindowRenewals);
+        _f6.WriteField(w, 6, v.Syncing);
+    }
+
+    public global::Crossdock.Registry.Contracts.NodeStatus ReadBody(global::Crossdock.Rpc.CxwReader r)
+    {
+        var f1 = default(global::Crossdock.Rpc.Slot<uint>);
+        var f2 = default(global::Crossdock.Rpc.Slot<bool>);
+        var f3 = default(global::Crossdock.Rpc.Slot<uint>);
+        var f4 = default(global::Crossdock.Rpc.Slot<uint>);
+        var f5 = default(global::Crossdock.Rpc.Slot<uint>);
+        var f6 = default(global::Crossdock.Rpc.Slot<bool>);
+        while (r.NextField() is (var n, var wt))
+        {
+            switch (n)
+            {
+                case 1: _f1.ReadField(r, 1, wt, ref f1); break;
+                case 2: _f2.ReadField(r, 2, wt, ref f2); break;
+                case 3: _f3.ReadField(r, 3, wt, ref f3); break;
+                case 4: _f4.ReadField(r, 4, wt, ref f4); break;
+                case 5: _f5.ReadField(r, 5, wt, ref f5); break;
+                case 6: _f6.ReadField(r, 6, wt, ref f6); break;
+                default: r.Skip(wt); break;
+            }
+        }
+
+        return new global::Crossdock.Registry.Contracts.NodeStatus(_f1.Finish(f1, 1), _f2.Finish(f2, 2), _f3.Finish(f3, 3), _f4.Finish(f4, 4), _f5.Finish(f5, 5), _f6.Finish(f6, 6));
+    }
+
+    public global::Crossdock.Rpc.JsonValue ToJson(global::Crossdock.Registry.Contracts.NodeStatus v)
+    {
+        var m = new global::System.Collections.Generic.List<global::System.Collections.Generic.KeyValuePair<string, global::Crossdock.Rpc.JsonValue>>();
+        if (_f1.ToJsonMember(v.Node) is { } j1)
+        {
+            m.Add(new("node", j1));
+        }
+
+        if (_f2.ToJsonMember(v.SelfPreservation) is { } j2)
+        {
+            m.Add(new("self_preservation", j2));
+        }
+
+        if (_f3.ToJsonMember(v.Expected) is { } j3)
+        {
+            m.Add(new("expected", j3));
+        }
+
+        if (_f4.ToJsonMember(v.Threshold) is { } j4)
+        {
+            m.Add(new("threshold", j4));
+        }
+
+        if (_f5.ToJsonMember(v.LastWindowRenewals) is { } j5)
+        {
+            m.Add(new("last_window_renewals", j5));
+        }
+
+        if (_f6.ToJsonMember(v.Syncing) is { } j6)
+        {
+            m.Add(new("syncing", j6));
+        }
+
+        return global::Crossdock.Rpc.JsonValue.Object(m);
+    }
+
+    public global::Crossdock.Registry.Contracts.NodeStatus ReadJson(global::Crossdock.Rpc.JsonValue v, int depth)
+    {
+        var m = global::Crossdock.Rpc.WireCodec.Members(v, ["node", "self_preservation", "expected", "threshold", "last_window_renewals", "syncing"]);
+        return new global::Crossdock.Registry.Contracts.NodeStatus(_f1.ReadJsonMember(m[0], depth), _f2.ReadJsonMember(m[1], depth), _f3.ReadJsonMember(m[2], depth), _f4.ReadJsonMember(m[3], depth), _f5.ReadJsonMember(m[4], depth), _f6.ReadJsonMember(m[5], depth));
+    }
 }
 
-/// <summary>The request record of <c>RegistryApi.get_item</c>: its parameters, numbered as declared.</summary>
+/// <summary>The numbers and names of <see cref="global::Crossdock.Registry.Contracts.RegistryErrorCode"/>.</summary>
 [global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
-public sealed record RegistryApiGetItemRequest(
-    string Id);
-
-/// <summary>The cxw and JSON codec of RegistryApiGetItemRequest.</summary>
-[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
-public sealed class RegistryApiGetItemRequestCodec : global::Crossdock.Rpc.IRecordCodec<global::Crossdock.Registry.Contracts.Wire.RegistryApiGetItemRequest>
+public static class RegistryErrorCodeCodec
 {
-    public static readonly RegistryApiGetItemRequestCodec Instance = new();
+    public static readonly global::Crossdock.Rpc.EnumCodec<global::Crossdock.Registry.Contracts.RegistryErrorCode> Instance = new(
+        (global::Crossdock.Registry.Contracts.RegistryErrorCode.NotFound, 1, "not_found"),
+        (global::Crossdock.Registry.Contracts.RegistryErrorCode.Superseded, 2, "superseded"),
+        (global::Crossdock.Registry.Contracts.RegistryErrorCode.Syncing, 3, "syncing"),
+        (global::Crossdock.Registry.Contracts.RegistryErrorCode.InvalidInstance, 4, "invalid_instance"));
+}
+
+/// <summary>The request record of <c>Registry.register</c>: its parameters, numbered as declared.</summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
+public sealed record RegistryRegisterRequest(
+    global::Crossdock.Registry.Contracts.Instance Instance,
+    bool Replicated);
+
+/// <summary>The cxw and JSON codec of RegistryRegisterRequest.</summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
+public sealed class RegistryRegisterRequestCodec : global::Crossdock.Rpc.IRecordCodec<global::Crossdock.Registry.Contracts.Wire.RegistryRegisterRequest>
+{
+    public static readonly RegistryRegisterRequestCodec Instance = new();
+
+    private static readonly global::Crossdock.Rpc.IField<global::Crossdock.Registry.Contracts.Instance> _f1 = new global::Crossdock.Rpc.Req<global::Crossdock.Registry.Contracts.Instance>(new global::Crossdock.Rpc.Rec<global::Crossdock.Registry.Contracts.Instance>(global::Crossdock.Registry.Contracts.Wire.InstanceCodec.Instance));
+
+    private static readonly global::Crossdock.Rpc.IField<bool> _f2 = new global::Crossdock.Rpc.Req<bool>(global::Crossdock.Rpc.BooleanCodec.Instance);
+
+    public void WriteBody(global::Crossdock.Rpc.CxwWriter w, global::Crossdock.Registry.Contracts.Wire.RegistryRegisterRequest v)
+    {
+        _f1.WriteField(w, 1, v.Instance);
+        _f2.WriteField(w, 2, v.Replicated);
+    }
+
+    public global::Crossdock.Registry.Contracts.Wire.RegistryRegisterRequest ReadBody(global::Crossdock.Rpc.CxwReader r)
+    {
+        var f1 = default(global::Crossdock.Rpc.Slot<global::Crossdock.Registry.Contracts.Instance>);
+        var f2 = default(global::Crossdock.Rpc.Slot<bool>);
+        while (r.NextField() is (var n, var wt))
+        {
+            switch (n)
+            {
+                case 1: _f1.ReadField(r, 1, wt, ref f1); break;
+                case 2: _f2.ReadField(r, 2, wt, ref f2); break;
+                default: r.Skip(wt); break;
+            }
+        }
+
+        return new global::Crossdock.Registry.Contracts.Wire.RegistryRegisterRequest(_f1.Finish(f1, 1), _f2.Finish(f2, 2));
+    }
+
+    public global::Crossdock.Rpc.JsonValue ToJson(global::Crossdock.Registry.Contracts.Wire.RegistryRegisterRequest v)
+    {
+        var m = new global::System.Collections.Generic.List<global::System.Collections.Generic.KeyValuePair<string, global::Crossdock.Rpc.JsonValue>>();
+        if (_f1.ToJsonMember(v.Instance) is { } j1)
+        {
+            m.Add(new("instance", j1));
+        }
+
+        if (_f2.ToJsonMember(v.Replicated) is { } j2)
+        {
+            m.Add(new("replicated", j2));
+        }
+
+        return global::Crossdock.Rpc.JsonValue.Object(m);
+    }
+
+    public global::Crossdock.Registry.Contracts.Wire.RegistryRegisterRequest ReadJson(global::Crossdock.Rpc.JsonValue v, int depth)
+    {
+        var m = global::Crossdock.Rpc.WireCodec.Members(v, ["instance", "replicated"]);
+        return new global::Crossdock.Registry.Contracts.Wire.RegistryRegisterRequest(_f1.ReadJsonMember(m[0], depth), _f2.ReadJsonMember(m[1], depth));
+    }
+}
+
+/// <summary>The request record of <c>Registry.renew</c>: its parameters, numbered as declared.</summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
+public sealed record RegistryRenewRequest(
+    string Id,
+    global::System.Guid Incarnation,
+    ulong Revision,
+    bool Replicated);
+
+/// <summary>The cxw and JSON codec of RegistryRenewRequest.</summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
+public sealed class RegistryRenewRequestCodec : global::Crossdock.Rpc.IRecordCodec<global::Crossdock.Registry.Contracts.Wire.RegistryRenewRequest>
+{
+    public static readonly RegistryRenewRequestCodec Instance = new();
 
     private static readonly global::Crossdock.Rpc.IField<string> _f1 = new global::Crossdock.Rpc.Req<string>(global::Crossdock.Rpc.TextCodec.Instance);
 
-    public void WriteBody(global::Crossdock.Rpc.CxwWriter w, global::Crossdock.Registry.Contracts.Wire.RegistryApiGetItemRequest v)
+    private static readonly global::Crossdock.Rpc.IField<global::System.Guid> _f2 = new global::Crossdock.Rpc.Req<global::System.Guid>(global::Crossdock.Rpc.UuidCodec.Instance);
+
+    private static readonly global::Crossdock.Rpc.IField<ulong> _f3 = new global::Crossdock.Rpc.Req<ulong>(global::Crossdock.Rpc.UInt64Codec.Instance);
+
+    private static readonly global::Crossdock.Rpc.IField<bool> _f4 = new global::Crossdock.Rpc.Req<bool>(global::Crossdock.Rpc.BooleanCodec.Instance);
+
+    public void WriteBody(global::Crossdock.Rpc.CxwWriter w, global::Crossdock.Registry.Contracts.Wire.RegistryRenewRequest v)
     {
         _f1.WriteField(w, 1, v.Id);
+        _f2.WriteField(w, 2, v.Incarnation);
+        _f3.WriteField(w, 3, v.Revision);
+        _f4.WriteField(w, 4, v.Replicated);
     }
 
-    public global::Crossdock.Registry.Contracts.Wire.RegistryApiGetItemRequest ReadBody(global::Crossdock.Rpc.CxwReader r)
+    public global::Crossdock.Registry.Contracts.Wire.RegistryRenewRequest ReadBody(global::Crossdock.Rpc.CxwReader r)
     {
         var f1 = default(global::Crossdock.Rpc.Slot<string>);
+        var f2 = default(global::Crossdock.Rpc.Slot<global::System.Guid>);
+        var f3 = default(global::Crossdock.Rpc.Slot<ulong>);
+        var f4 = default(global::Crossdock.Rpc.Slot<bool>);
         while (r.NextField() is (var n, var wt))
         {
             switch (n)
             {
                 case 1: _f1.ReadField(r, 1, wt, ref f1); break;
+                case 2: _f2.ReadField(r, 2, wt, ref f2); break;
+                case 3: _f3.ReadField(r, 3, wt, ref f3); break;
+                case 4: _f4.ReadField(r, 4, wt, ref f4); break;
                 default: r.Skip(wt); break;
             }
         }
 
-        return new global::Crossdock.Registry.Contracts.Wire.RegistryApiGetItemRequest(_f1.Finish(f1, 1));
+        return new global::Crossdock.Registry.Contracts.Wire.RegistryRenewRequest(_f1.Finish(f1, 1), _f2.Finish(f2, 2), _f3.Finish(f3, 3), _f4.Finish(f4, 4));
     }
 
-    public global::Crossdock.Rpc.JsonValue ToJson(global::Crossdock.Registry.Contracts.Wire.RegistryApiGetItemRequest v)
+    public global::Crossdock.Rpc.JsonValue ToJson(global::Crossdock.Registry.Contracts.Wire.RegistryRenewRequest v)
     {
         var m = new global::System.Collections.Generic.List<global::System.Collections.Generic.KeyValuePair<string, global::Crossdock.Rpc.JsonValue>>();
         if (_f1.ToJsonMember(v.Id) is { } j1)
@@ -159,90 +571,538 @@ public sealed class RegistryApiGetItemRequestCodec : global::Crossdock.Rpc.IReco
             m.Add(new("id", j1));
         }
 
+        if (_f2.ToJsonMember(v.Incarnation) is { } j2)
+        {
+            m.Add(new("incarnation", j2));
+        }
+
+        if (_f3.ToJsonMember(v.Revision) is { } j3)
+        {
+            m.Add(new("revision", j3));
+        }
+
+        if (_f4.ToJsonMember(v.Replicated) is { } j4)
+        {
+            m.Add(new("replicated", j4));
+        }
+
         return global::Crossdock.Rpc.JsonValue.Object(m);
     }
 
-    public global::Crossdock.Registry.Contracts.Wire.RegistryApiGetItemRequest ReadJson(global::Crossdock.Rpc.JsonValue v, int depth)
+    public global::Crossdock.Registry.Contracts.Wire.RegistryRenewRequest ReadJson(global::Crossdock.Rpc.JsonValue v, int depth)
     {
-        var m = global::Crossdock.Rpc.WireCodec.Members(v, ["id"]);
-        return new global::Crossdock.Registry.Contracts.Wire.RegistryApiGetItemRequest(_f1.ReadJsonMember(m[0], depth));
+        var m = global::Crossdock.Rpc.WireCodec.Members(v, ["id", "incarnation", "revision", "replicated"]);
+        return new global::Crossdock.Registry.Contracts.Wire.RegistryRenewRequest(_f1.ReadJsonMember(m[0], depth), _f2.ReadJsonMember(m[1], depth), _f3.ReadJsonMember(m[2], depth), _f4.ReadJsonMember(m[3], depth));
     }
 }
 
-/// <summary>The reply codecs of service <c>RegistryApi</c>.</summary>
+/// <summary>The request record of <c>Registry.cancel</c>: its parameters, numbered as declared.</summary>
 [global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
-internal static class RegistryApiReplies
-{
-    public static readonly global::Crossdock.Rpc.ResultReply<global::Crossdock.Registry.Contracts.Item, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.ItemErrorCode>> GetItemReply = new(new global::Crossdock.Rpc.Req<global::Crossdock.Registry.Contracts.Item>(new global::Crossdock.Rpc.Rec<global::Crossdock.Registry.Contracts.Item>(global::Crossdock.Registry.Contracts.Wire.ItemCodec.Instance)), new global::Crossdock.Rpc.Rec<global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.ItemErrorCode>>(new global::Crossdock.Kernel.Wire.ErrorCodec<global::Crossdock.Registry.Contracts.ItemErrorCode>(new global::Crossdock.Rpc.PlainArg<global::Crossdock.Registry.Contracts.ItemErrorCode>(global::Crossdock.Registry.Contracts.Wire.ItemErrorCodeCodec.Instance))));
-}
+public sealed record RegistryCancelRequest(
+    string Id,
+    global::System.Guid Incarnation,
+    bool Replicated);
 
-/// <summary>A typed client of service <c>RegistryApi</c>, over any <see cref="global::Crossdock.Rpc.IRpcChannel"/>. The deadline and metadata of each call come from <see cref="global::Crossdock.Rpc.RpcScope.Current"/>.</summary>
+/// <summary>The cxw and JSON codec of RegistryCancelRequest.</summary>
 [global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
-public sealed class RegistryApiClient(global::Crossdock.Rpc.IRpcChannel channel) : global::Crossdock.Registry.Contracts.IRegistryApi
+public sealed class RegistryCancelRequestCodec : global::Crossdock.Rpc.IRecordCodec<global::Crossdock.Registry.Contracts.Wire.RegistryCancelRequest>
 {
-    public async global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<global::Crossdock.Registry.Contracts.Item, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.ItemErrorCode>>> GetItemAsync(string id, global::System.Threading.CancellationToken cancellationToken = default)
+    public static readonly RegistryCancelRequestCodec Instance = new();
+
+    private static readonly global::Crossdock.Rpc.IField<string> _f1 = new global::Crossdock.Rpc.Req<string>(global::Crossdock.Rpc.TextCodec.Instance);
+
+    private static readonly global::Crossdock.Rpc.IField<global::System.Guid> _f2 = new global::Crossdock.Rpc.Req<global::System.Guid>(global::Crossdock.Rpc.UuidCodec.Instance);
+
+    private static readonly global::Crossdock.Rpc.IField<bool> _f3 = new global::Crossdock.Rpc.Req<bool>(global::Crossdock.Rpc.BooleanCodec.Instance);
+
+    public void WriteBody(global::Crossdock.Rpc.CxwWriter w, global::Crossdock.Registry.Contracts.Wire.RegistryCancelRequest v)
     {
-        var q = new global::Crossdock.Registry.Contracts.Wire.RegistryApiGetItemRequest(id);
-        var r = await global::Crossdock.Rpc.RpcCalls.UnaryAsync(channel, new global::Crossdock.Rpc.CallStart("/registry.RegistryApi/get_item"), global::Crossdock.Registry.Contracts.Wire.RegistryApiGetItemRequestCodec.Instance, q, RegistryApiReplies.GetItemReply, cancellationToken).ConfigureAwait(false);
-        return r.IsError ? global::Crossdock.Kernel.Result<global::Crossdock.Registry.Contracts.Item, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.ItemErrorCode>>.Failure(r.Error) : global::Crossdock.Kernel.Result<global::Crossdock.Registry.Contracts.Item, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.ItemErrorCode>>.Success(r.Value);
+        _f1.WriteField(w, 1, v.Id);
+        _f2.WriteField(w, 2, v.Incarnation);
+        _f3.WriteField(w, 3, v.Replicated);
+    }
+
+    public global::Crossdock.Registry.Contracts.Wire.RegistryCancelRequest ReadBody(global::Crossdock.Rpc.CxwReader r)
+    {
+        var f1 = default(global::Crossdock.Rpc.Slot<string>);
+        var f2 = default(global::Crossdock.Rpc.Slot<global::System.Guid>);
+        var f3 = default(global::Crossdock.Rpc.Slot<bool>);
+        while (r.NextField() is (var n, var wt))
+        {
+            switch (n)
+            {
+                case 1: _f1.ReadField(r, 1, wt, ref f1); break;
+                case 2: _f2.ReadField(r, 2, wt, ref f2); break;
+                case 3: _f3.ReadField(r, 3, wt, ref f3); break;
+                default: r.Skip(wt); break;
+            }
+        }
+
+        return new global::Crossdock.Registry.Contracts.Wire.RegistryCancelRequest(_f1.Finish(f1, 1), _f2.Finish(f2, 2), _f3.Finish(f3, 3));
+    }
+
+    public global::Crossdock.Rpc.JsonValue ToJson(global::Crossdock.Registry.Contracts.Wire.RegistryCancelRequest v)
+    {
+        var m = new global::System.Collections.Generic.List<global::System.Collections.Generic.KeyValuePair<string, global::Crossdock.Rpc.JsonValue>>();
+        if (_f1.ToJsonMember(v.Id) is { } j1)
+        {
+            m.Add(new("id", j1));
+        }
+
+        if (_f2.ToJsonMember(v.Incarnation) is { } j2)
+        {
+            m.Add(new("incarnation", j2));
+        }
+
+        if (_f3.ToJsonMember(v.Replicated) is { } j3)
+        {
+            m.Add(new("replicated", j3));
+        }
+
+        return global::Crossdock.Rpc.JsonValue.Object(m);
+    }
+
+    public global::Crossdock.Registry.Contracts.Wire.RegistryCancelRequest ReadJson(global::Crossdock.Rpc.JsonValue v, int depth)
+    {
+        var m = global::Crossdock.Rpc.WireCodec.Members(v, ["id", "incarnation", "replicated"]);
+        return new global::Crossdock.Registry.Contracts.Wire.RegistryCancelRequest(_f1.ReadJsonMember(m[0], depth), _f2.ReadJsonMember(m[1], depth), _f3.ReadJsonMember(m[2], depth));
     }
 }
 
-/// <summary>The in-process adapter of service <c>RegistryApi</c> (ARCH 8): calls the implementation directly, and runs what a remote call runs around it: the cancellation and minimum budget checks, strict mode's call count and cxw round trip, the metadata a remote server would read and the deadline.</summary>
+/// <summary>The request record of <c>Registry.set_override</c>: its parameters, numbered as declared.</summary>
 [global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
-public sealed class RegistryApiLocal : global::Crossdock.Registry.Contracts.IRegistryApi
+public sealed record RegistrySetOverrideRequest(
+    string Id,
+    bool OutOfService,
+    global::Crossdock.Registry.Contracts.Override? Stamp,
+    bool Replicated);
+
+/// <summary>The cxw and JSON codec of RegistrySetOverrideRequest.</summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
+public sealed class RegistrySetOverrideRequestCodec : global::Crossdock.Rpc.IRecordCodec<global::Crossdock.Registry.Contracts.Wire.RegistrySetOverrideRequest>
 {
-    private readonly global::Crossdock.Rpc.RpcLocalTarget<global::Crossdock.Registry.Contracts.IRegistryApi> _target;
+    public static readonly RegistrySetOverrideRequestCodec Instance = new();
+
+    private static readonly global::Crossdock.Rpc.IField<string> _f1 = new global::Crossdock.Rpc.Req<string>(global::Crossdock.Rpc.TextCodec.Instance);
+
+    private static readonly global::Crossdock.Rpc.IField<bool> _f2 = new global::Crossdock.Rpc.Req<bool>(global::Crossdock.Rpc.BooleanCodec.Instance);
+
+    private static readonly global::Crossdock.Rpc.IField<global::Crossdock.Registry.Contracts.Override?> _f3 = new global::Crossdock.Rpc.OptRef<global::Crossdock.Registry.Contracts.Override>(new global::Crossdock.Rpc.Rec<global::Crossdock.Registry.Contracts.Override>(global::Crossdock.Registry.Contracts.Wire.OverrideCodec.Instance));
+
+    private static readonly global::Crossdock.Rpc.IField<bool> _f4 = new global::Crossdock.Rpc.Req<bool>(global::Crossdock.Rpc.BooleanCodec.Instance);
+
+    public void WriteBody(global::Crossdock.Rpc.CxwWriter w, global::Crossdock.Registry.Contracts.Wire.RegistrySetOverrideRequest v)
+    {
+        _f1.WriteField(w, 1, v.Id);
+        _f2.WriteField(w, 2, v.OutOfService);
+        _f3.WriteField(w, 3, v.Stamp);
+        _f4.WriteField(w, 4, v.Replicated);
+    }
+
+    public global::Crossdock.Registry.Contracts.Wire.RegistrySetOverrideRequest ReadBody(global::Crossdock.Rpc.CxwReader r)
+    {
+        var f1 = default(global::Crossdock.Rpc.Slot<string>);
+        var f2 = default(global::Crossdock.Rpc.Slot<bool>);
+        var f3 = default(global::Crossdock.Rpc.Slot<global::Crossdock.Registry.Contracts.Override?>);
+        var f4 = default(global::Crossdock.Rpc.Slot<bool>);
+        while (r.NextField() is (var n, var wt))
+        {
+            switch (n)
+            {
+                case 1: _f1.ReadField(r, 1, wt, ref f1); break;
+                case 2: _f2.ReadField(r, 2, wt, ref f2); break;
+                case 3: _f3.ReadField(r, 3, wt, ref f3); break;
+                case 4: _f4.ReadField(r, 4, wt, ref f4); break;
+                default: r.Skip(wt); break;
+            }
+        }
+
+        return new global::Crossdock.Registry.Contracts.Wire.RegistrySetOverrideRequest(_f1.Finish(f1, 1), _f2.Finish(f2, 2), _f3.Finish(f3, 3), _f4.Finish(f4, 4));
+    }
+
+    public global::Crossdock.Rpc.JsonValue ToJson(global::Crossdock.Registry.Contracts.Wire.RegistrySetOverrideRequest v)
+    {
+        var m = new global::System.Collections.Generic.List<global::System.Collections.Generic.KeyValuePair<string, global::Crossdock.Rpc.JsonValue>>();
+        if (_f1.ToJsonMember(v.Id) is { } j1)
+        {
+            m.Add(new("id", j1));
+        }
+
+        if (_f2.ToJsonMember(v.OutOfService) is { } j2)
+        {
+            m.Add(new("out_of_service", j2));
+        }
+
+        if (_f3.ToJsonMember(v.Stamp) is { } j3)
+        {
+            m.Add(new("stamp", j3));
+        }
+
+        if (_f4.ToJsonMember(v.Replicated) is { } j4)
+        {
+            m.Add(new("replicated", j4));
+        }
+
+        return global::Crossdock.Rpc.JsonValue.Object(m);
+    }
+
+    public global::Crossdock.Registry.Contracts.Wire.RegistrySetOverrideRequest ReadJson(global::Crossdock.Rpc.JsonValue v, int depth)
+    {
+        var m = global::Crossdock.Rpc.WireCodec.Members(v, ["id", "out_of_service", "stamp", "replicated"]);
+        return new global::Crossdock.Registry.Contracts.Wire.RegistrySetOverrideRequest(_f1.ReadJsonMember(m[0], depth), _f2.ReadJsonMember(m[1], depth), _f3.ReadJsonMember(m[2], depth), _f4.ReadJsonMember(m[3], depth));
+    }
+}
+
+/// <summary>The request record of <c>Registry.fetch_full</c>: its parameters, numbered as declared.</summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
+public sealed record RegistryFetchFullRequest();
+
+/// <summary>The cxw and JSON codec of RegistryFetchFullRequest.</summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
+public sealed class RegistryFetchFullRequestCodec : global::Crossdock.Rpc.IRecordCodec<global::Crossdock.Registry.Contracts.Wire.RegistryFetchFullRequest>
+{
+    public static readonly RegistryFetchFullRequestCodec Instance = new();
+
+    public void WriteBody(global::Crossdock.Rpc.CxwWriter w, global::Crossdock.Registry.Contracts.Wire.RegistryFetchFullRequest v)
+    {
+    }
+
+    public global::Crossdock.Registry.Contracts.Wire.RegistryFetchFullRequest ReadBody(global::Crossdock.Rpc.CxwReader r)
+    {
+        while (r.NextField() is (_, var wt))
+        {
+            r.Skip(wt);
+        }
+
+        return new global::Crossdock.Registry.Contracts.Wire.RegistryFetchFullRequest();
+    }
+
+    public global::Crossdock.Rpc.JsonValue ToJson(global::Crossdock.Registry.Contracts.Wire.RegistryFetchFullRequest v)
+    {
+        var m = new global::System.Collections.Generic.List<global::System.Collections.Generic.KeyValuePair<string, global::Crossdock.Rpc.JsonValue>>();
+        return global::Crossdock.Rpc.JsonValue.Object(m);
+    }
+
+    public global::Crossdock.Registry.Contracts.Wire.RegistryFetchFullRequest ReadJson(global::Crossdock.Rpc.JsonValue v, int depth)
+    {
+        var m = global::Crossdock.Rpc.WireCodec.Members(v, []);
+        _ = (m, depth);
+        return new global::Crossdock.Registry.Contracts.Wire.RegistryFetchFullRequest();
+    }
+}
+
+/// <summary>The request record of <c>Registry.fetch_delta</c>: its parameters, numbered as declared.</summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
+public sealed record RegistryFetchDeltaRequest();
+
+/// <summary>The cxw and JSON codec of RegistryFetchDeltaRequest.</summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
+public sealed class RegistryFetchDeltaRequestCodec : global::Crossdock.Rpc.IRecordCodec<global::Crossdock.Registry.Contracts.Wire.RegistryFetchDeltaRequest>
+{
+    public static readonly RegistryFetchDeltaRequestCodec Instance = new();
+
+    public void WriteBody(global::Crossdock.Rpc.CxwWriter w, global::Crossdock.Registry.Contracts.Wire.RegistryFetchDeltaRequest v)
+    {
+    }
+
+    public global::Crossdock.Registry.Contracts.Wire.RegistryFetchDeltaRequest ReadBody(global::Crossdock.Rpc.CxwReader r)
+    {
+        while (r.NextField() is (_, var wt))
+        {
+            r.Skip(wt);
+        }
+
+        return new global::Crossdock.Registry.Contracts.Wire.RegistryFetchDeltaRequest();
+    }
+
+    public global::Crossdock.Rpc.JsonValue ToJson(global::Crossdock.Registry.Contracts.Wire.RegistryFetchDeltaRequest v)
+    {
+        var m = new global::System.Collections.Generic.List<global::System.Collections.Generic.KeyValuePair<string, global::Crossdock.Rpc.JsonValue>>();
+        return global::Crossdock.Rpc.JsonValue.Object(m);
+    }
+
+    public global::Crossdock.Registry.Contracts.Wire.RegistryFetchDeltaRequest ReadJson(global::Crossdock.Rpc.JsonValue v, int depth)
+    {
+        var m = global::Crossdock.Rpc.WireCodec.Members(v, []);
+        _ = (m, depth);
+        return new global::Crossdock.Registry.Contracts.Wire.RegistryFetchDeltaRequest();
+    }
+}
+
+/// <summary>The request record of <c>Registry.node_status</c>: its parameters, numbered as declared.</summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
+public sealed record RegistryNodeStatusRequest();
+
+/// <summary>The cxw and JSON codec of RegistryNodeStatusRequest.</summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
+public sealed class RegistryNodeStatusRequestCodec : global::Crossdock.Rpc.IRecordCodec<global::Crossdock.Registry.Contracts.Wire.RegistryNodeStatusRequest>
+{
+    public static readonly RegistryNodeStatusRequestCodec Instance = new();
+
+    public void WriteBody(global::Crossdock.Rpc.CxwWriter w, global::Crossdock.Registry.Contracts.Wire.RegistryNodeStatusRequest v)
+    {
+    }
+
+    public global::Crossdock.Registry.Contracts.Wire.RegistryNodeStatusRequest ReadBody(global::Crossdock.Rpc.CxwReader r)
+    {
+        while (r.NextField() is (_, var wt))
+        {
+            r.Skip(wt);
+        }
+
+        return new global::Crossdock.Registry.Contracts.Wire.RegistryNodeStatusRequest();
+    }
+
+    public global::Crossdock.Rpc.JsonValue ToJson(global::Crossdock.Registry.Contracts.Wire.RegistryNodeStatusRequest v)
+    {
+        var m = new global::System.Collections.Generic.List<global::System.Collections.Generic.KeyValuePair<string, global::Crossdock.Rpc.JsonValue>>();
+        return global::Crossdock.Rpc.JsonValue.Object(m);
+    }
+
+    public global::Crossdock.Registry.Contracts.Wire.RegistryNodeStatusRequest ReadJson(global::Crossdock.Rpc.JsonValue v, int depth)
+    {
+        var m = global::Crossdock.Rpc.WireCodec.Members(v, []);
+        _ = (m, depth);
+        return new global::Crossdock.Registry.Contracts.Wire.RegistryNodeStatusRequest();
+    }
+}
+
+/// <summary>The reply codecs of service <c>Registry</c>.</summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
+internal static class RegistryReplies
+{
+    public static readonly global::Crossdock.Rpc.ResultReply<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>> RegisterReply = new(new global::Crossdock.Rpc.Req<bool>(global::Crossdock.Rpc.BooleanCodec.Instance), new global::Crossdock.Rpc.Rec<global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>(new global::Crossdock.Kernel.Wire.ErrorCodec<global::Crossdock.Registry.Contracts.RegistryErrorCode>(new global::Crossdock.Rpc.PlainArg<global::Crossdock.Registry.Contracts.RegistryErrorCode>(global::Crossdock.Registry.Contracts.Wire.RegistryErrorCodeCodec.Instance))));
+
+    public static readonly global::Crossdock.Rpc.ResultReply<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>> RenewReply = new(new global::Crossdock.Rpc.Req<bool>(global::Crossdock.Rpc.BooleanCodec.Instance), new global::Crossdock.Rpc.Rec<global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>(new global::Crossdock.Kernel.Wire.ErrorCodec<global::Crossdock.Registry.Contracts.RegistryErrorCode>(new global::Crossdock.Rpc.PlainArg<global::Crossdock.Registry.Contracts.RegistryErrorCode>(global::Crossdock.Registry.Contracts.Wire.RegistryErrorCodeCodec.Instance))));
+
+    public static readonly global::Crossdock.Rpc.ResultReply<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>> CancelReply = new(new global::Crossdock.Rpc.Req<bool>(global::Crossdock.Rpc.BooleanCodec.Instance), new global::Crossdock.Rpc.Rec<global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>(new global::Crossdock.Kernel.Wire.ErrorCodec<global::Crossdock.Registry.Contracts.RegistryErrorCode>(new global::Crossdock.Rpc.PlainArg<global::Crossdock.Registry.Contracts.RegistryErrorCode>(global::Crossdock.Registry.Contracts.Wire.RegistryErrorCodeCodec.Instance))));
+
+    public static readonly global::Crossdock.Rpc.ResultReply<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>> SetOverrideReply = new(new global::Crossdock.Rpc.Req<bool>(global::Crossdock.Rpc.BooleanCodec.Instance), new global::Crossdock.Rpc.Rec<global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>(new global::Crossdock.Kernel.Wire.ErrorCodec<global::Crossdock.Registry.Contracts.RegistryErrorCode>(new global::Crossdock.Rpc.PlainArg<global::Crossdock.Registry.Contracts.RegistryErrorCode>(global::Crossdock.Registry.Contracts.Wire.RegistryErrorCodeCodec.Instance))));
+
+    public static readonly global::Crossdock.Rpc.ResultReply<global::Crossdock.Registry.Contracts.Snapshot, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>> FetchFullReply = new(new global::Crossdock.Rpc.Req<global::Crossdock.Registry.Contracts.Snapshot>(new global::Crossdock.Rpc.Rec<global::Crossdock.Registry.Contracts.Snapshot>(global::Crossdock.Registry.Contracts.Wire.SnapshotCodec.Instance)), new global::Crossdock.Rpc.Rec<global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>(new global::Crossdock.Kernel.Wire.ErrorCodec<global::Crossdock.Registry.Contracts.RegistryErrorCode>(new global::Crossdock.Rpc.PlainArg<global::Crossdock.Registry.Contracts.RegistryErrorCode>(global::Crossdock.Registry.Contracts.Wire.RegistryErrorCodeCodec.Instance))));
+
+    public static readonly global::Crossdock.Rpc.ResultReply<global::Crossdock.Registry.Contracts.Delta, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>> FetchDeltaReply = new(new global::Crossdock.Rpc.Req<global::Crossdock.Registry.Contracts.Delta>(new global::Crossdock.Rpc.Rec<global::Crossdock.Registry.Contracts.Delta>(global::Crossdock.Registry.Contracts.Wire.DeltaCodec.Instance)), new global::Crossdock.Rpc.Rec<global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>(new global::Crossdock.Kernel.Wire.ErrorCodec<global::Crossdock.Registry.Contracts.RegistryErrorCode>(new global::Crossdock.Rpc.PlainArg<global::Crossdock.Registry.Contracts.RegistryErrorCode>(global::Crossdock.Registry.Contracts.Wire.RegistryErrorCodeCodec.Instance))));
+
+    public static readonly global::Crossdock.Rpc.ValueReply<global::Crossdock.Registry.Contracts.NodeStatus> NodeStatusReply = new(new global::Crossdock.Rpc.Req<global::Crossdock.Registry.Contracts.NodeStatus>(new global::Crossdock.Rpc.Rec<global::Crossdock.Registry.Contracts.NodeStatus>(global::Crossdock.Registry.Contracts.Wire.NodeStatusCodec.Instance)));
+}
+
+/// <summary>A typed client of service <c>Registry</c>, over any <see cref="global::Crossdock.Rpc.IRpcChannel"/>. The deadline and metadata of each call come from <see cref="global::Crossdock.Rpc.RpcScope.Current"/>.</summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
+public sealed class RegistryClient(global::Crossdock.Rpc.IRpcChannel channel) : global::Crossdock.Registry.Contracts.IRegistry
+{
+    public async global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>> RegisterAsync(global::Crossdock.Registry.Contracts.Instance instance, bool replicated, global::System.Threading.CancellationToken cancellationToken = default)
+    {
+        var q = new global::Crossdock.Registry.Contracts.Wire.RegistryRegisterRequest(instance, replicated);
+        var r = await global::Crossdock.Rpc.RpcCalls.UnaryAsync(channel, new global::Crossdock.Rpc.CallStart("/registry.Registry/register"), global::Crossdock.Registry.Contracts.Wire.RegistryRegisterRequestCodec.Instance, q, RegistryReplies.RegisterReply, cancellationToken).ConfigureAwait(false);
+        return r.IsError ? global::Crossdock.Kernel.Result<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Failure(r.Error) : global::Crossdock.Kernel.Result<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Success(r.Value);
+    }
+
+    public async global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>> RenewAsync(string id, global::System.Guid incarnation, ulong revision, bool replicated, global::System.Threading.CancellationToken cancellationToken = default)
+    {
+        var q = new global::Crossdock.Registry.Contracts.Wire.RegistryRenewRequest(id, incarnation, revision, replicated);
+        var r = await global::Crossdock.Rpc.RpcCalls.UnaryAsync(channel, new global::Crossdock.Rpc.CallStart("/registry.Registry/renew"), global::Crossdock.Registry.Contracts.Wire.RegistryRenewRequestCodec.Instance, q, RegistryReplies.RenewReply, cancellationToken).ConfigureAwait(false);
+        return r.IsError ? global::Crossdock.Kernel.Result<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Failure(r.Error) : global::Crossdock.Kernel.Result<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Success(r.Value);
+    }
+
+    public async global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>> CancelAsync(string id, global::System.Guid incarnation, bool replicated, global::System.Threading.CancellationToken cancellationToken = default)
+    {
+        var q = new global::Crossdock.Registry.Contracts.Wire.RegistryCancelRequest(id, incarnation, replicated);
+        var r = await global::Crossdock.Rpc.RpcCalls.UnaryAsync(channel, new global::Crossdock.Rpc.CallStart("/registry.Registry/cancel"), global::Crossdock.Registry.Contracts.Wire.RegistryCancelRequestCodec.Instance, q, RegistryReplies.CancelReply, cancellationToken).ConfigureAwait(false);
+        return r.IsError ? global::Crossdock.Kernel.Result<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Failure(r.Error) : global::Crossdock.Kernel.Result<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Success(r.Value);
+    }
+
+    public async global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>> SetOverrideAsync(string id, bool outOfService, global::Crossdock.Registry.Contracts.Override? stamp, bool replicated, global::System.Threading.CancellationToken cancellationToken = default)
+    {
+        var q = new global::Crossdock.Registry.Contracts.Wire.RegistrySetOverrideRequest(id, outOfService, stamp, replicated);
+        var r = await global::Crossdock.Rpc.RpcCalls.UnaryAsync(channel, new global::Crossdock.Rpc.CallStart("/registry.Registry/set_override"), global::Crossdock.Registry.Contracts.Wire.RegistrySetOverrideRequestCodec.Instance, q, RegistryReplies.SetOverrideReply, cancellationToken).ConfigureAwait(false);
+        return r.IsError ? global::Crossdock.Kernel.Result<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Failure(r.Error) : global::Crossdock.Kernel.Result<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Success(r.Value);
+    }
+
+    public async global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<global::Crossdock.Registry.Contracts.Snapshot, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>> FetchFullAsync(global::System.Threading.CancellationToken cancellationToken = default)
+    {
+        var q = new global::Crossdock.Registry.Contracts.Wire.RegistryFetchFullRequest();
+        var r = await global::Crossdock.Rpc.RpcCalls.UnaryAsync(channel, new global::Crossdock.Rpc.CallStart("/registry.Registry/fetch_full"), global::Crossdock.Registry.Contracts.Wire.RegistryFetchFullRequestCodec.Instance, q, RegistryReplies.FetchFullReply, cancellationToken).ConfigureAwait(false);
+        return r.IsError ? global::Crossdock.Kernel.Result<global::Crossdock.Registry.Contracts.Snapshot, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Failure(r.Error) : global::Crossdock.Kernel.Result<global::Crossdock.Registry.Contracts.Snapshot, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Success(r.Value);
+    }
+
+    public async global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<global::Crossdock.Registry.Contracts.Delta, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>> FetchDeltaAsync(global::System.Threading.CancellationToken cancellationToken = default)
+    {
+        var q = new global::Crossdock.Registry.Contracts.Wire.RegistryFetchDeltaRequest();
+        var r = await global::Crossdock.Rpc.RpcCalls.UnaryAsync(channel, new global::Crossdock.Rpc.CallStart("/registry.Registry/fetch_delta"), global::Crossdock.Registry.Contracts.Wire.RegistryFetchDeltaRequestCodec.Instance, q, RegistryReplies.FetchDeltaReply, cancellationToken).ConfigureAwait(false);
+        return r.IsError ? global::Crossdock.Kernel.Result<global::Crossdock.Registry.Contracts.Delta, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Failure(r.Error) : global::Crossdock.Kernel.Result<global::Crossdock.Registry.Contracts.Delta, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Success(r.Value);
+    }
+
+    public global::System.Threading.Tasks.Task<global::Crossdock.Registry.Contracts.NodeStatus> NodeStatusAsync(global::System.Threading.CancellationToken cancellationToken = default)
+    {
+        var q = new global::Crossdock.Registry.Contracts.Wire.RegistryNodeStatusRequest();
+        return global::Crossdock.Rpc.RpcCalls.UnaryAsync(channel, new global::Crossdock.Rpc.CallStart("/registry.Registry/node_status"), global::Crossdock.Registry.Contracts.Wire.RegistryNodeStatusRequestCodec.Instance, q, RegistryReplies.NodeStatusReply, cancellationToken);
+    }
+}
+
+/// <summary>The in-process adapter of service <c>Registry</c> (ARCH 8): calls the implementation directly, and runs what a remote call runs around it: the cancellation and minimum budget checks, strict mode's call count and cxw round trip, the metadata a remote server would read and the deadline.</summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
+public sealed class RegistryLocal : global::Crossdock.Registry.Contracts.IRegistry
+{
+    private readonly global::Crossdock.Rpc.RpcLocalTarget<global::Crossdock.Registry.Contracts.IRegistry> _target;
 
     private readonly global::Crossdock.Rpc.RpcLocalOptions _options;
 
     /// <summary>An adapter that calls <paramref name="implementation"/>.</summary>
-    public RegistryApiLocal(global::Crossdock.Registry.Contracts.IRegistryApi implementation, global::Crossdock.Rpc.RpcLocalOptions options)
-        : this(global::Crossdock.Rpc.RpcLocalTarget<global::Crossdock.Registry.Contracts.IRegistryApi>.Of(implementation), options)
+    public RegistryLocal(global::Crossdock.Registry.Contracts.IRegistry implementation, global::Crossdock.Rpc.RpcLocalOptions options)
+        : this(global::Crossdock.Rpc.RpcLocalTarget<global::Crossdock.Registry.Contracts.IRegistry>.Of(implementation), options)
     {
     }
 
     /// <summary>An adapter that calls the implementation <paramref name="target"/> gives for each call.</summary>
-    public RegistryApiLocal(global::Crossdock.Rpc.RpcLocalTarget<global::Crossdock.Registry.Contracts.IRegistryApi> target, global::Crossdock.Rpc.RpcLocalOptions options)
+    public RegistryLocal(global::Crossdock.Rpc.RpcLocalTarget<global::Crossdock.Registry.Contracts.IRegistry> target, global::Crossdock.Rpc.RpcLocalOptions options)
     {
         _target = target;
         _options = options;
     }
 
-    public async global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<global::Crossdock.Registry.Contracts.Item, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.ItemErrorCode>>> GetItemAsync(string id, global::System.Threading.CancellationToken cancellationToken = default)
+    public async global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>> RegisterAsync(global::Crossdock.Registry.Contracts.Instance instance, bool replicated, global::System.Threading.CancellationToken cancellationToken = default)
     {
-        var q = new global::Crossdock.Registry.Contracts.Wire.RegistryApiGetItemRequest(id);
-        var r = await global::Crossdock.Rpc.RpcLocal.UnaryAsync(_target, _options, new global::Crossdock.Rpc.CallStart("/registry.RegistryApi/get_item"), global::Crossdock.Registry.Contracts.Wire.RegistryApiGetItemRequestCodec.Instance, q, RegistryApiReplies.GetItemReply, static async (s, rq, ct) =>
+        var q = new global::Crossdock.Registry.Contracts.Wire.RegistryRegisterRequest(instance, replicated);
+        var r = await global::Crossdock.Rpc.RpcLocal.UnaryAsync(_target, _options, new global::Crossdock.Rpc.CallStart("/registry.Registry/register"), global::Crossdock.Registry.Contracts.Wire.RegistryRegisterRequestCodec.Instance, q, RegistryReplies.RegisterReply, static async (s, rq, ct) =>
             {
-                var r = await s.GetItemAsync(rq.Id, ct).ConfigureAwait(false);
-                return r.IsSuccess ? global::Crossdock.Rpc.Reply<global::Crossdock.Registry.Contracts.Item, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.ItemErrorCode>>.Ok(r.Value) : global::Crossdock.Rpc.Reply<global::Crossdock.Registry.Contracts.Item, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.ItemErrorCode>>.Fail(r.Error);
+                var r = await s.RegisterAsync(rq.Instance, rq.Replicated, ct).ConfigureAwait(false);
+                return r.IsSuccess ? global::Crossdock.Rpc.Reply<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Ok(r.Value) : global::Crossdock.Rpc.Reply<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Fail(r.Error);
             }, cancellationToken).ConfigureAwait(false);
-        return r.IsError ? global::Crossdock.Kernel.Result<global::Crossdock.Registry.Contracts.Item, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.ItemErrorCode>>.Failure(r.Error) : global::Crossdock.Kernel.Result<global::Crossdock.Registry.Contracts.Item, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.ItemErrorCode>>.Success(r.Value);
+        return r.IsError ? global::Crossdock.Kernel.Result<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Failure(r.Error) : global::Crossdock.Kernel.Result<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Success(r.Value);
+    }
+
+    public async global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>> RenewAsync(string id, global::System.Guid incarnation, ulong revision, bool replicated, global::System.Threading.CancellationToken cancellationToken = default)
+    {
+        var q = new global::Crossdock.Registry.Contracts.Wire.RegistryRenewRequest(id, incarnation, revision, replicated);
+        var r = await global::Crossdock.Rpc.RpcLocal.UnaryAsync(_target, _options, new global::Crossdock.Rpc.CallStart("/registry.Registry/renew"), global::Crossdock.Registry.Contracts.Wire.RegistryRenewRequestCodec.Instance, q, RegistryReplies.RenewReply, static async (s, rq, ct) =>
+            {
+                var r = await s.RenewAsync(rq.Id, rq.Incarnation, rq.Revision, rq.Replicated, ct).ConfigureAwait(false);
+                return r.IsSuccess ? global::Crossdock.Rpc.Reply<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Ok(r.Value) : global::Crossdock.Rpc.Reply<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Fail(r.Error);
+            }, cancellationToken).ConfigureAwait(false);
+        return r.IsError ? global::Crossdock.Kernel.Result<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Failure(r.Error) : global::Crossdock.Kernel.Result<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Success(r.Value);
+    }
+
+    public async global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>> CancelAsync(string id, global::System.Guid incarnation, bool replicated, global::System.Threading.CancellationToken cancellationToken = default)
+    {
+        var q = new global::Crossdock.Registry.Contracts.Wire.RegistryCancelRequest(id, incarnation, replicated);
+        var r = await global::Crossdock.Rpc.RpcLocal.UnaryAsync(_target, _options, new global::Crossdock.Rpc.CallStart("/registry.Registry/cancel"), global::Crossdock.Registry.Contracts.Wire.RegistryCancelRequestCodec.Instance, q, RegistryReplies.CancelReply, static async (s, rq, ct) =>
+            {
+                var r = await s.CancelAsync(rq.Id, rq.Incarnation, rq.Replicated, ct).ConfigureAwait(false);
+                return r.IsSuccess ? global::Crossdock.Rpc.Reply<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Ok(r.Value) : global::Crossdock.Rpc.Reply<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Fail(r.Error);
+            }, cancellationToken).ConfigureAwait(false);
+        return r.IsError ? global::Crossdock.Kernel.Result<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Failure(r.Error) : global::Crossdock.Kernel.Result<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Success(r.Value);
+    }
+
+    public async global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>> SetOverrideAsync(string id, bool outOfService, global::Crossdock.Registry.Contracts.Override? stamp, bool replicated, global::System.Threading.CancellationToken cancellationToken = default)
+    {
+        var q = new global::Crossdock.Registry.Contracts.Wire.RegistrySetOverrideRequest(id, outOfService, stamp, replicated);
+        var r = await global::Crossdock.Rpc.RpcLocal.UnaryAsync(_target, _options, new global::Crossdock.Rpc.CallStart("/registry.Registry/set_override"), global::Crossdock.Registry.Contracts.Wire.RegistrySetOverrideRequestCodec.Instance, q, RegistryReplies.SetOverrideReply, static async (s, rq, ct) =>
+            {
+                var r = await s.SetOverrideAsync(rq.Id, rq.OutOfService, rq.Stamp, rq.Replicated, ct).ConfigureAwait(false);
+                return r.IsSuccess ? global::Crossdock.Rpc.Reply<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Ok(r.Value) : global::Crossdock.Rpc.Reply<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Fail(r.Error);
+            }, cancellationToken).ConfigureAwait(false);
+        return r.IsError ? global::Crossdock.Kernel.Result<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Failure(r.Error) : global::Crossdock.Kernel.Result<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Success(r.Value);
+    }
+
+    public async global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<global::Crossdock.Registry.Contracts.Snapshot, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>> FetchFullAsync(global::System.Threading.CancellationToken cancellationToken = default)
+    {
+        var q = new global::Crossdock.Registry.Contracts.Wire.RegistryFetchFullRequest();
+        var r = await global::Crossdock.Rpc.RpcLocal.UnaryAsync(_target, _options, new global::Crossdock.Rpc.CallStart("/registry.Registry/fetch_full"), global::Crossdock.Registry.Contracts.Wire.RegistryFetchFullRequestCodec.Instance, q, RegistryReplies.FetchFullReply, static async (s, rq, ct) =>
+            {
+                var r = await s.FetchFullAsync(ct).ConfigureAwait(false);
+                return r.IsSuccess ? global::Crossdock.Rpc.Reply<global::Crossdock.Registry.Contracts.Snapshot, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Ok(r.Value) : global::Crossdock.Rpc.Reply<global::Crossdock.Registry.Contracts.Snapshot, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Fail(r.Error);
+            }, cancellationToken).ConfigureAwait(false);
+        return r.IsError ? global::Crossdock.Kernel.Result<global::Crossdock.Registry.Contracts.Snapshot, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Failure(r.Error) : global::Crossdock.Kernel.Result<global::Crossdock.Registry.Contracts.Snapshot, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Success(r.Value);
+    }
+
+    public async global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<global::Crossdock.Registry.Contracts.Delta, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>> FetchDeltaAsync(global::System.Threading.CancellationToken cancellationToken = default)
+    {
+        var q = new global::Crossdock.Registry.Contracts.Wire.RegistryFetchDeltaRequest();
+        var r = await global::Crossdock.Rpc.RpcLocal.UnaryAsync(_target, _options, new global::Crossdock.Rpc.CallStart("/registry.Registry/fetch_delta"), global::Crossdock.Registry.Contracts.Wire.RegistryFetchDeltaRequestCodec.Instance, q, RegistryReplies.FetchDeltaReply, static async (s, rq, ct) =>
+            {
+                var r = await s.FetchDeltaAsync(ct).ConfigureAwait(false);
+                return r.IsSuccess ? global::Crossdock.Rpc.Reply<global::Crossdock.Registry.Contracts.Delta, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Ok(r.Value) : global::Crossdock.Rpc.Reply<global::Crossdock.Registry.Contracts.Delta, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Fail(r.Error);
+            }, cancellationToken).ConfigureAwait(false);
+        return r.IsError ? global::Crossdock.Kernel.Result<global::Crossdock.Registry.Contracts.Delta, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Failure(r.Error) : global::Crossdock.Kernel.Result<global::Crossdock.Registry.Contracts.Delta, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Success(r.Value);
+    }
+
+    public global::System.Threading.Tasks.Task<global::Crossdock.Registry.Contracts.NodeStatus> NodeStatusAsync(global::System.Threading.CancellationToken cancellationToken = default)
+    {
+        var q = new global::Crossdock.Registry.Contracts.Wire.RegistryNodeStatusRequest();
+        return global::Crossdock.Rpc.RpcLocal.UnaryAsync(_target, _options, new global::Crossdock.Rpc.CallStart("/registry.Registry/node_status"), global::Crossdock.Registry.Contracts.Wire.RegistryNodeStatusRequestCodec.Instance, q, RegistryReplies.NodeStatusReply, static (s, rq, ct) => s.NodeStatusAsync(ct), cancellationToken);
     }
 }
 
-/// <summary>The dispatch of service <c>RegistryApi</c>: what the server binding routes its calls to.</summary>
+/// <summary>The dispatch of service <c>Registry</c>: what the server binding routes its calls to.</summary>
 [global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
-public sealed class RegistryApiDispatch : global::Crossdock.Rpc.IRpcDispatch<global::Crossdock.Registry.Contracts.IRegistryApi>
+public sealed class RegistryDispatch : global::Crossdock.Rpc.IRpcDispatch<global::Crossdock.Registry.Contracts.IRegistry>
 {
-    public static readonly RegistryApiDispatch Instance = new();
+    public static readonly RegistryDispatch Instance = new();
 
     private static readonly global::Crossdock.Rpc.RpcMethod[] Table =
     [
-        new("get_item", "/registry.RegistryApi/get_item", global::Crossdock.Rpc.RpcMethodKind.Unary, false),
+        new("register", "/registry.Registry/register", global::Crossdock.Rpc.RpcMethodKind.Unary, false),
+        new("renew", "/registry.Registry/renew", global::Crossdock.Rpc.RpcMethodKind.Unary, false),
+        new("cancel", "/registry.Registry/cancel", global::Crossdock.Rpc.RpcMethodKind.Unary, false),
+        new("set_override", "/registry.Registry/set_override", global::Crossdock.Rpc.RpcMethodKind.Unary, false),
+        new("fetch_full", "/registry.Registry/fetch_full", global::Crossdock.Rpc.RpcMethodKind.Unary, false),
+        new("fetch_delta", "/registry.Registry/fetch_delta", global::Crossdock.Rpc.RpcMethodKind.Unary, false),
+        new("node_status", "/registry.Registry/node_status", global::Crossdock.Rpc.RpcMethodKind.Unary, false),
     ];
 
     public global::System.Collections.Generic.IReadOnlyList<global::Crossdock.Rpc.RpcMethod> Methods => Table;
 
-    public async global::System.Threading.Tasks.Task CallAsync(global::Crossdock.Registry.Contracts.IRegistryApi service, int method, global::Crossdock.Rpc.IRpcCall call, global::System.Threading.CancellationToken cancellationToken)
+    public async global::System.Threading.Tasks.Task CallAsync(global::Crossdock.Registry.Contracts.IRegistry service, int method, global::Crossdock.Rpc.IRpcCall call, global::System.Threading.CancellationToken cancellationToken)
     {
         switch (method)
         {
             case 0:
             {
-                var q = await global::Crossdock.Rpc.RpcCalls.ReadRequestAsync(call, global::Crossdock.Registry.Contracts.Wire.RegistryApiGetItemRequestCodec.Instance, cancellationToken).ConfigureAwait(false);
-                var r = await service.GetItemAsync(q.Id, cancellationToken).ConfigureAwait(false);
-                await global::Crossdock.Rpc.RpcCalls.SendReplyAsync(call, RegistryApiReplies.GetItemReply, r.IsSuccess ? global::Crossdock.Rpc.Reply<global::Crossdock.Registry.Contracts.Item, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.ItemErrorCode>>.Ok(r.Value) : global::Crossdock.Rpc.Reply<global::Crossdock.Registry.Contracts.Item, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.ItemErrorCode>>.Fail(r.Error), cancellationToken).ConfigureAwait(false);
+                var q = await global::Crossdock.Rpc.RpcCalls.ReadRequestAsync(call, global::Crossdock.Registry.Contracts.Wire.RegistryRegisterRequestCodec.Instance, cancellationToken).ConfigureAwait(false);
+                var r = await service.RegisterAsync(q.Instance, q.Replicated, cancellationToken).ConfigureAwait(false);
+                await global::Crossdock.Rpc.RpcCalls.SendReplyAsync(call, RegistryReplies.RegisterReply, r.IsSuccess ? global::Crossdock.Rpc.Reply<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Ok(r.Value) : global::Crossdock.Rpc.Reply<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Fail(r.Error), cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            case 1:
+            {
+                var q = await global::Crossdock.Rpc.RpcCalls.ReadRequestAsync(call, global::Crossdock.Registry.Contracts.Wire.RegistryRenewRequestCodec.Instance, cancellationToken).ConfigureAwait(false);
+                var r = await service.RenewAsync(q.Id, q.Incarnation, q.Revision, q.Replicated, cancellationToken).ConfigureAwait(false);
+                await global::Crossdock.Rpc.RpcCalls.SendReplyAsync(call, RegistryReplies.RenewReply, r.IsSuccess ? global::Crossdock.Rpc.Reply<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Ok(r.Value) : global::Crossdock.Rpc.Reply<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Fail(r.Error), cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            case 2:
+            {
+                var q = await global::Crossdock.Rpc.RpcCalls.ReadRequestAsync(call, global::Crossdock.Registry.Contracts.Wire.RegistryCancelRequestCodec.Instance, cancellationToken).ConfigureAwait(false);
+                var r = await service.CancelAsync(q.Id, q.Incarnation, q.Replicated, cancellationToken).ConfigureAwait(false);
+                await global::Crossdock.Rpc.RpcCalls.SendReplyAsync(call, RegistryReplies.CancelReply, r.IsSuccess ? global::Crossdock.Rpc.Reply<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Ok(r.Value) : global::Crossdock.Rpc.Reply<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Fail(r.Error), cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            case 3:
+            {
+                var q = await global::Crossdock.Rpc.RpcCalls.ReadRequestAsync(call, global::Crossdock.Registry.Contracts.Wire.RegistrySetOverrideRequestCodec.Instance, cancellationToken).ConfigureAwait(false);
+                var r = await service.SetOverrideAsync(q.Id, q.OutOfService, q.Stamp, q.Replicated, cancellationToken).ConfigureAwait(false);
+                await global::Crossdock.Rpc.RpcCalls.SendReplyAsync(call, RegistryReplies.SetOverrideReply, r.IsSuccess ? global::Crossdock.Rpc.Reply<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Ok(r.Value) : global::Crossdock.Rpc.Reply<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Fail(r.Error), cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            case 4:
+            {
+                _ = await global::Crossdock.Rpc.RpcCalls.ReadRequestAsync(call, global::Crossdock.Registry.Contracts.Wire.RegistryFetchFullRequestCodec.Instance, cancellationToken).ConfigureAwait(false);
+                var r = await service.FetchFullAsync(cancellationToken).ConfigureAwait(false);
+                await global::Crossdock.Rpc.RpcCalls.SendReplyAsync(call, RegistryReplies.FetchFullReply, r.IsSuccess ? global::Crossdock.Rpc.Reply<global::Crossdock.Registry.Contracts.Snapshot, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Ok(r.Value) : global::Crossdock.Rpc.Reply<global::Crossdock.Registry.Contracts.Snapshot, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Fail(r.Error), cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            case 5:
+            {
+                _ = await global::Crossdock.Rpc.RpcCalls.ReadRequestAsync(call, global::Crossdock.Registry.Contracts.Wire.RegistryFetchDeltaRequestCodec.Instance, cancellationToken).ConfigureAwait(false);
+                var r = await service.FetchDeltaAsync(cancellationToken).ConfigureAwait(false);
+                await global::Crossdock.Rpc.RpcCalls.SendReplyAsync(call, RegistryReplies.FetchDeltaReply, r.IsSuccess ? global::Crossdock.Rpc.Reply<global::Crossdock.Registry.Contracts.Delta, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Ok(r.Value) : global::Crossdock.Rpc.Reply<global::Crossdock.Registry.Contracts.Delta, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Fail(r.Error), cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            case 6:
+            {
+                _ = await global::Crossdock.Rpc.RpcCalls.ReadRequestAsync(call, global::Crossdock.Registry.Contracts.Wire.RegistryNodeStatusRequestCodec.Instance, cancellationToken).ConfigureAwait(false);
+                var r = await service.NodeStatusAsync(cancellationToken).ConfigureAwait(false);
+                await global::Crossdock.Rpc.RpcCalls.SendReplyAsync(call, RegistryReplies.NodeStatusReply, r, cancellationToken).ConfigureAwait(false);
                 return;
             }
             default:
@@ -250,15 +1110,51 @@ public sealed class RegistryApiDispatch : global::Crossdock.Rpc.IRpcDispatch<glo
         }
     }
 
-    public async global::System.Threading.Tasks.Task<global::Crossdock.Rpc.JsonOutcome> CallJsonAsync(global::Crossdock.Registry.Contracts.IRegistryApi service, int method, global::System.ReadOnlyMemory<byte> body, global::System.Threading.CancellationToken cancellationToken)
+    public async global::System.Threading.Tasks.Task<global::Crossdock.Rpc.JsonOutcome> CallJsonAsync(global::Crossdock.Registry.Contracts.IRegistry service, int method, global::System.ReadOnlyMemory<byte> body, global::System.Threading.CancellationToken cancellationToken)
     {
         switch (method)
         {
             case 0:
             {
-                var q = global::Crossdock.Rpc.RpcCalls.JsonRequest(global::Crossdock.Registry.Contracts.Wire.RegistryApiGetItemRequestCodec.Instance, body);
-                var r = await service.GetItemAsync(q.Id, cancellationToken).ConfigureAwait(false);
-                return global::Crossdock.Rpc.RpcCalls.JsonCheckedOutcome(RegistryApiReplies.GetItemReply, r.IsSuccess ? global::Crossdock.Rpc.Reply<global::Crossdock.Registry.Contracts.Item, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.ItemErrorCode>>.Ok(r.Value) : global::Crossdock.Rpc.Reply<global::Crossdock.Registry.Contracts.Item, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.ItemErrorCode>>.Fail(r.Error));
+                var q = global::Crossdock.Rpc.RpcCalls.JsonRequest(global::Crossdock.Registry.Contracts.Wire.RegistryRegisterRequestCodec.Instance, body);
+                var r = await service.RegisterAsync(q.Instance, q.Replicated, cancellationToken).ConfigureAwait(false);
+                return global::Crossdock.Rpc.RpcCalls.JsonCheckedOutcome(RegistryReplies.RegisterReply, r.IsSuccess ? global::Crossdock.Rpc.Reply<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Ok(r.Value) : global::Crossdock.Rpc.Reply<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Fail(r.Error));
+            }
+            case 1:
+            {
+                var q = global::Crossdock.Rpc.RpcCalls.JsonRequest(global::Crossdock.Registry.Contracts.Wire.RegistryRenewRequestCodec.Instance, body);
+                var r = await service.RenewAsync(q.Id, q.Incarnation, q.Revision, q.Replicated, cancellationToken).ConfigureAwait(false);
+                return global::Crossdock.Rpc.RpcCalls.JsonCheckedOutcome(RegistryReplies.RenewReply, r.IsSuccess ? global::Crossdock.Rpc.Reply<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Ok(r.Value) : global::Crossdock.Rpc.Reply<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Fail(r.Error));
+            }
+            case 2:
+            {
+                var q = global::Crossdock.Rpc.RpcCalls.JsonRequest(global::Crossdock.Registry.Contracts.Wire.RegistryCancelRequestCodec.Instance, body);
+                var r = await service.CancelAsync(q.Id, q.Incarnation, q.Replicated, cancellationToken).ConfigureAwait(false);
+                return global::Crossdock.Rpc.RpcCalls.JsonCheckedOutcome(RegistryReplies.CancelReply, r.IsSuccess ? global::Crossdock.Rpc.Reply<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Ok(r.Value) : global::Crossdock.Rpc.Reply<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Fail(r.Error));
+            }
+            case 3:
+            {
+                var q = global::Crossdock.Rpc.RpcCalls.JsonRequest(global::Crossdock.Registry.Contracts.Wire.RegistrySetOverrideRequestCodec.Instance, body);
+                var r = await service.SetOverrideAsync(q.Id, q.OutOfService, q.Stamp, q.Replicated, cancellationToken).ConfigureAwait(false);
+                return global::Crossdock.Rpc.RpcCalls.JsonCheckedOutcome(RegistryReplies.SetOverrideReply, r.IsSuccess ? global::Crossdock.Rpc.Reply<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Ok(r.Value) : global::Crossdock.Rpc.Reply<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Fail(r.Error));
+            }
+            case 4:
+            {
+                _ = global::Crossdock.Rpc.RpcCalls.JsonRequest(global::Crossdock.Registry.Contracts.Wire.RegistryFetchFullRequestCodec.Instance, body);
+                var r = await service.FetchFullAsync(cancellationToken).ConfigureAwait(false);
+                return global::Crossdock.Rpc.RpcCalls.JsonCheckedOutcome(RegistryReplies.FetchFullReply, r.IsSuccess ? global::Crossdock.Rpc.Reply<global::Crossdock.Registry.Contracts.Snapshot, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Ok(r.Value) : global::Crossdock.Rpc.Reply<global::Crossdock.Registry.Contracts.Snapshot, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Fail(r.Error));
+            }
+            case 5:
+            {
+                _ = global::Crossdock.Rpc.RpcCalls.JsonRequest(global::Crossdock.Registry.Contracts.Wire.RegistryFetchDeltaRequestCodec.Instance, body);
+                var r = await service.FetchDeltaAsync(cancellationToken).ConfigureAwait(false);
+                return global::Crossdock.Rpc.RpcCalls.JsonCheckedOutcome(RegistryReplies.FetchDeltaReply, r.IsSuccess ? global::Crossdock.Rpc.Reply<global::Crossdock.Registry.Contracts.Delta, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Ok(r.Value) : global::Crossdock.Rpc.Reply<global::Crossdock.Registry.Contracts.Delta, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>.Fail(r.Error));
+            }
+            case 6:
+            {
+                _ = global::Crossdock.Rpc.RpcCalls.JsonRequest(global::Crossdock.Registry.Contracts.Wire.RegistryNodeStatusRequestCodec.Instance, body);
+                var r = await service.NodeStatusAsync(cancellationToken).ConfigureAwait(false);
+                return global::Crossdock.Rpc.RpcCalls.JsonValueOutcome(RegistryReplies.NodeStatusReply, r);
             }
             default:
                 throw global::Crossdock.Rpc.RpcCalls.NoSuchMethod(unary: true);
@@ -266,28 +1162,28 @@ public sealed class RegistryApiDispatch : global::Crossdock.Rpc.IRpcDispatch<glo
     }
 }
 
-/// <summary>Maps service <c>RegistryApi</c>'s methods (decision 52).</summary>
+/// <summary>Maps service <c>Registry</c>'s methods (decision 52).</summary>
 [global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
-public static class RegistryApiEndpoints
+public static class RegistryEndpoints
 {
-    /// <summary>Adds <c>POST /registry.RegistryApi/&lt;method&gt;</c> for each method. Each call resolves <see cref="global::Crossdock.Registry.Contracts.IRegistryApi"/> from the request's services.</summary>
-    public static global::Microsoft.AspNetCore.Builder.IEndpointConventionBuilder MapRegistryApi(this global::Microsoft.AspNetCore.Routing.IEndpointRouteBuilder endpoints, global::Crossdock.Rpc.RpcServerOptions? options = null) =>
-        global::Crossdock.Rpc.RpcEndpoints.Map(endpoints, RegistryApiDispatch.Instance, options);
+    /// <summary>Adds <c>POST /registry.Registry/&lt;method&gt;</c> for each method. Each call resolves <see cref="global::Crossdock.Registry.Contracts.IRegistry"/> from the request's services.</summary>
+    public static global::Microsoft.AspNetCore.Builder.IEndpointConventionBuilder MapRegistry(this global::Microsoft.AspNetCore.Routing.IEndpointRouteBuilder endpoints, global::Crossdock.Rpc.RpcServerOptions? options = null) =>
+        global::Crossdock.Rpc.RpcEndpoints.Map(endpoints, RegistryDispatch.Instance, options);
 }
 
-/// <summary>Registers service <c>RegistryApi</c> as the host's binding table says (ARCH 8, decision 11).</summary>
+/// <summary>Registers service <c>Registry</c> as the host's binding table says (ARCH 8, decision 11).</summary>
 [global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
-public static class RegistryApiRegistration
+public static class RegistryRegistration
 {
     /// <summary>The service's name in the binding table.</summary>
-    public const string ServiceName = "registry.RegistryApi";
+    public const string ServiceName = "registry.Registry";
 
-    /// <summary>Registers <see cref="global::Crossdock.Registry.Contracts.IRegistryApi"/>, scoped: the in-process adapter for a local binding, the generated client for a remote or native one. A service with no binding throws <see cref="global::Crossdock.Rpc.RpcBindingException"/> here, at startup.</summary>
-    public static global::Microsoft.Extensions.DependencyInjection.IServiceCollection AddRegistryApi(this global::Microsoft.Extensions.DependencyInjection.IServiceCollection services, global::Crossdock.Rpc.RpcBindings bindings) =>
-        global::Crossdock.Rpc.RpcRegistration.Add<global::Crossdock.Registry.Contracts.IRegistryApi>(services, bindings, ServiceName, static (target, options) => new RegistryApiLocal(target, options), static channel => new RegistryApiClient(channel));
+    /// <summary>Registers <see cref="global::Crossdock.Registry.Contracts.IRegistry"/>, scoped: the in-process adapter for a local binding, the generated client for a remote or native one. A service with no binding throws <see cref="global::Crossdock.Rpc.RpcBindingException"/> here, at startup.</summary>
+    public static global::Microsoft.Extensions.DependencyInjection.IServiceCollection AddRegistry(this global::Microsoft.Extensions.DependencyInjection.IServiceCollection services, global::Crossdock.Rpc.RpcBindings bindings) =>
+        global::Crossdock.Rpc.RpcRegistration.Add<global::Crossdock.Registry.Contracts.IRegistry>(services, bindings, ServiceName, static (target, options) => new RegistryLocal(target, options), static channel => new RegistryClient(channel));
 
     /// <summary>Registers <typeparamref name="TImplementation"/> as the implementation a local binding calls, one per call scope.</summary>
-    public static global::Microsoft.Extensions.DependencyInjection.IServiceCollection AddRegistryApiImplementation<TImplementation>(this global::Microsoft.Extensions.DependencyInjection.IServiceCollection services)
-        where TImplementation : class, global::Crossdock.Registry.Contracts.IRegistryApi =>
-        global::Crossdock.Rpc.RpcRegistration.AddImplementation<global::Crossdock.Registry.Contracts.IRegistryApi, TImplementation>(services);
+    public static global::Microsoft.Extensions.DependencyInjection.IServiceCollection AddRegistryImplementation<TImplementation>(this global::Microsoft.Extensions.DependencyInjection.IServiceCollection services)
+        where TImplementation : class, global::Crossdock.Registry.Contracts.IRegistry =>
+        global::Crossdock.Rpc.RpcRegistration.AddImplementation<global::Crossdock.Registry.Contracts.IRegistry, TImplementation>(services);
 }

@@ -132,16 +132,24 @@ impl Node {
     }
 
     /// Startup with a peer's full registry (wiki "Startup"): every record gets a fresh lease.
+    /// A record the node already holds (a write that reached it while it synced) is kept if its version is newer.
+    /// Fetches are answered again from here on.
     pub fn sync(&mut self, now: u64, snapshot: &Snapshot) {
         for i in &snapshot.instances {
             let mut rec = i.clone();
             if let Some(o) = rec.override_.take() {
                 self.take_override(&i.id, o);
             }
-            self.records
-                .insert(i.id.clone(), (rec, now + self.timings.expire));
+            let lease = now + self.timings.expire;
+            match self.records.get_mut(&i.id) {
+                Some((held, _)) if held.version() > rec.version() => {}
+                _ => {
+                    self.records.insert(i.id.clone(), (rec, lease));
+                }
+            }
         }
         self.expected = self.records.len() as u64;
+        self.syncing_until = None;
     }
 
     /// Startup with no peer answering: fetches are refused for `sync-empty-wait`.
@@ -398,6 +406,22 @@ impl Node {
             removed,
             digest,
         })
+    }
+
+    /// When [`Node::due`] next has work: the earlier of the next threshold update and the next eviction run.
+    pub fn next_due(&self) -> u64 {
+        self.next_threshold.min(self.next_eviction)
+    }
+
+    /// Every record with its override, in id order, even while fetches are refused: for the admin view and the
+    /// store.
+    pub fn instances(&self) -> Vec<Instance> {
+        self.all()
+    }
+
+    /// The override held for an id, set or cleared, with or without a record.
+    pub fn override_of(&self, id: &str) -> Option<Override> {
+        self.overrides.get(id).copied()
     }
 
     /// The node's own state.

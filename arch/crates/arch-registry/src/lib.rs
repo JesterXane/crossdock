@@ -5,11 +5,13 @@
 //! - [`node`]: a node's leases, eviction, self-preservation, replication and deltas (after Netflix Eureka).
 //! - [`client`]: a client's cache, round robin over UP instances, node choice and staleness. The C# twin is
 //!   `src/Crossdock.Registry`.
+//! - [`convert`]: the contract's records to the core's and back.
 //! - [`digest`]: XXH3-64 over the canonical records.
 //! - [`vectors`]: the shared vectors, format `registry-vectors/1`.
 #![forbid(unsafe_code)]
 
 pub mod client;
+pub mod convert;
 pub mod digest;
 pub mod model;
 pub mod node;

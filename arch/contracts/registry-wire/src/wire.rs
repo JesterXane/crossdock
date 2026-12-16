@@ -5,189 +5,833 @@
 use ::arch_wire::call as aw;
 use ::arch_wire::codec as wc;
 
-/// The cxw and JSON codec of [`::contract_registry::Item`].
+/// The numbers and names of [`::contract_registry::InstanceStatus`]; `wc::Enum::<InstanceStatusCodec>` is its codec.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct ItemCodec;
+pub struct InstanceStatusCodec;
 
-impl wc::RecordCodec<::contract_registry::Item> for ItemCodec {
-    fn write_body(&self, w: &mut ::arch_wire::Writer, v: &::contract_registry::Item) -> ::core::result::Result<(), ::arch_wire::Error> {
-        wc::Field::write_field(&wc::Req(wc::Text), w, 1, &v.id)?;
-        wc::Field::write_field(&wc::Req(wc::Text), w, 2, &v.name)?;
+impl wc::WireEnum for InstanceStatusCodec {
+    type Value = ::contract_registry::InstanceStatus;
+
+    fn number(v: ::contract_registry::InstanceStatus) -> u64 {
+        v as u64
+    }
+
+    fn from_number(n: u64) -> ::core::option::Option<::contract_registry::InstanceStatus> {
+        match n {
+            1 => ::core::option::Option::Some(::contract_registry::InstanceStatus::Starting),
+            2 => ::core::option::Option::Some(::contract_registry::InstanceStatus::Up),
+            3 => ::core::option::Option::Some(::contract_registry::InstanceStatus::Down),
+            4 => ::core::option::Option::Some(::contract_registry::InstanceStatus::OutOfService),
+            _ => ::core::option::Option::None,
+        }
+    }
+
+    fn name(v: ::contract_registry::InstanceStatus) -> &'static str {
+        match v {
+            ::contract_registry::InstanceStatus::Starting => "starting",
+            ::contract_registry::InstanceStatus::Up => "up",
+            ::contract_registry::InstanceStatus::Down => "down",
+            ::contract_registry::InstanceStatus::OutOfService => "out_of_service",
+        }
+    }
+
+    fn from_name(s: &str) -> ::core::option::Option<::contract_registry::InstanceStatus> {
+        match s {
+            "starting" => ::core::option::Option::Some(::contract_registry::InstanceStatus::Starting),
+            "up" => ::core::option::Option::Some(::contract_registry::InstanceStatus::Up),
+            "down" => ::core::option::Option::Some(::contract_registry::InstanceStatus::Down),
+            "out_of_service" => ::core::option::Option::Some(::contract_registry::InstanceStatus::OutOfService),
+            _ => ::core::option::Option::None,
+        }
+    }
+}
+
+/// The cxw and JSON codec of [`::contract_registry::Override`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct OverrideCodec;
+
+impl wc::RecordCodec<::contract_registry::Override> for OverrideCodec {
+    fn write_body(&self, w: &mut ::arch_wire::Writer, v: &::contract_registry::Override) -> ::core::result::Result<(), ::arch_wire::Error> {
+        wc::Field::write_field(&wc::Req(wc::Boolean), w, 1, &v.out_of_service)?;
+        wc::Field::write_field(&wc::Req(wc::UInt64), w, 2, &v.revision)?;
+        wc::Field::write_field(&wc::Req(wc::UInt32), w, 3, &v.node)?;
         ::core::result::Result::Ok(())
     }
 
-    fn read_body(&self, r: &mut ::arch_wire::Reader<'_>) -> ::core::result::Result<::contract_registry::Item, ::arch_wire::Error> {
+    fn read_body(&self, r: &mut ::arch_wire::Reader<'_>) -> ::core::result::Result<::contract_registry::Override, ::arch_wire::Error> {
         let mut f1 = ::core::option::Option::None;
         let mut f2 = ::core::option::Option::None;
+        let mut f3 = ::core::option::Option::None;
+        while let ::core::option::Option::Some((n, wt)) = r.next_field()? {
+            match n {
+                1 => wc::Field::read_field(&wc::Req(wc::Boolean), r, 1, wt, &mut f1)?,
+                2 => wc::Field::read_field(&wc::Req(wc::UInt64), r, 2, wt, &mut f2)?,
+                3 => wc::Field::read_field(&wc::Req(wc::UInt32), r, 3, wt, &mut f3)?,
+                _ => r.skip(wt)?,
+            }
+        }
+        ::core::result::Result::Ok(::contract_registry::Override {
+            out_of_service: wc::Field::finish(&wc::Req(wc::Boolean), f1, 1)?,
+            revision: wc::Field::finish(&wc::Req(wc::UInt64), f2, 2)?,
+            node: wc::Field::finish(&wc::Req(wc::UInt32), f3, 3)?,
+        })
+    }
+
+    fn to_json(&self, v: &::contract_registry::Override) -> ::core::result::Result<::arch_json::Value, ::arch_wire::Error> {
+        let mut m = ::std::vec::Vec::new();
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::Boolean), &v.out_of_service)? {
+            m.push((::std::string::String::from("out_of_service"), j));
+        }
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::UInt64), &v.revision)? {
+            m.push((::std::string::String::from("revision"), j));
+        }
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::UInt32), &v.node)? {
+            m.push((::std::string::String::from("node"), j));
+        }
+        ::core::result::Result::Ok(::arch_json::Value::Object(m))
+    }
+
+    fn read_json(&self, v: &::arch_json::Value, depth: u32) -> ::core::result::Result<::contract_registry::Override, ::arch_wire::Error> {
+        let m = wc::members(v, &["out_of_service", "revision", "node"])?;
+        ::core::result::Result::Ok(::contract_registry::Override {
+            out_of_service: wc::Field::read_json(&wc::Req(wc::Boolean), m[0], depth)?,
+            revision: wc::Field::read_json(&wc::Req(wc::UInt64), m[1], depth)?,
+            node: wc::Field::read_json(&wc::Req(wc::UInt32), m[2], depth)?,
+        })
+    }
+}
+
+/// The cxw and JSON codec of [`::contract_registry::Instance`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct InstanceCodec;
+
+impl wc::RecordCodec<::contract_registry::Instance> for InstanceCodec {
+    fn write_body(&self, w: &mut ::arch_wire::Writer, v: &::contract_registry::Instance) -> ::core::result::Result<(), ::arch_wire::Error> {
+        wc::Field::write_field(&wc::Req(wc::Text), w, 1, &v.id)?;
+        wc::Field::write_field(&wc::Req(wc::Text), w, 2, &v.service_name)?;
+        wc::Field::write_field(&wc::Req(wc::Text), w, 3, &v.address)?;
+        wc::Field::write_field(&wc::Req(wc::Text), w, 4, &v.zone)?;
+        wc::Field::write_field(&wc::Req(wc::Text), w, 5, &v.cell)?;
+        wc::Field::write_field(&wc::Req(wc::Text), w, 6, &v.build)?;
+        wc::Field::write_field(&wc::Req(wc::Uuid), w, 7, &v.incarnation)?;
+        wc::Field::write_field(&wc::Req(wc::UInt64), w, 8, &v.revision)?;
+        wc::Field::write_field(&wc::Req(wc::Enum::<crate::InstanceStatusCodec>::new()), w, 9, &v.status)?;
+        wc::Field::write_field(&wc::Opt(wc::Rec(crate::OverrideCodec)), w, 10, &v.admin_override)?;
+        ::core::result::Result::Ok(())
+    }
+
+    fn read_body(&self, r: &mut ::arch_wire::Reader<'_>) -> ::core::result::Result<::contract_registry::Instance, ::arch_wire::Error> {
+        let mut f1 = ::core::option::Option::None;
+        let mut f2 = ::core::option::Option::None;
+        let mut f3 = ::core::option::Option::None;
+        let mut f4 = ::core::option::Option::None;
+        let mut f5 = ::core::option::Option::None;
+        let mut f6 = ::core::option::Option::None;
+        let mut f7 = ::core::option::Option::None;
+        let mut f8 = ::core::option::Option::None;
+        let mut f9 = ::core::option::Option::None;
+        let mut f10 = ::core::option::Option::None;
         while let ::core::option::Option::Some((n, wt)) = r.next_field()? {
             match n {
                 1 => wc::Field::read_field(&wc::Req(wc::Text), r, 1, wt, &mut f1)?,
                 2 => wc::Field::read_field(&wc::Req(wc::Text), r, 2, wt, &mut f2)?,
+                3 => wc::Field::read_field(&wc::Req(wc::Text), r, 3, wt, &mut f3)?,
+                4 => wc::Field::read_field(&wc::Req(wc::Text), r, 4, wt, &mut f4)?,
+                5 => wc::Field::read_field(&wc::Req(wc::Text), r, 5, wt, &mut f5)?,
+                6 => wc::Field::read_field(&wc::Req(wc::Text), r, 6, wt, &mut f6)?,
+                7 => wc::Field::read_field(&wc::Req(wc::Uuid), r, 7, wt, &mut f7)?,
+                8 => wc::Field::read_field(&wc::Req(wc::UInt64), r, 8, wt, &mut f8)?,
+                9 => wc::Field::read_field(&wc::Req(wc::Enum::<crate::InstanceStatusCodec>::new()), r, 9, wt, &mut f9)?,
+                10 => wc::Field::read_field(&wc::Opt(wc::Rec(crate::OverrideCodec)), r, 10, wt, &mut f10)?,
                 _ => r.skip(wt)?,
             }
         }
-        ::core::result::Result::Ok(::contract_registry::Item {
+        ::core::result::Result::Ok(::contract_registry::Instance {
             id: wc::Field::finish(&wc::Req(wc::Text), f1, 1)?,
-            name: wc::Field::finish(&wc::Req(wc::Text), f2, 2)?,
+            service_name: wc::Field::finish(&wc::Req(wc::Text), f2, 2)?,
+            address: wc::Field::finish(&wc::Req(wc::Text), f3, 3)?,
+            zone: wc::Field::finish(&wc::Req(wc::Text), f4, 4)?,
+            cell: wc::Field::finish(&wc::Req(wc::Text), f5, 5)?,
+            build: wc::Field::finish(&wc::Req(wc::Text), f6, 6)?,
+            incarnation: wc::Field::finish(&wc::Req(wc::Uuid), f7, 7)?,
+            revision: wc::Field::finish(&wc::Req(wc::UInt64), f8, 8)?,
+            status: wc::Field::finish(&wc::Req(wc::Enum::<crate::InstanceStatusCodec>::new()), f9, 9)?,
+            admin_override: wc::Field::finish(&wc::Opt(wc::Rec(crate::OverrideCodec)), f10, 10)?,
         })
     }
 
-    fn to_json(&self, v: &::contract_registry::Item) -> ::core::result::Result<::arch_json::Value, ::arch_wire::Error> {
+    fn to_json(&self, v: &::contract_registry::Instance) -> ::core::result::Result<::arch_json::Value, ::arch_wire::Error> {
         let mut m = ::std::vec::Vec::new();
         if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::Text), &v.id)? {
             m.push((::std::string::String::from("id"), j));
         }
-        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::Text), &v.name)? {
-            m.push((::std::string::String::from("name"), j));
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::Text), &v.service_name)? {
+            m.push((::std::string::String::from("service_name"), j));
+        }
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::Text), &v.address)? {
+            m.push((::std::string::String::from("address"), j));
+        }
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::Text), &v.zone)? {
+            m.push((::std::string::String::from("zone"), j));
+        }
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::Text), &v.cell)? {
+            m.push((::std::string::String::from("cell"), j));
+        }
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::Text), &v.build)? {
+            m.push((::std::string::String::from("build"), j));
+        }
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::Uuid), &v.incarnation)? {
+            m.push((::std::string::String::from("incarnation"), j));
+        }
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::UInt64), &v.revision)? {
+            m.push((::std::string::String::from("revision"), j));
+        }
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::Enum::<crate::InstanceStatusCodec>::new()), &v.status)? {
+            m.push((::std::string::String::from("status"), j));
+        }
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Opt(wc::Rec(crate::OverrideCodec)), &v.admin_override)? {
+            m.push((::std::string::String::from("admin_override"), j));
         }
         ::core::result::Result::Ok(::arch_json::Value::Object(m))
     }
 
-    fn read_json(&self, v: &::arch_json::Value, depth: u32) -> ::core::result::Result<::contract_registry::Item, ::arch_wire::Error> {
-        let m = wc::members(v, &["id", "name"])?;
-        ::core::result::Result::Ok(::contract_registry::Item {
+    fn read_json(&self, v: &::arch_json::Value, depth: u32) -> ::core::result::Result<::contract_registry::Instance, ::arch_wire::Error> {
+        let m = wc::members(v, &["id", "service_name", "address", "zone", "cell", "build", "incarnation", "revision", "status", "admin_override"])?;
+        ::core::result::Result::Ok(::contract_registry::Instance {
             id: wc::Field::read_json(&wc::Req(wc::Text), m[0], depth)?,
-            name: wc::Field::read_json(&wc::Req(wc::Text), m[1], depth)?,
+            service_name: wc::Field::read_json(&wc::Req(wc::Text), m[1], depth)?,
+            address: wc::Field::read_json(&wc::Req(wc::Text), m[2], depth)?,
+            zone: wc::Field::read_json(&wc::Req(wc::Text), m[3], depth)?,
+            cell: wc::Field::read_json(&wc::Req(wc::Text), m[4], depth)?,
+            build: wc::Field::read_json(&wc::Req(wc::Text), m[5], depth)?,
+            incarnation: wc::Field::read_json(&wc::Req(wc::Uuid), m[6], depth)?,
+            revision: wc::Field::read_json(&wc::Req(wc::UInt64), m[7], depth)?,
+            status: wc::Field::read_json(&wc::Req(wc::Enum::<crate::InstanceStatusCodec>::new()), m[8], depth)?,
+            admin_override: wc::Field::read_json(&wc::Opt(wc::Rec(crate::OverrideCodec)), m[9], depth)?,
         })
     }
 }
 
-/// The cxw and JSON codec of [`::contract_registry::RegistryItemCreated`].
+/// The cxw and JSON codec of [`::contract_registry::Snapshot`].
 #[derive(Debug, Clone, Copy, Default)]
-pub struct RegistryItemCreatedCodec;
+pub struct SnapshotCodec;
 
-impl wc::RecordCodec<::contract_registry::RegistryItemCreated> for RegistryItemCreatedCodec {
-    fn write_body(&self, w: &mut ::arch_wire::Writer, v: &::contract_registry::RegistryItemCreated) -> ::core::result::Result<(), ::arch_wire::Error> {
-        wc::Field::write_field(&wc::Req(wc::Rec(crate::ItemCodec)), w, 1, &v.item)?;
+impl wc::RecordCodec<::contract_registry::Snapshot> for SnapshotCodec {
+    fn write_body(&self, w: &mut ::arch_wire::Writer, v: &::contract_registry::Snapshot) -> ::core::result::Result<(), ::arch_wire::Error> {
+        wc::Field::write_field(&wc::List(wc::Rec(crate::InstanceCodec)), w, 1, &v.instances)?;
+        wc::Field::write_field(&wc::Req(wc::UInt64), w, 2, &v.digest)?;
         ::core::result::Result::Ok(())
     }
 
-    fn read_body(&self, r: &mut ::arch_wire::Reader<'_>) -> ::core::result::Result<::contract_registry::RegistryItemCreated, ::arch_wire::Error> {
+    fn read_body(&self, r: &mut ::arch_wire::Reader<'_>) -> ::core::result::Result<::contract_registry::Snapshot, ::arch_wire::Error> {
         let mut f1 = ::core::option::Option::None;
+        let mut f2 = ::core::option::Option::None;
         while let ::core::option::Option::Some((n, wt)) = r.next_field()? {
             match n {
-                1 => wc::Field::read_field(&wc::Req(wc::Rec(crate::ItemCodec)), r, 1, wt, &mut f1)?,
+                1 => wc::Field::read_field(&wc::List(wc::Rec(crate::InstanceCodec)), r, 1, wt, &mut f1)?,
+                2 => wc::Field::read_field(&wc::Req(wc::UInt64), r, 2, wt, &mut f2)?,
                 _ => r.skip(wt)?,
             }
         }
-        ::core::result::Result::Ok(::contract_registry::RegistryItemCreated {
-            item: wc::Field::finish(&wc::Req(wc::Rec(crate::ItemCodec)), f1, 1)?,
+        ::core::result::Result::Ok(::contract_registry::Snapshot {
+            instances: wc::Field::finish(&wc::List(wc::Rec(crate::InstanceCodec)), f1, 1)?,
+            digest: wc::Field::finish(&wc::Req(wc::UInt64), f2, 2)?,
         })
     }
 
-    fn to_json(&self, v: &::contract_registry::RegistryItemCreated) -> ::core::result::Result<::arch_json::Value, ::arch_wire::Error> {
+    fn to_json(&self, v: &::contract_registry::Snapshot) -> ::core::result::Result<::arch_json::Value, ::arch_wire::Error> {
         let mut m = ::std::vec::Vec::new();
-        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::Rec(crate::ItemCodec)), &v.item)? {
-            m.push((::std::string::String::from("item"), j));
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::List(wc::Rec(crate::InstanceCodec)), &v.instances)? {
+            m.push((::std::string::String::from("instances"), j));
+        }
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::UInt64), &v.digest)? {
+            m.push((::std::string::String::from("digest"), j));
         }
         ::core::result::Result::Ok(::arch_json::Value::Object(m))
     }
 
-    fn read_json(&self, v: &::arch_json::Value, depth: u32) -> ::core::result::Result<::contract_registry::RegistryItemCreated, ::arch_wire::Error> {
-        let m = wc::members(v, &["item"])?;
-        ::core::result::Result::Ok(::contract_registry::RegistryItemCreated {
-            item: wc::Field::read_json(&wc::Req(wc::Rec(crate::ItemCodec)), m[0], depth)?,
+    fn read_json(&self, v: &::arch_json::Value, depth: u32) -> ::core::result::Result<::contract_registry::Snapshot, ::arch_wire::Error> {
+        let m = wc::members(v, &["instances", "digest"])?;
+        ::core::result::Result::Ok(::contract_registry::Snapshot {
+            instances: wc::Field::read_json(&wc::List(wc::Rec(crate::InstanceCodec)), m[0], depth)?,
+            digest: wc::Field::read_json(&wc::Req(wc::UInt64), m[1], depth)?,
         })
     }
 }
 
-/// The numbers and names of [`::contract_registry::ItemErrorCode`]; `wc::Enum::<ItemErrorCodeCodec>` is its codec.
+/// The cxw and JSON codec of [`::contract_registry::Delta`].
 #[derive(Debug, Clone, Copy, Default)]
-pub struct ItemErrorCodeCodec;
+pub struct DeltaCodec;
 
-impl wc::WireEnum for ItemErrorCodeCodec {
-    type Value = ::contract_registry::ItemErrorCode;
+impl wc::RecordCodec<::contract_registry::Delta> for DeltaCodec {
+    fn write_body(&self, w: &mut ::arch_wire::Writer, v: &::contract_registry::Delta) -> ::core::result::Result<(), ::arch_wire::Error> {
+        wc::Field::write_field(&wc::List(wc::Rec(crate::InstanceCodec)), w, 1, &v.changed)?;
+        wc::Field::write_field(&wc::List(wc::Text), w, 2, &v.removed)?;
+        wc::Field::write_field(&wc::Req(wc::UInt64), w, 3, &v.digest)?;
+        ::core::result::Result::Ok(())
+    }
 
-    fn number(v: ::contract_registry::ItemErrorCode) -> u64 {
+    fn read_body(&self, r: &mut ::arch_wire::Reader<'_>) -> ::core::result::Result<::contract_registry::Delta, ::arch_wire::Error> {
+        let mut f1 = ::core::option::Option::None;
+        let mut f2 = ::core::option::Option::None;
+        let mut f3 = ::core::option::Option::None;
+        while let ::core::option::Option::Some((n, wt)) = r.next_field()? {
+            match n {
+                1 => wc::Field::read_field(&wc::List(wc::Rec(crate::InstanceCodec)), r, 1, wt, &mut f1)?,
+                2 => wc::Field::read_field(&wc::List(wc::Text), r, 2, wt, &mut f2)?,
+                3 => wc::Field::read_field(&wc::Req(wc::UInt64), r, 3, wt, &mut f3)?,
+                _ => r.skip(wt)?,
+            }
+        }
+        ::core::result::Result::Ok(::contract_registry::Delta {
+            changed: wc::Field::finish(&wc::List(wc::Rec(crate::InstanceCodec)), f1, 1)?,
+            removed: wc::Field::finish(&wc::List(wc::Text), f2, 2)?,
+            digest: wc::Field::finish(&wc::Req(wc::UInt64), f3, 3)?,
+        })
+    }
+
+    fn to_json(&self, v: &::contract_registry::Delta) -> ::core::result::Result<::arch_json::Value, ::arch_wire::Error> {
+        let mut m = ::std::vec::Vec::new();
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::List(wc::Rec(crate::InstanceCodec)), &v.changed)? {
+            m.push((::std::string::String::from("changed"), j));
+        }
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::List(wc::Text), &v.removed)? {
+            m.push((::std::string::String::from("removed"), j));
+        }
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::UInt64), &v.digest)? {
+            m.push((::std::string::String::from("digest"), j));
+        }
+        ::core::result::Result::Ok(::arch_json::Value::Object(m))
+    }
+
+    fn read_json(&self, v: &::arch_json::Value, depth: u32) -> ::core::result::Result<::contract_registry::Delta, ::arch_wire::Error> {
+        let m = wc::members(v, &["changed", "removed", "digest"])?;
+        ::core::result::Result::Ok(::contract_registry::Delta {
+            changed: wc::Field::read_json(&wc::List(wc::Rec(crate::InstanceCodec)), m[0], depth)?,
+            removed: wc::Field::read_json(&wc::List(wc::Text), m[1], depth)?,
+            digest: wc::Field::read_json(&wc::Req(wc::UInt64), m[2], depth)?,
+        })
+    }
+}
+
+/// The cxw and JSON codec of [`::contract_registry::NodeStatus`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NodeStatusCodec;
+
+impl wc::RecordCodec<::contract_registry::NodeStatus> for NodeStatusCodec {
+    fn write_body(&self, w: &mut ::arch_wire::Writer, v: &::contract_registry::NodeStatus) -> ::core::result::Result<(), ::arch_wire::Error> {
+        wc::Field::write_field(&wc::Req(wc::UInt32), w, 1, &v.node)?;
+        wc::Field::write_field(&wc::Req(wc::Boolean), w, 2, &v.self_preservation)?;
+        wc::Field::write_field(&wc::Req(wc::UInt32), w, 3, &v.expected)?;
+        wc::Field::write_field(&wc::Req(wc::UInt32), w, 4, &v.threshold)?;
+        wc::Field::write_field(&wc::Req(wc::UInt32), w, 5, &v.last_window_renewals)?;
+        wc::Field::write_field(&wc::Req(wc::Boolean), w, 6, &v.syncing)?;
+        ::core::result::Result::Ok(())
+    }
+
+    fn read_body(&self, r: &mut ::arch_wire::Reader<'_>) -> ::core::result::Result<::contract_registry::NodeStatus, ::arch_wire::Error> {
+        let mut f1 = ::core::option::Option::None;
+        let mut f2 = ::core::option::Option::None;
+        let mut f3 = ::core::option::Option::None;
+        let mut f4 = ::core::option::Option::None;
+        let mut f5 = ::core::option::Option::None;
+        let mut f6 = ::core::option::Option::None;
+        while let ::core::option::Option::Some((n, wt)) = r.next_field()? {
+            match n {
+                1 => wc::Field::read_field(&wc::Req(wc::UInt32), r, 1, wt, &mut f1)?,
+                2 => wc::Field::read_field(&wc::Req(wc::Boolean), r, 2, wt, &mut f2)?,
+                3 => wc::Field::read_field(&wc::Req(wc::UInt32), r, 3, wt, &mut f3)?,
+                4 => wc::Field::read_field(&wc::Req(wc::UInt32), r, 4, wt, &mut f4)?,
+                5 => wc::Field::read_field(&wc::Req(wc::UInt32), r, 5, wt, &mut f5)?,
+                6 => wc::Field::read_field(&wc::Req(wc::Boolean), r, 6, wt, &mut f6)?,
+                _ => r.skip(wt)?,
+            }
+        }
+        ::core::result::Result::Ok(::contract_registry::NodeStatus {
+            node: wc::Field::finish(&wc::Req(wc::UInt32), f1, 1)?,
+            self_preservation: wc::Field::finish(&wc::Req(wc::Boolean), f2, 2)?,
+            expected: wc::Field::finish(&wc::Req(wc::UInt32), f3, 3)?,
+            threshold: wc::Field::finish(&wc::Req(wc::UInt32), f4, 4)?,
+            last_window_renewals: wc::Field::finish(&wc::Req(wc::UInt32), f5, 5)?,
+            syncing: wc::Field::finish(&wc::Req(wc::Boolean), f6, 6)?,
+        })
+    }
+
+    fn to_json(&self, v: &::contract_registry::NodeStatus) -> ::core::result::Result<::arch_json::Value, ::arch_wire::Error> {
+        let mut m = ::std::vec::Vec::new();
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::UInt32), &v.node)? {
+            m.push((::std::string::String::from("node"), j));
+        }
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::Boolean), &v.self_preservation)? {
+            m.push((::std::string::String::from("self_preservation"), j));
+        }
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::UInt32), &v.expected)? {
+            m.push((::std::string::String::from("expected"), j));
+        }
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::UInt32), &v.threshold)? {
+            m.push((::std::string::String::from("threshold"), j));
+        }
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::UInt32), &v.last_window_renewals)? {
+            m.push((::std::string::String::from("last_window_renewals"), j));
+        }
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::Boolean), &v.syncing)? {
+            m.push((::std::string::String::from("syncing"), j));
+        }
+        ::core::result::Result::Ok(::arch_json::Value::Object(m))
+    }
+
+    fn read_json(&self, v: &::arch_json::Value, depth: u32) -> ::core::result::Result<::contract_registry::NodeStatus, ::arch_wire::Error> {
+        let m = wc::members(v, &["node", "self_preservation", "expected", "threshold", "last_window_renewals", "syncing"])?;
+        ::core::result::Result::Ok(::contract_registry::NodeStatus {
+            node: wc::Field::read_json(&wc::Req(wc::UInt32), m[0], depth)?,
+            self_preservation: wc::Field::read_json(&wc::Req(wc::Boolean), m[1], depth)?,
+            expected: wc::Field::read_json(&wc::Req(wc::UInt32), m[2], depth)?,
+            threshold: wc::Field::read_json(&wc::Req(wc::UInt32), m[3], depth)?,
+            last_window_renewals: wc::Field::read_json(&wc::Req(wc::UInt32), m[4], depth)?,
+            syncing: wc::Field::read_json(&wc::Req(wc::Boolean), m[5], depth)?,
+        })
+    }
+}
+
+/// The numbers and names of [`::contract_registry::RegistryErrorCode`]; `wc::Enum::<RegistryErrorCodeCodec>` is its codec.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RegistryErrorCodeCodec;
+
+impl wc::WireEnum for RegistryErrorCodeCodec {
+    type Value = ::contract_registry::RegistryErrorCode;
+
+    fn number(v: ::contract_registry::RegistryErrorCode) -> u64 {
         v as u64
     }
 
-    fn from_number(n: u64) -> ::core::option::Option<::contract_registry::ItemErrorCode> {
+    fn from_number(n: u64) -> ::core::option::Option<::contract_registry::RegistryErrorCode> {
         match n {
-            1 => ::core::option::Option::Some(::contract_registry::ItemErrorCode::ItemNotFound),
+            1 => ::core::option::Option::Some(::contract_registry::RegistryErrorCode::NotFound),
+            2 => ::core::option::Option::Some(::contract_registry::RegistryErrorCode::Superseded),
+            3 => ::core::option::Option::Some(::contract_registry::RegistryErrorCode::Syncing),
+            4 => ::core::option::Option::Some(::contract_registry::RegistryErrorCode::InvalidInstance),
             _ => ::core::option::Option::None,
         }
     }
 
-    fn name(v: ::contract_registry::ItemErrorCode) -> &'static str {
+    fn name(v: ::contract_registry::RegistryErrorCode) -> &'static str {
         match v {
-            ::contract_registry::ItemErrorCode::ItemNotFound => "item_not_found",
+            ::contract_registry::RegistryErrorCode::NotFound => "not_found",
+            ::contract_registry::RegistryErrorCode::Superseded => "superseded",
+            ::contract_registry::RegistryErrorCode::Syncing => "syncing",
+            ::contract_registry::RegistryErrorCode::InvalidInstance => "invalid_instance",
         }
     }
 
-    fn from_name(s: &str) -> ::core::option::Option<::contract_registry::ItemErrorCode> {
+    fn from_name(s: &str) -> ::core::option::Option<::contract_registry::RegistryErrorCode> {
         match s {
-            "item_not_found" => ::core::option::Option::Some(::contract_registry::ItemErrorCode::ItemNotFound),
+            "not_found" => ::core::option::Option::Some(::contract_registry::RegistryErrorCode::NotFound),
+            "superseded" => ::core::option::Option::Some(::contract_registry::RegistryErrorCode::Superseded),
+            "syncing" => ::core::option::Option::Some(::contract_registry::RegistryErrorCode::Syncing),
+            "invalid_instance" => ::core::option::Option::Some(::contract_registry::RegistryErrorCode::InvalidInstance),
             _ => ::core::option::Option::None,
         }
     }
 }
 
-/// The request record of [`RegistryApiServer::get_item`]: its parameters, numbered as declared.
+/// The request record of [`RegistryServer::register`]: its parameters, numbered as declared.
 #[derive(Debug, Clone, PartialEq)]
-pub struct RegistryApiGetItemRequest {
-    pub id: ::std::string::String,
+pub struct RegistryRegisterRequest {
+    pub instance: ::contract_registry::Instance,
+    pub replicated: bool,
 }
 
-/// The cxw and JSON codec of [`RegistryApiGetItemRequest`].
+/// The cxw and JSON codec of [`RegistryRegisterRequest`].
 #[derive(Debug, Clone, Copy, Default)]
-pub struct RegistryApiGetItemRequestCodec;
+pub struct RegistryRegisterRequestCodec;
 
-impl wc::RecordCodec<crate::RegistryApiGetItemRequest> for RegistryApiGetItemRequestCodec {
-    fn write_body(&self, w: &mut ::arch_wire::Writer, v: &crate::RegistryApiGetItemRequest) -> ::core::result::Result<(), ::arch_wire::Error> {
-        wc::Field::write_field(&wc::Req(wc::Text), w, 1, &v.id)?;
+impl wc::RecordCodec<crate::RegistryRegisterRequest> for RegistryRegisterRequestCodec {
+    fn write_body(&self, w: &mut ::arch_wire::Writer, v: &crate::RegistryRegisterRequest) -> ::core::result::Result<(), ::arch_wire::Error> {
+        wc::Field::write_field(&wc::Req(wc::Rec(crate::InstanceCodec)), w, 1, &v.instance)?;
+        wc::Field::write_field(&wc::Req(wc::Boolean), w, 2, &v.replicated)?;
         ::core::result::Result::Ok(())
     }
 
-    fn read_body(&self, r: &mut ::arch_wire::Reader<'_>) -> ::core::result::Result<crate::RegistryApiGetItemRequest, ::arch_wire::Error> {
+    fn read_body(&self, r: &mut ::arch_wire::Reader<'_>) -> ::core::result::Result<crate::RegistryRegisterRequest, ::arch_wire::Error> {
         let mut f1 = ::core::option::Option::None;
+        let mut f2 = ::core::option::Option::None;
         while let ::core::option::Option::Some((n, wt)) = r.next_field()? {
             match n {
-                1 => wc::Field::read_field(&wc::Req(wc::Text), r, 1, wt, &mut f1)?,
+                1 => wc::Field::read_field(&wc::Req(wc::Rec(crate::InstanceCodec)), r, 1, wt, &mut f1)?,
+                2 => wc::Field::read_field(&wc::Req(wc::Boolean), r, 2, wt, &mut f2)?,
                 _ => r.skip(wt)?,
             }
         }
-        ::core::result::Result::Ok(crate::RegistryApiGetItemRequest {
-            id: wc::Field::finish(&wc::Req(wc::Text), f1, 1)?,
+        ::core::result::Result::Ok(crate::RegistryRegisterRequest {
+            instance: wc::Field::finish(&wc::Req(wc::Rec(crate::InstanceCodec)), f1, 1)?,
+            replicated: wc::Field::finish(&wc::Req(wc::Boolean), f2, 2)?,
         })
     }
 
-    fn to_json(&self, v: &crate::RegistryApiGetItemRequest) -> ::core::result::Result<::arch_json::Value, ::arch_wire::Error> {
+    fn to_json(&self, v: &crate::RegistryRegisterRequest) -> ::core::result::Result<::arch_json::Value, ::arch_wire::Error> {
         let mut m = ::std::vec::Vec::new();
-        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::Text), &v.id)? {
-            m.push((::std::string::String::from("id"), j));
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::Rec(crate::InstanceCodec)), &v.instance)? {
+            m.push((::std::string::String::from("instance"), j));
+        }
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::Boolean), &v.replicated)? {
+            m.push((::std::string::String::from("replicated"), j));
         }
         ::core::result::Result::Ok(::arch_json::Value::Object(m))
     }
 
-    fn read_json(&self, v: &::arch_json::Value, depth: u32) -> ::core::result::Result<crate::RegistryApiGetItemRequest, ::arch_wire::Error> {
-        let m = wc::members(v, &["id"])?;
-        ::core::result::Result::Ok(crate::RegistryApiGetItemRequest {
-            id: wc::Field::read_json(&wc::Req(wc::Text), m[0], depth)?,
+    fn read_json(&self, v: &::arch_json::Value, depth: u32) -> ::core::result::Result<crate::RegistryRegisterRequest, ::arch_wire::Error> {
+        let m = wc::members(v, &["instance", "replicated"])?;
+        ::core::result::Result::Ok(crate::RegistryRegisterRequest {
+            instance: wc::Field::read_json(&wc::Req(wc::Rec(crate::InstanceCodec)), m[0], depth)?,
+            replicated: wc::Field::read_json(&wc::Req(wc::Boolean), m[1], depth)?,
         })
     }
 }
 
-/// The server side of service `RegistryApi`: implement it, then serve [`RegistryApiService`].
-/// Reads items.
-#[allow(async_fn_in_trait)]
-pub trait RegistryApiServer {
-    /// The item with this id.
-    async fn get_item(&self, ctx: &::arch_wire::CallContext, id: ::std::string::String) -> ::core::result::Result<::contract_registry::Item, ::arch_wire::CallError<::contract_kernel::Error<::contract_registry::ItemErrorCode>>>;
+/// The request record of [`RegistryServer::renew`]: its parameters, numbered as declared.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RegistryRenewRequest {
+    pub id: ::std::string::String,
+    pub incarnation: ::crossdb_types::uuid::Uuid,
+    pub revision: u64,
+    pub replicated: bool,
 }
 
-/// The methods of service `RegistryApi`, in declaration order.
-pub const REGISTRY_API_METHODS: &[::arch_wire::MethodInfo] = &[
-    ::arch_wire::MethodInfo { name: "get_item", path: "/registry.RegistryApi/get_item", kind: ::arch_wire::MethodKind::Unary, command: false },
+/// The cxw and JSON codec of [`RegistryRenewRequest`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RegistryRenewRequestCodec;
+
+impl wc::RecordCodec<crate::RegistryRenewRequest> for RegistryRenewRequestCodec {
+    fn write_body(&self, w: &mut ::arch_wire::Writer, v: &crate::RegistryRenewRequest) -> ::core::result::Result<(), ::arch_wire::Error> {
+        wc::Field::write_field(&wc::Req(wc::Text), w, 1, &v.id)?;
+        wc::Field::write_field(&wc::Req(wc::Uuid), w, 2, &v.incarnation)?;
+        wc::Field::write_field(&wc::Req(wc::UInt64), w, 3, &v.revision)?;
+        wc::Field::write_field(&wc::Req(wc::Boolean), w, 4, &v.replicated)?;
+        ::core::result::Result::Ok(())
+    }
+
+    fn read_body(&self, r: &mut ::arch_wire::Reader<'_>) -> ::core::result::Result<crate::RegistryRenewRequest, ::arch_wire::Error> {
+        let mut f1 = ::core::option::Option::None;
+        let mut f2 = ::core::option::Option::None;
+        let mut f3 = ::core::option::Option::None;
+        let mut f4 = ::core::option::Option::None;
+        while let ::core::option::Option::Some((n, wt)) = r.next_field()? {
+            match n {
+                1 => wc::Field::read_field(&wc::Req(wc::Text), r, 1, wt, &mut f1)?,
+                2 => wc::Field::read_field(&wc::Req(wc::Uuid), r, 2, wt, &mut f2)?,
+                3 => wc::Field::read_field(&wc::Req(wc::UInt64), r, 3, wt, &mut f3)?,
+                4 => wc::Field::read_field(&wc::Req(wc::Boolean), r, 4, wt, &mut f4)?,
+                _ => r.skip(wt)?,
+            }
+        }
+        ::core::result::Result::Ok(crate::RegistryRenewRequest {
+            id: wc::Field::finish(&wc::Req(wc::Text), f1, 1)?,
+            incarnation: wc::Field::finish(&wc::Req(wc::Uuid), f2, 2)?,
+            revision: wc::Field::finish(&wc::Req(wc::UInt64), f3, 3)?,
+            replicated: wc::Field::finish(&wc::Req(wc::Boolean), f4, 4)?,
+        })
+    }
+
+    fn to_json(&self, v: &crate::RegistryRenewRequest) -> ::core::result::Result<::arch_json::Value, ::arch_wire::Error> {
+        let mut m = ::std::vec::Vec::new();
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::Text), &v.id)? {
+            m.push((::std::string::String::from("id"), j));
+        }
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::Uuid), &v.incarnation)? {
+            m.push((::std::string::String::from("incarnation"), j));
+        }
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::UInt64), &v.revision)? {
+            m.push((::std::string::String::from("revision"), j));
+        }
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::Boolean), &v.replicated)? {
+            m.push((::std::string::String::from("replicated"), j));
+        }
+        ::core::result::Result::Ok(::arch_json::Value::Object(m))
+    }
+
+    fn read_json(&self, v: &::arch_json::Value, depth: u32) -> ::core::result::Result<crate::RegistryRenewRequest, ::arch_wire::Error> {
+        let m = wc::members(v, &["id", "incarnation", "revision", "replicated"])?;
+        ::core::result::Result::Ok(crate::RegistryRenewRequest {
+            id: wc::Field::read_json(&wc::Req(wc::Text), m[0], depth)?,
+            incarnation: wc::Field::read_json(&wc::Req(wc::Uuid), m[1], depth)?,
+            revision: wc::Field::read_json(&wc::Req(wc::UInt64), m[2], depth)?,
+            replicated: wc::Field::read_json(&wc::Req(wc::Boolean), m[3], depth)?,
+        })
+    }
+}
+
+/// The request record of [`RegistryServer::cancel`]: its parameters, numbered as declared.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RegistryCancelRequest {
+    pub id: ::std::string::String,
+    pub incarnation: ::crossdb_types::uuid::Uuid,
+    pub replicated: bool,
+}
+
+/// The cxw and JSON codec of [`RegistryCancelRequest`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RegistryCancelRequestCodec;
+
+impl wc::RecordCodec<crate::RegistryCancelRequest> for RegistryCancelRequestCodec {
+    fn write_body(&self, w: &mut ::arch_wire::Writer, v: &crate::RegistryCancelRequest) -> ::core::result::Result<(), ::arch_wire::Error> {
+        wc::Field::write_field(&wc::Req(wc::Text), w, 1, &v.id)?;
+        wc::Field::write_field(&wc::Req(wc::Uuid), w, 2, &v.incarnation)?;
+        wc::Field::write_field(&wc::Req(wc::Boolean), w, 3, &v.replicated)?;
+        ::core::result::Result::Ok(())
+    }
+
+    fn read_body(&self, r: &mut ::arch_wire::Reader<'_>) -> ::core::result::Result<crate::RegistryCancelRequest, ::arch_wire::Error> {
+        let mut f1 = ::core::option::Option::None;
+        let mut f2 = ::core::option::Option::None;
+        let mut f3 = ::core::option::Option::None;
+        while let ::core::option::Option::Some((n, wt)) = r.next_field()? {
+            match n {
+                1 => wc::Field::read_field(&wc::Req(wc::Text), r, 1, wt, &mut f1)?,
+                2 => wc::Field::read_field(&wc::Req(wc::Uuid), r, 2, wt, &mut f2)?,
+                3 => wc::Field::read_field(&wc::Req(wc::Boolean), r, 3, wt, &mut f3)?,
+                _ => r.skip(wt)?,
+            }
+        }
+        ::core::result::Result::Ok(crate::RegistryCancelRequest {
+            id: wc::Field::finish(&wc::Req(wc::Text), f1, 1)?,
+            incarnation: wc::Field::finish(&wc::Req(wc::Uuid), f2, 2)?,
+            replicated: wc::Field::finish(&wc::Req(wc::Boolean), f3, 3)?,
+        })
+    }
+
+    fn to_json(&self, v: &crate::RegistryCancelRequest) -> ::core::result::Result<::arch_json::Value, ::arch_wire::Error> {
+        let mut m = ::std::vec::Vec::new();
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::Text), &v.id)? {
+            m.push((::std::string::String::from("id"), j));
+        }
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::Uuid), &v.incarnation)? {
+            m.push((::std::string::String::from("incarnation"), j));
+        }
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::Boolean), &v.replicated)? {
+            m.push((::std::string::String::from("replicated"), j));
+        }
+        ::core::result::Result::Ok(::arch_json::Value::Object(m))
+    }
+
+    fn read_json(&self, v: &::arch_json::Value, depth: u32) -> ::core::result::Result<crate::RegistryCancelRequest, ::arch_wire::Error> {
+        let m = wc::members(v, &["id", "incarnation", "replicated"])?;
+        ::core::result::Result::Ok(crate::RegistryCancelRequest {
+            id: wc::Field::read_json(&wc::Req(wc::Text), m[0], depth)?,
+            incarnation: wc::Field::read_json(&wc::Req(wc::Uuid), m[1], depth)?,
+            replicated: wc::Field::read_json(&wc::Req(wc::Boolean), m[2], depth)?,
+        })
+    }
+}
+
+/// The request record of [`RegistryServer::set_override`]: its parameters, numbered as declared.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RegistrySetOverrideRequest {
+    pub id: ::std::string::String,
+    pub out_of_service: bool,
+    pub stamp: ::core::option::Option<::contract_registry::Override>,
+    pub replicated: bool,
+}
+
+/// The cxw and JSON codec of [`RegistrySetOverrideRequest`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RegistrySetOverrideRequestCodec;
+
+impl wc::RecordCodec<crate::RegistrySetOverrideRequest> for RegistrySetOverrideRequestCodec {
+    fn write_body(&self, w: &mut ::arch_wire::Writer, v: &crate::RegistrySetOverrideRequest) -> ::core::result::Result<(), ::arch_wire::Error> {
+        wc::Field::write_field(&wc::Req(wc::Text), w, 1, &v.id)?;
+        wc::Field::write_field(&wc::Req(wc::Boolean), w, 2, &v.out_of_service)?;
+        wc::Field::write_field(&wc::Opt(wc::Rec(crate::OverrideCodec)), w, 3, &v.stamp)?;
+        wc::Field::write_field(&wc::Req(wc::Boolean), w, 4, &v.replicated)?;
+        ::core::result::Result::Ok(())
+    }
+
+    fn read_body(&self, r: &mut ::arch_wire::Reader<'_>) -> ::core::result::Result<crate::RegistrySetOverrideRequest, ::arch_wire::Error> {
+        let mut f1 = ::core::option::Option::None;
+        let mut f2 = ::core::option::Option::None;
+        let mut f3 = ::core::option::Option::None;
+        let mut f4 = ::core::option::Option::None;
+        while let ::core::option::Option::Some((n, wt)) = r.next_field()? {
+            match n {
+                1 => wc::Field::read_field(&wc::Req(wc::Text), r, 1, wt, &mut f1)?,
+                2 => wc::Field::read_field(&wc::Req(wc::Boolean), r, 2, wt, &mut f2)?,
+                3 => wc::Field::read_field(&wc::Opt(wc::Rec(crate::OverrideCodec)), r, 3, wt, &mut f3)?,
+                4 => wc::Field::read_field(&wc::Req(wc::Boolean), r, 4, wt, &mut f4)?,
+                _ => r.skip(wt)?,
+            }
+        }
+        ::core::result::Result::Ok(crate::RegistrySetOverrideRequest {
+            id: wc::Field::finish(&wc::Req(wc::Text), f1, 1)?,
+            out_of_service: wc::Field::finish(&wc::Req(wc::Boolean), f2, 2)?,
+            stamp: wc::Field::finish(&wc::Opt(wc::Rec(crate::OverrideCodec)), f3, 3)?,
+            replicated: wc::Field::finish(&wc::Req(wc::Boolean), f4, 4)?,
+        })
+    }
+
+    fn to_json(&self, v: &crate::RegistrySetOverrideRequest) -> ::core::result::Result<::arch_json::Value, ::arch_wire::Error> {
+        let mut m = ::std::vec::Vec::new();
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::Text), &v.id)? {
+            m.push((::std::string::String::from("id"), j));
+        }
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::Boolean), &v.out_of_service)? {
+            m.push((::std::string::String::from("out_of_service"), j));
+        }
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Opt(wc::Rec(crate::OverrideCodec)), &v.stamp)? {
+            m.push((::std::string::String::from("stamp"), j));
+        }
+        if let ::core::option::Option::Some(j) = wc::Field::to_json(&wc::Req(wc::Boolean), &v.replicated)? {
+            m.push((::std::string::String::from("replicated"), j));
+        }
+        ::core::result::Result::Ok(::arch_json::Value::Object(m))
+    }
+
+    fn read_json(&self, v: &::arch_json::Value, depth: u32) -> ::core::result::Result<crate::RegistrySetOverrideRequest, ::arch_wire::Error> {
+        let m = wc::members(v, &["id", "out_of_service", "stamp", "replicated"])?;
+        ::core::result::Result::Ok(crate::RegistrySetOverrideRequest {
+            id: wc::Field::read_json(&wc::Req(wc::Text), m[0], depth)?,
+            out_of_service: wc::Field::read_json(&wc::Req(wc::Boolean), m[1], depth)?,
+            stamp: wc::Field::read_json(&wc::Opt(wc::Rec(crate::OverrideCodec)), m[2], depth)?,
+            replicated: wc::Field::read_json(&wc::Req(wc::Boolean), m[3], depth)?,
+        })
+    }
+}
+
+/// The request record of [`RegistryServer::fetch_full`]: its parameters, numbered as declared.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RegistryFetchFullRequest {}
+
+/// The cxw and JSON codec of [`RegistryFetchFullRequest`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RegistryFetchFullRequestCodec;
+
+impl wc::RecordCodec<crate::RegistryFetchFullRequest> for RegistryFetchFullRequestCodec {
+    fn write_body(&self, w: &mut ::arch_wire::Writer, v: &crate::RegistryFetchFullRequest) -> ::core::result::Result<(), ::arch_wire::Error> {
+        let _ = (w, v);
+        ::core::result::Result::Ok(())
+    }
+
+    fn read_body(&self, r: &mut ::arch_wire::Reader<'_>) -> ::core::result::Result<crate::RegistryFetchFullRequest, ::arch_wire::Error> {
+        while let ::core::option::Option::Some((_, wt)) = r.next_field()? {
+            r.skip(wt)?;
+        }
+        ::core::result::Result::Ok(crate::RegistryFetchFullRequest {})
+    }
+
+    fn to_json(&self, v: &crate::RegistryFetchFullRequest) -> ::core::result::Result<::arch_json::Value, ::arch_wire::Error> {
+        let _ = v;
+        ::core::result::Result::Ok(::arch_json::Value::Object(::std::vec::Vec::new()))
+    }
+
+    fn read_json(&self, v: &::arch_json::Value, depth: u32) -> ::core::result::Result<crate::RegistryFetchFullRequest, ::arch_wire::Error> {
+        let _ = depth;
+        wc::members(v, &[])?;
+        ::core::result::Result::Ok(crate::RegistryFetchFullRequest {})
+    }
+}
+
+/// The request record of [`RegistryServer::fetch_delta`]: its parameters, numbered as declared.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RegistryFetchDeltaRequest {}
+
+/// The cxw and JSON codec of [`RegistryFetchDeltaRequest`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RegistryFetchDeltaRequestCodec;
+
+impl wc::RecordCodec<crate::RegistryFetchDeltaRequest> for RegistryFetchDeltaRequestCodec {
+    fn write_body(&self, w: &mut ::arch_wire::Writer, v: &crate::RegistryFetchDeltaRequest) -> ::core::result::Result<(), ::arch_wire::Error> {
+        let _ = (w, v);
+        ::core::result::Result::Ok(())
+    }
+
+    fn read_body(&self, r: &mut ::arch_wire::Reader<'_>) -> ::core::result::Result<crate::RegistryFetchDeltaRequest, ::arch_wire::Error> {
+        while let ::core::option::Option::Some((_, wt)) = r.next_field()? {
+            r.skip(wt)?;
+        }
+        ::core::result::Result::Ok(crate::RegistryFetchDeltaRequest {})
+    }
+
+    fn to_json(&self, v: &crate::RegistryFetchDeltaRequest) -> ::core::result::Result<::arch_json::Value, ::arch_wire::Error> {
+        let _ = v;
+        ::core::result::Result::Ok(::arch_json::Value::Object(::std::vec::Vec::new()))
+    }
+
+    fn read_json(&self, v: &::arch_json::Value, depth: u32) -> ::core::result::Result<crate::RegistryFetchDeltaRequest, ::arch_wire::Error> {
+        let _ = depth;
+        wc::members(v, &[])?;
+        ::core::result::Result::Ok(crate::RegistryFetchDeltaRequest {})
+    }
+}
+
+/// The request record of [`RegistryServer::node_status`]: its parameters, numbered as declared.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RegistryNodeStatusRequest {}
+
+/// The cxw and JSON codec of [`RegistryNodeStatusRequest`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RegistryNodeStatusRequestCodec;
+
+impl wc::RecordCodec<crate::RegistryNodeStatusRequest> for RegistryNodeStatusRequestCodec {
+    fn write_body(&self, w: &mut ::arch_wire::Writer, v: &crate::RegistryNodeStatusRequest) -> ::core::result::Result<(), ::arch_wire::Error> {
+        let _ = (w, v);
+        ::core::result::Result::Ok(())
+    }
+
+    fn read_body(&self, r: &mut ::arch_wire::Reader<'_>) -> ::core::result::Result<crate::RegistryNodeStatusRequest, ::arch_wire::Error> {
+        while let ::core::option::Option::Some((_, wt)) = r.next_field()? {
+            r.skip(wt)?;
+        }
+        ::core::result::Result::Ok(crate::RegistryNodeStatusRequest {})
+    }
+
+    fn to_json(&self, v: &crate::RegistryNodeStatusRequest) -> ::core::result::Result<::arch_json::Value, ::arch_wire::Error> {
+        let _ = v;
+        ::core::result::Result::Ok(::arch_json::Value::Object(::std::vec::Vec::new()))
+    }
+
+    fn read_json(&self, v: &::arch_json::Value, depth: u32) -> ::core::result::Result<crate::RegistryNodeStatusRequest, ::arch_wire::Error> {
+        let _ = depth;
+        wc::members(v, &[])?;
+        ::core::result::Result::Ok(crate::RegistryNodeStatusRequest {})
+    }
+}
+
+/// The server side of service `Registry`: implement it, then serve [`RegistryService`].
+/// The service registry.
+#[allow(async_fn_in_trait)]
+pub trait RegistryServer {
+    async fn register(&self, ctx: &::arch_wire::CallContext, instance: ::contract_registry::Instance, replicated: bool) -> ::core::result::Result<bool, ::arch_wire::CallError<::contract_kernel::Error<::contract_registry::RegistryErrorCode>>>;
+
+    async fn renew(&self, ctx: &::arch_wire::CallContext, id: ::std::string::String, incarnation: ::crossdb_types::uuid::Uuid, revision: u64, replicated: bool) -> ::core::result::Result<bool, ::arch_wire::CallError<::contract_kernel::Error<::contract_registry::RegistryErrorCode>>>;
+
+    async fn cancel(&self, ctx: &::arch_wire::CallContext, id: ::std::string::String, incarnation: ::crossdb_types::uuid::Uuid, replicated: bool) -> ::core::result::Result<bool, ::arch_wire::CallError<::contract_kernel::Error<::contract_registry::RegistryErrorCode>>>;
+
+    /// `stamp` is empty from an admin; a forwarding node sends the stamp it assigned.
+    async fn set_override(&self, ctx: &::arch_wire::CallContext, id: ::std::string::String, out_of_service: bool, stamp: ::core::option::Option<::contract_registry::Override>, replicated: bool) -> ::core::result::Result<bool, ::arch_wire::CallError<::contract_kernel::Error<::contract_registry::RegistryErrorCode>>>;
+
+    async fn fetch_full(&self, ctx: &::arch_wire::CallContext) -> ::core::result::Result<::contract_registry::Snapshot, ::arch_wire::CallError<::contract_kernel::Error<::contract_registry::RegistryErrorCode>>>;
+
+    async fn fetch_delta(&self, ctx: &::arch_wire::CallContext) -> ::core::result::Result<::contract_registry::Delta, ::arch_wire::CallError<::contract_kernel::Error<::contract_registry::RegistryErrorCode>>>;
+
+    async fn node_status(&self, ctx: &::arch_wire::CallContext) -> ::core::result::Result<::contract_registry::NodeStatus, ::arch_wire::Failure>;
+}
+
+/// The methods of service `Registry`, in declaration order.
+pub const REGISTRY_METHODS: &[::arch_wire::MethodInfo] = &[
+    ::arch_wire::MethodInfo { name: "register", path: "/registry.Registry/register", kind: ::arch_wire::MethodKind::Unary, command: false },
+    ::arch_wire::MethodInfo { name: "renew", path: "/registry.Registry/renew", kind: ::arch_wire::MethodKind::Unary, command: false },
+    ::arch_wire::MethodInfo { name: "cancel", path: "/registry.Registry/cancel", kind: ::arch_wire::MethodKind::Unary, command: false },
+    ::arch_wire::MethodInfo { name: "set_override", path: "/registry.Registry/set_override", kind: ::arch_wire::MethodKind::Unary, command: false },
+    ::arch_wire::MethodInfo { name: "fetch_full", path: "/registry.Registry/fetch_full", kind: ::arch_wire::MethodKind::Unary, command: false },
+    ::arch_wire::MethodInfo { name: "fetch_delta", path: "/registry.Registry/fetch_delta", kind: ::arch_wire::MethodKind::Unary, command: false },
+    ::arch_wire::MethodInfo { name: "node_status", path: "/registry.Registry/node_status", kind: ::arch_wire::MethodKind::Unary, command: false },
 ];
 
-/// The dispatch of service `RegistryApi`: what `arch-rpc` routes its calls to.
+/// The dispatch of service `Registry`: what `arch-rpc` routes its calls to.
 #[derive(Debug, Clone, Default)]
-pub struct RegistryApiService<S>(pub S);
+pub struct RegistryService<S>(pub S);
 
-impl<S: RegistryApiServer> ::arch_wire::Service for RegistryApiService<S> {
+impl<S: RegistryServer> ::arch_wire::Service for RegistryService<S> {
     fn methods(&self) -> &'static [::arch_wire::MethodInfo] {
-        REGISTRY_API_METHODS
+        REGISTRY_METHODS
     }
 
     fn call<'a>(
@@ -200,9 +844,39 @@ impl<S: RegistryApiServer> ::arch_wire::Service for RegistryApiService<S> {
             let _ = &ctx;
             match method {
                 0 => {
-                    let q = aw::read_request(&mut *call, &RegistryApiGetItemRequestCodec).await?;
-                    let r = self.0.get_item(ctx, q.id).await;
-                    aw::send_reply(call, &wc::ResultReply(wc::Req(wc::Rec(crate::ItemCodec)), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::ItemErrorCodeCodec>::new())))), &aw::split(r)?).await
+                    let q = aw::read_request(&mut *call, &RegistryRegisterRequestCodec).await?;
+                    let r = self.0.register(ctx, q.instance, q.replicated).await;
+                    aw::send_reply(call, &wc::ResultReply(wc::Req(wc::Boolean), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::RegistryErrorCodeCodec>::new())))), &aw::split(r)?).await
+                }
+                1 => {
+                    let q = aw::read_request(&mut *call, &RegistryRenewRequestCodec).await?;
+                    let r = self.0.renew(ctx, q.id, q.incarnation, q.revision, q.replicated).await;
+                    aw::send_reply(call, &wc::ResultReply(wc::Req(wc::Boolean), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::RegistryErrorCodeCodec>::new())))), &aw::split(r)?).await
+                }
+                2 => {
+                    let q = aw::read_request(&mut *call, &RegistryCancelRequestCodec).await?;
+                    let r = self.0.cancel(ctx, q.id, q.incarnation, q.replicated).await;
+                    aw::send_reply(call, &wc::ResultReply(wc::Req(wc::Boolean), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::RegistryErrorCodeCodec>::new())))), &aw::split(r)?).await
+                }
+                3 => {
+                    let q = aw::read_request(&mut *call, &RegistrySetOverrideRequestCodec).await?;
+                    let r = self.0.set_override(ctx, q.id, q.out_of_service, q.stamp, q.replicated).await;
+                    aw::send_reply(call, &wc::ResultReply(wc::Req(wc::Boolean), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::RegistryErrorCodeCodec>::new())))), &aw::split(r)?).await
+                }
+                4 => {
+                    aw::read_request(&mut *call, &RegistryFetchFullRequestCodec).await?;
+                    let r = self.0.fetch_full(ctx).await;
+                    aw::send_reply(call, &wc::ResultReply(wc::Req(wc::Rec(crate::SnapshotCodec)), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::RegistryErrorCodeCodec>::new())))), &aw::split(r)?).await
+                }
+                5 => {
+                    aw::read_request(&mut *call, &RegistryFetchDeltaRequestCodec).await?;
+                    let r = self.0.fetch_delta(ctx).await;
+                    aw::send_reply(call, &wc::ResultReply(wc::Req(wc::Rec(crate::DeltaCodec)), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::RegistryErrorCodeCodec>::new())))), &aw::split(r)?).await
+                }
+                6 => {
+                    aw::read_request(&mut *call, &RegistryNodeStatusRequestCodec).await?;
+                    let r = self.0.node_status(ctx).await;
+                    aw::send_reply(call, &wc::ValueReply(wc::Req(wc::Rec(crate::NodeStatusCodec))), &r?).await
                 }
                 _ => ::core::result::Result::Err(::arch_wire::Failure::new(::arch_wire::Status::UNIMPLEMENTED, "no such method")),
             }
@@ -219,12 +893,60 @@ impl<S: RegistryApiServer> ::arch_wire::Service for RegistryApiService<S> {
             let _ = (&ctx, &body);
             match method {
                 0 => {
-                    let q = match aw::json_request(&RegistryApiGetItemRequestCodec, body) {
+                    let q = match aw::json_request(&RegistryRegisterRequestCodec, body) {
                         ::core::result::Result::Ok(q) => q,
                         ::core::result::Result::Err(f) => return ::arch_wire::JsonOutcome::Failed(f),
                     };
-                    let r = self.0.get_item(ctx, q.id).await;
-                    aw::json_outcome_checked(&wc::ResultReply(wc::Req(wc::Rec(crate::ItemCodec)), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::ItemErrorCodeCodec>::new())))), r)
+                    let r = self.0.register(ctx, q.instance, q.replicated).await;
+                    aw::json_outcome_checked(&wc::ResultReply(wc::Req(wc::Boolean), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::RegistryErrorCodeCodec>::new())))), r)
+                }
+                1 => {
+                    let q = match aw::json_request(&RegistryRenewRequestCodec, body) {
+                        ::core::result::Result::Ok(q) => q,
+                        ::core::result::Result::Err(f) => return ::arch_wire::JsonOutcome::Failed(f),
+                    };
+                    let r = self.0.renew(ctx, q.id, q.incarnation, q.revision, q.replicated).await;
+                    aw::json_outcome_checked(&wc::ResultReply(wc::Req(wc::Boolean), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::RegistryErrorCodeCodec>::new())))), r)
+                }
+                2 => {
+                    let q = match aw::json_request(&RegistryCancelRequestCodec, body) {
+                        ::core::result::Result::Ok(q) => q,
+                        ::core::result::Result::Err(f) => return ::arch_wire::JsonOutcome::Failed(f),
+                    };
+                    let r = self.0.cancel(ctx, q.id, q.incarnation, q.replicated).await;
+                    aw::json_outcome_checked(&wc::ResultReply(wc::Req(wc::Boolean), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::RegistryErrorCodeCodec>::new())))), r)
+                }
+                3 => {
+                    let q = match aw::json_request(&RegistrySetOverrideRequestCodec, body) {
+                        ::core::result::Result::Ok(q) => q,
+                        ::core::result::Result::Err(f) => return ::arch_wire::JsonOutcome::Failed(f),
+                    };
+                    let r = self.0.set_override(ctx, q.id, q.out_of_service, q.stamp, q.replicated).await;
+                    aw::json_outcome_checked(&wc::ResultReply(wc::Req(wc::Boolean), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::RegistryErrorCodeCodec>::new())))), r)
+                }
+                4 => {
+                    let _q = match aw::json_request(&RegistryFetchFullRequestCodec, body) {
+                        ::core::result::Result::Ok(q) => q,
+                        ::core::result::Result::Err(f) => return ::arch_wire::JsonOutcome::Failed(f),
+                    };
+                    let r = self.0.fetch_full(ctx).await;
+                    aw::json_outcome_checked(&wc::ResultReply(wc::Req(wc::Rec(crate::SnapshotCodec)), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::RegistryErrorCodeCodec>::new())))), r)
+                }
+                5 => {
+                    let _q = match aw::json_request(&RegistryFetchDeltaRequestCodec, body) {
+                        ::core::result::Result::Ok(q) => q,
+                        ::core::result::Result::Err(f) => return ::arch_wire::JsonOutcome::Failed(f),
+                    };
+                    let r = self.0.fetch_delta(ctx).await;
+                    aw::json_outcome_checked(&wc::ResultReply(wc::Req(wc::Rec(crate::DeltaCodec)), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::RegistryErrorCodeCodec>::new())))), r)
+                }
+                6 => {
+                    let _q = match aw::json_request(&RegistryNodeStatusRequestCodec, body) {
+                        ::core::result::Result::Ok(q) => q,
+                        ::core::result::Result::Err(f) => return ::arch_wire::JsonOutcome::Failed(f),
+                    };
+                    let r = self.0.node_status(ctx).await;
+                    aw::json_outcome(&wc::ValueReply(wc::Req(wc::Rec(crate::NodeStatusCodec))), r)
                 }
                 _ => ::arch_wire::JsonOutcome::Failed(::arch_wire::Failure::new(
                     ::arch_wire::Status::UNIMPLEMENTED,
@@ -235,40 +957,76 @@ impl<S: RegistryApiServer> ::arch_wire::Service for RegistryApiService<S> {
     }
 }
 
-/// A typed client of service `RegistryApi`, over any [`::arch_wire::Channel`].
+/// A typed client of service `Registry`, over any [`::arch_wire::Channel`].
 #[derive(Debug, Clone)]
-pub struct RegistryApiClient<C> {
+pub struct RegistryClient<C> {
     channel: C,
 }
 
-impl<C: ::arch_wire::Channel> RegistryApiClient<C> {
-    pub fn new(channel: C) -> RegistryApiClient<C> {
-        RegistryApiClient { channel }
+impl<C: ::arch_wire::Channel> RegistryClient<C> {
+    pub fn new(channel: C) -> RegistryClient<C> {
+        RegistryClient { channel }
     }
 
     pub fn channel(&self) -> &C {
         &self.channel
     }
 
-    /// The item with this id.
-    pub async fn get_item(&self, ctx: &::arch_wire::CallContext, id: ::std::string::String) -> ::core::result::Result<::contract_registry::Item, ::arch_wire::CallError<::contract_kernel::Error<::contract_registry::ItemErrorCode>>> {
-        let q = RegistryApiGetItemRequest { id };
-        let start = ::arch_wire::CallStart { path: "/registry.RegistryApi/get_item", ctx, idempotency_key: ::core::option::Option::None, batch: false };
-        aw::checked(aw::unary(&self.channel, start, &RegistryApiGetItemRequestCodec, &q, &wc::ResultReply(wc::Req(wc::Rec(crate::ItemCodec)), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::ItemErrorCodeCodec>::new()))))).await)
+    pub async fn register(&self, ctx: &::arch_wire::CallContext, instance: ::contract_registry::Instance, replicated: bool) -> ::core::result::Result<bool, ::arch_wire::CallError<::contract_kernel::Error<::contract_registry::RegistryErrorCode>>> {
+        let q = RegistryRegisterRequest { instance, replicated };
+        let start = ::arch_wire::CallStart { path: "/registry.Registry/register", ctx, idempotency_key: ::core::option::Option::None, batch: false };
+        aw::checked(aw::unary(&self.channel, start, &RegistryRegisterRequestCodec, &q, &wc::ResultReply(wc::Req(wc::Boolean), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::RegistryErrorCodeCodec>::new()))))).await)
+    }
+
+    pub async fn renew(&self, ctx: &::arch_wire::CallContext, id: ::std::string::String, incarnation: ::crossdb_types::uuid::Uuid, revision: u64, replicated: bool) -> ::core::result::Result<bool, ::arch_wire::CallError<::contract_kernel::Error<::contract_registry::RegistryErrorCode>>> {
+        let q = RegistryRenewRequest { id, incarnation, revision, replicated };
+        let start = ::arch_wire::CallStart { path: "/registry.Registry/renew", ctx, idempotency_key: ::core::option::Option::None, batch: false };
+        aw::checked(aw::unary(&self.channel, start, &RegistryRenewRequestCodec, &q, &wc::ResultReply(wc::Req(wc::Boolean), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::RegistryErrorCodeCodec>::new()))))).await)
+    }
+
+    pub async fn cancel(&self, ctx: &::arch_wire::CallContext, id: ::std::string::String, incarnation: ::crossdb_types::uuid::Uuid, replicated: bool) -> ::core::result::Result<bool, ::arch_wire::CallError<::contract_kernel::Error<::contract_registry::RegistryErrorCode>>> {
+        let q = RegistryCancelRequest { id, incarnation, replicated };
+        let start = ::arch_wire::CallStart { path: "/registry.Registry/cancel", ctx, idempotency_key: ::core::option::Option::None, batch: false };
+        aw::checked(aw::unary(&self.channel, start, &RegistryCancelRequestCodec, &q, &wc::ResultReply(wc::Req(wc::Boolean), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::RegistryErrorCodeCodec>::new()))))).await)
+    }
+
+    /// `stamp` is empty from an admin; a forwarding node sends the stamp it assigned.
+    pub async fn set_override(&self, ctx: &::arch_wire::CallContext, id: ::std::string::String, out_of_service: bool, stamp: ::core::option::Option<::contract_registry::Override>, replicated: bool) -> ::core::result::Result<bool, ::arch_wire::CallError<::contract_kernel::Error<::contract_registry::RegistryErrorCode>>> {
+        let q = RegistrySetOverrideRequest { id, out_of_service, stamp, replicated };
+        let start = ::arch_wire::CallStart { path: "/registry.Registry/set_override", ctx, idempotency_key: ::core::option::Option::None, batch: false };
+        aw::checked(aw::unary(&self.channel, start, &RegistrySetOverrideRequestCodec, &q, &wc::ResultReply(wc::Req(wc::Boolean), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::RegistryErrorCodeCodec>::new()))))).await)
+    }
+
+    pub async fn fetch_full(&self, ctx: &::arch_wire::CallContext) -> ::core::result::Result<::contract_registry::Snapshot, ::arch_wire::CallError<::contract_kernel::Error<::contract_registry::RegistryErrorCode>>> {
+        let q = RegistryFetchFullRequest {};
+        let start = ::arch_wire::CallStart { path: "/registry.Registry/fetch_full", ctx, idempotency_key: ::core::option::Option::None, batch: false };
+        aw::checked(aw::unary(&self.channel, start, &RegistryFetchFullRequestCodec, &q, &wc::ResultReply(wc::Req(wc::Rec(crate::SnapshotCodec)), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::RegistryErrorCodeCodec>::new()))))).await)
+    }
+
+    pub async fn fetch_delta(&self, ctx: &::arch_wire::CallContext) -> ::core::result::Result<::contract_registry::Delta, ::arch_wire::CallError<::contract_kernel::Error<::contract_registry::RegistryErrorCode>>> {
+        let q = RegistryFetchDeltaRequest {};
+        let start = ::arch_wire::CallStart { path: "/registry.Registry/fetch_delta", ctx, idempotency_key: ::core::option::Option::None, batch: false };
+        aw::checked(aw::unary(&self.channel, start, &RegistryFetchDeltaRequestCodec, &q, &wc::ResultReply(wc::Req(wc::Rec(crate::DeltaCodec)), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::RegistryErrorCodeCodec>::new()))))).await)
+    }
+
+    pub async fn node_status(&self, ctx: &::arch_wire::CallContext) -> ::core::result::Result<::contract_registry::NodeStatus, ::arch_wire::Failure> {
+        let q = RegistryNodeStatusRequest {};
+        let start = ::arch_wire::CallStart { path: "/registry.Registry/node_status", ctx, idempotency_key: ::core::option::Option::None, batch: false };
+        aw::unary(&self.channel, start, &RegistryNodeStatusRequestCodec, &q, &wc::ValueReply(wc::Req(wc::Rec(crate::NodeStatusCodec)))).await
     }
 }
 
-/// The in-process adapter of service `RegistryApi` (ARCH 8): the client's methods, served by an implementation in this
+/// The in-process adapter of service `Registry` (ARCH 8): the client's methods, served by an implementation in this
 /// process. A unary method calls it directly after the checks a remote call makes (cancellation, the minimum budget,
 /// strict mode's chatty-call count and the command key); in strict mode the request and the reply also go through
 /// cxw. A streaming method runs the client over a [`::arch_wire::LocalChannel`].
-pub struct RegistryApiLocal<S> {
-    channel: ::arch_wire::LocalChannel<RegistryApiService<S>>,
+pub struct RegistryLocal<S> {
+    channel: ::arch_wire::LocalChannel<RegistryService<S>>,
 }
 
-impl<S: RegistryApiServer> RegistryApiLocal<S> {
-    pub fn new(server: S, options: ::arch_wire::LocalOptions) -> RegistryApiLocal<S> {
-        RegistryApiLocal { channel: ::arch_wire::LocalChannel::new(RegistryApiService(server), options) }
+impl<S: RegistryServer> RegistryLocal<S> {
+    pub fn new(server: S, options: ::arch_wire::LocalOptions) -> RegistryLocal<S> {
+        RegistryLocal { channel: ::arch_wire::LocalChannel::new(RegistryService(server), options) }
     }
 
     /// The implementation.
@@ -276,64 +1034,186 @@ impl<S: RegistryApiServer> RegistryApiLocal<S> {
         &self.channel.service().0
     }
 
-    /// The item with this id.
-    pub async fn get_item(&self, ctx: &::arch_wire::CallContext, id: ::std::string::String) -> ::core::result::Result<::contract_registry::Item, ::arch_wire::CallError<::contract_kernel::Error<::contract_registry::ItemErrorCode>>> {
-        let q = RegistryApiGetItemRequest { id };
+    pub async fn register(&self, ctx: &::arch_wire::CallContext, instance: ::contract_registry::Instance, replicated: bool) -> ::core::result::Result<bool, ::arch_wire::CallError<::contract_kernel::Error<::contract_registry::RegistryErrorCode>>> {
+        let q = RegistryRegisterRequest { instance, replicated };
         let options = self.channel.options();
-        let callee = ::arch_wire::local::enter(ctx, options, "/registry.RegistryApi/get_item", false, ::core::option::Option::None.as_ref())?;
-        let q = if options.strict { ::arch_wire::local::strict_request(&RegistryApiGetItemRequestCodec, q)? } else { q };
-        let r = self.channel.service().0.get_item(&callee, q.id).await;
+        let callee = ::arch_wire::local::enter(ctx, options, "/registry.Registry/register", false, ::core::option::Option::None.as_ref())?;
+        let q = if options.strict { ::arch_wire::local::strict_request(&RegistryRegisterRequestCodec, q)? } else { q };
+        let r = self.channel.service().0.register(&callee, q.instance, q.replicated).await;
         if options.strict {
-            aw::checked(aw::split(r).and_then(|v| ::arch_wire::local::strict_reply(&wc::ResultReply(wc::Req(wc::Rec(crate::ItemCodec)), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::ItemErrorCodeCodec>::new())))), v)))
+            aw::checked(aw::split(r).and_then(|v| ::arch_wire::local::strict_reply(&wc::ResultReply(wc::Req(wc::Boolean), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::RegistryErrorCodeCodec>::new())))), v)))
         } else {
             r
         }
     }
+
+    pub async fn renew(&self, ctx: &::arch_wire::CallContext, id: ::std::string::String, incarnation: ::crossdb_types::uuid::Uuid, revision: u64, replicated: bool) -> ::core::result::Result<bool, ::arch_wire::CallError<::contract_kernel::Error<::contract_registry::RegistryErrorCode>>> {
+        let q = RegistryRenewRequest { id, incarnation, revision, replicated };
+        let options = self.channel.options();
+        let callee = ::arch_wire::local::enter(ctx, options, "/registry.Registry/renew", false, ::core::option::Option::None.as_ref())?;
+        let q = if options.strict { ::arch_wire::local::strict_request(&RegistryRenewRequestCodec, q)? } else { q };
+        let r = self.channel.service().0.renew(&callee, q.id, q.incarnation, q.revision, q.replicated).await;
+        if options.strict {
+            aw::checked(aw::split(r).and_then(|v| ::arch_wire::local::strict_reply(&wc::ResultReply(wc::Req(wc::Boolean), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::RegistryErrorCodeCodec>::new())))), v)))
+        } else {
+            r
+        }
+    }
+
+    pub async fn cancel(&self, ctx: &::arch_wire::CallContext, id: ::std::string::String, incarnation: ::crossdb_types::uuid::Uuid, replicated: bool) -> ::core::result::Result<bool, ::arch_wire::CallError<::contract_kernel::Error<::contract_registry::RegistryErrorCode>>> {
+        let q = RegistryCancelRequest { id, incarnation, replicated };
+        let options = self.channel.options();
+        let callee = ::arch_wire::local::enter(ctx, options, "/registry.Registry/cancel", false, ::core::option::Option::None.as_ref())?;
+        let q = if options.strict { ::arch_wire::local::strict_request(&RegistryCancelRequestCodec, q)? } else { q };
+        let r = self.channel.service().0.cancel(&callee, q.id, q.incarnation, q.replicated).await;
+        if options.strict {
+            aw::checked(aw::split(r).and_then(|v| ::arch_wire::local::strict_reply(&wc::ResultReply(wc::Req(wc::Boolean), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::RegistryErrorCodeCodec>::new())))), v)))
+        } else {
+            r
+        }
+    }
+
+    /// `stamp` is empty from an admin; a forwarding node sends the stamp it assigned.
+    pub async fn set_override(&self, ctx: &::arch_wire::CallContext, id: ::std::string::String, out_of_service: bool, stamp: ::core::option::Option<::contract_registry::Override>, replicated: bool) -> ::core::result::Result<bool, ::arch_wire::CallError<::contract_kernel::Error<::contract_registry::RegistryErrorCode>>> {
+        let q = RegistrySetOverrideRequest { id, out_of_service, stamp, replicated };
+        let options = self.channel.options();
+        let callee = ::arch_wire::local::enter(ctx, options, "/registry.Registry/set_override", false, ::core::option::Option::None.as_ref())?;
+        let q = if options.strict { ::arch_wire::local::strict_request(&RegistrySetOverrideRequestCodec, q)? } else { q };
+        let r = self.channel.service().0.set_override(&callee, q.id, q.out_of_service, q.stamp, q.replicated).await;
+        if options.strict {
+            aw::checked(aw::split(r).and_then(|v| ::arch_wire::local::strict_reply(&wc::ResultReply(wc::Req(wc::Boolean), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::RegistryErrorCodeCodec>::new())))), v)))
+        } else {
+            r
+        }
+    }
+
+    pub async fn fetch_full(&self, ctx: &::arch_wire::CallContext) -> ::core::result::Result<::contract_registry::Snapshot, ::arch_wire::CallError<::contract_kernel::Error<::contract_registry::RegistryErrorCode>>> {
+        let q = RegistryFetchFullRequest {};
+        let options = self.channel.options();
+        let callee = ::arch_wire::local::enter(ctx, options, "/registry.Registry/fetch_full", false, ::core::option::Option::None.as_ref())?;
+        if options.strict {
+            ::arch_wire::local::strict_request(&RegistryFetchFullRequestCodec, q)?;
+        }
+        let r = self.channel.service().0.fetch_full(&callee).await;
+        if options.strict {
+            aw::checked(aw::split(r).and_then(|v| ::arch_wire::local::strict_reply(&wc::ResultReply(wc::Req(wc::Rec(crate::SnapshotCodec)), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::RegistryErrorCodeCodec>::new())))), v)))
+        } else {
+            r
+        }
+    }
+
+    pub async fn fetch_delta(&self, ctx: &::arch_wire::CallContext) -> ::core::result::Result<::contract_registry::Delta, ::arch_wire::CallError<::contract_kernel::Error<::contract_registry::RegistryErrorCode>>> {
+        let q = RegistryFetchDeltaRequest {};
+        let options = self.channel.options();
+        let callee = ::arch_wire::local::enter(ctx, options, "/registry.Registry/fetch_delta", false, ::core::option::Option::None.as_ref())?;
+        if options.strict {
+            ::arch_wire::local::strict_request(&RegistryFetchDeltaRequestCodec, q)?;
+        }
+        let r = self.channel.service().0.fetch_delta(&callee).await;
+        if options.strict {
+            aw::checked(aw::split(r).and_then(|v| ::arch_wire::local::strict_reply(&wc::ResultReply(wc::Req(wc::Rec(crate::DeltaCodec)), wc::Rec(::contract_kernel_wire::ErrorCodec(wc::Plain(wc::Enum::<crate::RegistryErrorCodeCodec>::new())))), v)))
+        } else {
+            r
+        }
+    }
+
+    pub async fn node_status(&self, ctx: &::arch_wire::CallContext) -> ::core::result::Result<::contract_registry::NodeStatus, ::arch_wire::Failure> {
+        let q = RegistryNodeStatusRequest {};
+        let options = self.channel.options();
+        let callee = ::arch_wire::local::enter(ctx, options, "/registry.Registry/node_status", false, ::core::option::Option::None.as_ref())?;
+        if options.strict {
+            ::arch_wire::local::strict_request(&RegistryNodeStatusRequestCodec, q)?;
+        }
+        let r = self.channel.service().0.node_status(&callee).await;
+        if options.strict { ::arch_wire::local::strict_reply(&wc::ValueReply(wc::Req(wc::Rec(crate::NodeStatusCodec))), r?) } else { r }
+    }
 }
 
-/// Service `RegistryApi` as calling code sees it (ARCH 8, decision 22): the generated client, or the in-process adapter,
+/// Service `Registry` as calling code sees it (ARCH 8, decision 22): the generated client, or the in-process adapter,
 /// with the same methods, as the host's binding table says.
-pub enum RegistryApiCaller<C, S> {
-    Remote(RegistryApiClient<C>),
-    Local(RegistryApiLocal<S>),
+pub enum RegistryCaller<C, S> {
+    Remote(RegistryClient<C>),
+    Local(RegistryLocal<S>),
 }
 
-impl<C: ::arch_wire::Channel, S: RegistryApiServer> RegistryApiCaller<C, S> {
-    /// The item with this id.
-    pub async fn get_item(&self, ctx: &::arch_wire::CallContext, id: ::std::string::String) -> ::core::result::Result<::contract_registry::Item, ::arch_wire::CallError<::contract_kernel::Error<::contract_registry::ItemErrorCode>>> {
+impl<C: ::arch_wire::Channel, S: RegistryServer> RegistryCaller<C, S> {
+    pub async fn register(&self, ctx: &::arch_wire::CallContext, instance: ::contract_registry::Instance, replicated: bool) -> ::core::result::Result<bool, ::arch_wire::CallError<::contract_kernel::Error<::contract_registry::RegistryErrorCode>>> {
         match self {
-            RegistryApiCaller::Remote(c) => c.get_item(ctx, id).await,
-            RegistryApiCaller::Local(l) => l.get_item(ctx, id).await,
+            RegistryCaller::Remote(c) => c.register(ctx, instance, replicated).await,
+            RegistryCaller::Local(l) => l.register(ctx, instance, replicated).await,
+        }
+    }
+
+    pub async fn renew(&self, ctx: &::arch_wire::CallContext, id: ::std::string::String, incarnation: ::crossdb_types::uuid::Uuid, revision: u64, replicated: bool) -> ::core::result::Result<bool, ::arch_wire::CallError<::contract_kernel::Error<::contract_registry::RegistryErrorCode>>> {
+        match self {
+            RegistryCaller::Remote(c) => c.renew(ctx, id, incarnation, revision, replicated).await,
+            RegistryCaller::Local(l) => l.renew(ctx, id, incarnation, revision, replicated).await,
+        }
+    }
+
+    pub async fn cancel(&self, ctx: &::arch_wire::CallContext, id: ::std::string::String, incarnation: ::crossdb_types::uuid::Uuid, replicated: bool) -> ::core::result::Result<bool, ::arch_wire::CallError<::contract_kernel::Error<::contract_registry::RegistryErrorCode>>> {
+        match self {
+            RegistryCaller::Remote(c) => c.cancel(ctx, id, incarnation, replicated).await,
+            RegistryCaller::Local(l) => l.cancel(ctx, id, incarnation, replicated).await,
+        }
+    }
+
+    /// `stamp` is empty from an admin; a forwarding node sends the stamp it assigned.
+    pub async fn set_override(&self, ctx: &::arch_wire::CallContext, id: ::std::string::String, out_of_service: bool, stamp: ::core::option::Option<::contract_registry::Override>, replicated: bool) -> ::core::result::Result<bool, ::arch_wire::CallError<::contract_kernel::Error<::contract_registry::RegistryErrorCode>>> {
+        match self {
+            RegistryCaller::Remote(c) => c.set_override(ctx, id, out_of_service, stamp, replicated).await,
+            RegistryCaller::Local(l) => l.set_override(ctx, id, out_of_service, stamp, replicated).await,
+        }
+    }
+
+    pub async fn fetch_full(&self, ctx: &::arch_wire::CallContext) -> ::core::result::Result<::contract_registry::Snapshot, ::arch_wire::CallError<::contract_kernel::Error<::contract_registry::RegistryErrorCode>>> {
+        match self {
+            RegistryCaller::Remote(c) => c.fetch_full(ctx).await,
+            RegistryCaller::Local(l) => l.fetch_full(ctx).await,
+        }
+    }
+
+    pub async fn fetch_delta(&self, ctx: &::arch_wire::CallContext) -> ::core::result::Result<::contract_registry::Delta, ::arch_wire::CallError<::contract_kernel::Error<::contract_registry::RegistryErrorCode>>> {
+        match self {
+            RegistryCaller::Remote(c) => c.fetch_delta(ctx).await,
+            RegistryCaller::Local(l) => l.fetch_delta(ctx).await,
+        }
+    }
+
+    pub async fn node_status(&self, ctx: &::arch_wire::CallContext) -> ::core::result::Result<::contract_registry::NodeStatus, ::arch_wire::Failure> {
+        match self {
+            RegistryCaller::Remote(c) => c.node_status(ctx).await,
+            RegistryCaller::Local(l) => l.node_status(ctx).await,
         }
     }
 }
 
-/// The service name of `RegistryApi` in a host's binding table.
-pub const REGISTRY_API_SERVICE_NAME: &str = "registry.RegistryApi";
+/// The service name of `Registry` in a host's binding table.
+pub const REGISTRY_SERVICE_NAME: &str = "registry.Registry";
 
-/// Gives service `RegistryApi`'s caller from a host's binding table (ARCH 8, decision 11). A missing binding, or a
+/// Gives service `Registry`'s caller from a host's binding table (ARCH 8, decision 11). A missing binding, or a
 /// remote address that can't be connected, is a startup error (decision 26).
-pub trait RegistryApiBinding {
+pub trait RegistryBinding {
     /// `local` gives the implementation for a local binding; `connect` opens the channel to a remote binding's address.
-    fn registry_api<C, S, F>(&self, local: impl ::core::ops::FnOnce() -> S, options: ::arch_wire::LocalOptions, connect: impl ::core::ops::FnOnce(::std::string::String) -> F) -> impl ::core::future::Future<Output = ::core::result::Result<RegistryApiCaller<C, S>, ::arch_wire::BindingError>>
+    fn registry<C, S, F>(&self, local: impl ::core::ops::FnOnce() -> S, options: ::arch_wire::LocalOptions, connect: impl ::core::ops::FnOnce(::std::string::String) -> F) -> impl ::core::future::Future<Output = ::core::result::Result<RegistryCaller<C, S>, ::arch_wire::BindingError>>
     where
         C: ::arch_wire::Channel,
-        S: RegistryApiServer,
+        S: RegistryServer,
         F: ::core::future::Future<Output = ::core::result::Result<C, ::arch_wire::Failure>>;
 }
 
-impl RegistryApiBinding for ::arch_wire::Bindings {
-    async fn registry_api<C, S, F>(&self, local: impl ::core::ops::FnOnce() -> S, options: ::arch_wire::LocalOptions, connect: impl ::core::ops::FnOnce(::std::string::String) -> F) -> ::core::result::Result<RegistryApiCaller<C, S>, ::arch_wire::BindingError>
+impl RegistryBinding for ::arch_wire::Bindings {
+    async fn registry<C, S, F>(&self, local: impl ::core::ops::FnOnce() -> S, options: ::arch_wire::LocalOptions, connect: impl ::core::ops::FnOnce(::std::string::String) -> F) -> ::core::result::Result<RegistryCaller<C, S>, ::arch_wire::BindingError>
     where
         C: ::arch_wire::Channel,
-        S: RegistryApiServer,
+        S: RegistryServer,
         F: ::core::future::Future<Output = ::core::result::Result<C, ::arch_wire::Failure>>,
     {
-        match self.get("registry.RegistryApi")? {
-            ::arch_wire::Binding::Local => ::core::result::Result::Ok(RegistryApiCaller::Local(RegistryApiLocal::new(local(), options))),
+        match self.get("registry.Registry")? {
+            ::arch_wire::Binding::Local => ::core::result::Result::Ok(RegistryCaller::Local(RegistryLocal::new(local(), options))),
             ::arch_wire::Binding::Remote(address) => match connect(address.clone()).await {
-                ::core::result::Result::Ok(c) => ::core::result::Result::Ok(RegistryApiCaller::Remote(RegistryApiClient::new(c))),
-                ::core::result::Result::Err(f) => ::core::result::Result::Err(::arch_wire::BindingError::connect("registry.RegistryApi", address, f)),
+                ::core::result::Result::Ok(c) => ::core::result::Result::Ok(RegistryCaller::Remote(RegistryClient::new(c))),
+                ::core::result::Result::Err(f) => ::core::result::Result::Err(::arch_wire::BindingError::connect("registry.Registry", address, f)),
             },
         }
     }

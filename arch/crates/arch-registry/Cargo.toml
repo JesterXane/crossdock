@@ -15,3 +15,7 @@ layer = "runtime"
 arch-topology = { path = "../arch-topology" }
 # XXH3-64 for the digest and Xoshiro256** for the eviction shuffle (CrossDB platform layer).
 crossdb-prims = { path = "../../../crossdb/crates/crossdb-prims" }
+# The contract's records, for the conversions in `convert` (contracts/registry.cxi).
+contract-kernel = { path = "../../contracts/kernel" }
+contract-registry = { path = "../../contracts/registry" }
+crossdb-types = { path = "../../../crossdb/crates/crossdb-types" }

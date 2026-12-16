@@ -1,4 +1,4 @@
-# Generated from arch-scaffold template service/1 for registry. Edit freely: `arch-scaffold drift registry` compares it with the current template.
+# Generated from arch-scaffold template service/1 for registry, then edited for ARCH 11 (JAM-678).
 # Service descriptor (format 3): wiki ARCH-Service-Descriptor-Format. Checked by arch-fitness and by the chassis at
 # startup.
 format: 3
@@ -11,13 +11,15 @@ tier: 1
 libraries:
   - kernel
   - registry-contracts
+  - registry-wire
 
 stores:
   - relational: registry
 
+# The rpc/1 service of contracts/registry.cxi (rpc/1 runs over HTTP/2). Nodes forward to each other inside this one
+# service, so it consumes nothing (JAM-678 decisions 47 and 48).
 publishes:
-  - api: RegistryHttp v1 http
-  - event: RegistryItemCreated v1
+  - api: Registry v1 http
 
 run:
   runtime: static-native

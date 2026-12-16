@@ -194,7 +194,10 @@ name = "arch-registry"
 version = "0.1.0"
 dependencies = [
  "arch-topology",
+ "contract-kernel",
+ "contract-registry",
  "crossdb-prims",
+ "crossdb-types",
 ]
 
 [[package]]
@@ -718,9 +721,15 @@ dependencies = [
  "arch-chassis",
  "arch-http",
  "arch-json",
- "arch-problems",
+ "arch-registry",
+ "arch-resilience",
+ "arch-rpc",
  "arch-rulekit",
+ "arch-topology",
+ "arch-wire",
  "contract-kernel",
  "contract-registry",
+ "contract-registry-wire",
  "crossdb-rt",
+ "crossdb-types",
 ]

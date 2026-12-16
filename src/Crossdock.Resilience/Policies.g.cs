@@ -28,8 +28,17 @@ public static partial class Policies
         Breaker = new BreakerStage(Window: BreakerWindow.Count(100), MinimumCalls: 100, FailureRate: 50, SlowCallRate: 100, SlowCallDurationMs: 60000, OpenWaitMs: 60000, HalfOpenCalls: 10),
     };
 
+    /// <summary>The <c>registry</c> policy.</summary>
+    public static ResiliencePolicy Registry { get; } = new()
+    {
+        Name = "registry",
+        AttemptTimeoutMs = 1000,
+        Bulkhead = new BulkheadStage(MaxConcurrent: 25, MaxWaitMs: 0),
+        Breaker = new BreakerStage(Window: BreakerWindow.Count(100), MinimumCalls: 100, FailureRate: 50, SlowCallRate: 100, SlowCallDurationMs: 60000, OpenWaitMs: 60000, HalfOpenCalls: 10),
+    };
+
     /// <summary>Every policy in the catalog, in its order.</summary>
-    public static IReadOnlyList<ResiliencePolicy> All { get; } = [Standard, OutboxPublish];
+    public static IReadOnlyList<ResiliencePolicy> All { get; } = [Standard, OutboxPublish, Registry];
 
     /// <summary>The policy with this name, or null.</summary>
     public static ResiliencePolicy? Find(string name) => All.FirstOrDefault(p => p.Name == name);

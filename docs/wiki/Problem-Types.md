@@ -229,18 +229,6 @@ gRPC status 16 (`UNAUTHENTICATED`): the call has no valid credentials.
 
 No item has this id. The demo service has every id except `missing`.
 
-## Module `registry`
-
-| Code | Status | Title |
-| -- | -- | -- |
-| [`registry-item-missing`](#registry-item-missing) | 404 | The item does not exist |
-
-### registry-item-missing
-
-**404 Not Found.** The item does not exist
-
-No item has this id. Check the id and retry.
-
 ## Module `router`
 
 | Code | Status | Title |

@@ -1,7 +1,8 @@
-# Generated from arch-scaffold template service/1 for registry. Edit freely: `arch-scaffold drift registry` compares it with the current template.
+# Generated from arch-scaffold template service/1 for registry, then edited for ARCH 11 (JAM-678): no problem catalog
+# (decision 46).
 [package]
 name = "registry"
-description = "The registry service (Service discovery), on the ARCH service chassis."
+description = "The service registry (Service discovery): one registry node on the ARCH service chassis (ARCH 11, JAM-678; wiki ARCH-Registry-Format)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,13 +15,17 @@ layer = "service"
 [dependencies]
 arch-chassis = { path = "../../crates/arch-chassis" }
 arch-json = { path = "../../crates/arch-json" }
+arch-registry = { path = "../../crates/arch-registry" }
+arch-resilience = { path = "../../crates/arch-resilience" }
+arch-rpc = { path = "../../crates/arch-rpc" }
+arch-topology = { path = "../../crates/arch-topology" }
+arch-wire = { path = "../../crates/arch-wire" }
 contract-kernel = { path = "../../contracts/kernel" }
 contract-registry = { path = "../../contracts/registry" }
-
-[build-dependencies]
-arch-problems = { path = "../../crates/arch-problems" }
+contract-registry-wire = { path = "../../contracts/registry-wire" }
+crossdb-rt = { path = "../../../crossdb/crates/crossdb-rt" }
+crossdb-types = { path = "../../../crossdb/crates/crossdb-types" }
 
 [dev-dependencies]
 arch-http = { path = "../../crates/arch-http" }
 arch-rulekit = { path = "../../testing/arch-rulekit" }
-crossdb-rt = { path = "../../../crossdb/crates/crossdb-rt" }

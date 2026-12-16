@@ -8,39 +8,135 @@
 namespace Crossdock.Registry.Contracts;
 
 /// <summary>
-/// An item of the service registry.
+/// An instance's status as it reports it, or as an override sets it.
 /// </summary>
 [global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
-public sealed record Item(
-    [property: global::Crossdock.Kernel.ContractField(1)] string Id,
-    [property: global::Crossdock.Kernel.ContractField(2)] string Name);
-
-/// <summary>
-/// Published when an item is created.
-/// </summary>
-[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
-public sealed record RegistryItemCreated(
-    [property: global::Crossdock.Kernel.ContractField(1)] global::Crossdock.Registry.Contracts.Item Item);
-
-/// <summary>
-/// Why get_item failed.
-/// </summary>
-[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
-public enum ItemErrorCode
+public enum InstanceStatus
 {
-    ItemNotFound = 1,
+    Starting = 1,
+    Up = 2,
+    Down = 3,
+    OutOfService = 4,
 }
 
 /// <summary>
-/// Reads items.
+/// An admin's override and its stamp. `out_of_service` false is a cleared override.
 /// </summary>
 [global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
-public interface IRegistryApi
+public sealed record Override(
+    [property: global::Crossdock.Kernel.ContractField(1)] bool OutOfService,
+    [property: global::Crossdock.Kernel.ContractField(2)] ulong Revision,
+    [property: global::Crossdock.Kernel.ContractField(3)] uint Node);
+
+/// <summary>
+/// One process of a unit, as it registers itself.
+/// </summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
+public sealed record Instance(
+    [property: global::Crossdock.Kernel.ContractField(1)] string Id,
+    [property: global::Crossdock.Kernel.ContractField(2)] string ServiceName,
+    [property: global::Crossdock.Kernel.ContractField(3)] string Address,
+    [property: global::Crossdock.Kernel.ContractField(4)] string Zone,
+    [property: global::Crossdock.Kernel.ContractField(5)] string Cell,
+    [property: global::Crossdock.Kernel.ContractField(6)] string Build,
+    [property: global::Crossdock.Kernel.ContractField(7)] global::System.Guid Incarnation,
+    [property: global::Crossdock.Kernel.ContractField(8)] ulong Revision,
+    [property: global::Crossdock.Kernel.ContractField(9)] global::Crossdock.Registry.Contracts.InstanceStatus Status,
+    [property: global::Crossdock.Kernel.ContractField(10)] global::Crossdock.Registry.Contracts.Override? AdminOverride);
+
+/// <summary>
+/// The whole registry.
+/// </summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
+public sealed record Snapshot(
+    [property: global::Crossdock.Kernel.ContractField(1)] global::System.Collections.Generic.IReadOnlyList<global::Crossdock.Registry.Contracts.Instance> Instances,
+    [property: global::Crossdock.Kernel.ContractField(2)] ulong Digest);
+
+/// <summary>
+/// The changes in a node's retention window, and the digest of the whole registry.
+/// </summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
+public sealed record Delta(
+    [property: global::Crossdock.Kernel.ContractField(1)] global::System.Collections.Generic.IReadOnlyList<global::Crossdock.Registry.Contracts.Instance> Changed,
+    [property: global::Crossdock.Kernel.ContractField(2)] global::System.Collections.Generic.IReadOnlyList<string> Removed,
+    [property: global::Crossdock.Kernel.ContractField(3)] ulong Digest);
+
+/// <summary>
+/// A node's own state, for the admin view.
+/// </summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
+public sealed record NodeStatus(
+    [property: global::Crossdock.Kernel.ContractField(1)] uint Node,
+    [property: global::Crossdock.Kernel.ContractField(2)] bool SelfPreservation,
+    [property: global::Crossdock.Kernel.ContractField(3)] uint Expected,
+    [property: global::Crossdock.Kernel.ContractField(4)] uint Threshold,
+    [property: global::Crossdock.Kernel.ContractField(5)] uint LastWindowRenewals,
+    [property: global::Crossdock.Kernel.ContractField(6)] bool Syncing);
+
+/// <summary>
+/// Why a registry call failed.
+/// </summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
+public enum RegistryErrorCode
 {
     /// <summary>
-    /// The item with this id.
+    /// The node holds no record of the instance, or an older one: register again.
     /// </summary>
-    global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<global::Crossdock.Registry.Contracts.Item, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.ItemErrorCode>>> GetItemAsync(
+    NotFound = 1,
+    /// <summary>
+    /// The node holds a newer version of the instance: the caller is an older process.
+    /// </summary>
+    Superseded = 2,
+    /// <summary>
+    /// The node started with an empty registry and waits `sync-empty-wait` before it answers fetches.
+    /// </summary>
+    Syncing = 3,
+    /// <summary>
+    /// The record breaks a rule of ARCH-Registry-Format, such as an id that is not `service@address`.
+    /// </summary>
+    InvalidInstance = 4,
+}
+
+/// <summary>
+/// The service registry.
+/// </summary>
+[global::System.CodeDom.Compiler.GeneratedCode("arch-idlgen", "1")]
+public interface IRegistry
+{
+    global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>> RegisterAsync(
+        [global::Crossdock.Kernel.ContractField(1)] global::Crossdock.Registry.Contracts.Instance instance,
+        [global::Crossdock.Kernel.ContractField(2)] bool replicated,
+        global::System.Threading.CancellationToken cancellationToken = default);
+
+    global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>> RenewAsync(
         [global::Crossdock.Kernel.ContractField(1)] string id,
+        [global::Crossdock.Kernel.ContractField(2)] global::System.Guid incarnation,
+        [global::Crossdock.Kernel.ContractField(3)] ulong revision,
+        [global::Crossdock.Kernel.ContractField(4)] bool replicated,
+        global::System.Threading.CancellationToken cancellationToken = default);
+
+    global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>> CancelAsync(
+        [global::Crossdock.Kernel.ContractField(1)] string id,
+        [global::Crossdock.Kernel.ContractField(2)] global::System.Guid incarnation,
+        [global::Crossdock.Kernel.ContractField(3)] bool replicated,
+        global::System.Threading.CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// `stamp` is empty from an admin; a forwarding node sends the stamp it assigned.
+    /// </summary>
+    global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<bool, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>> SetOverrideAsync(
+        [global::Crossdock.Kernel.ContractField(1)] string id,
+        [global::Crossdock.Kernel.ContractField(2)] bool outOfService,
+        [global::Crossdock.Kernel.ContractField(3)] global::Crossdock.Registry.Contracts.Override? stamp,
+        [global::Crossdock.Kernel.ContractField(4)] bool replicated,
+        global::System.Threading.CancellationToken cancellationToken = default);
+
+    global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<global::Crossdock.Registry.Contracts.Snapshot, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>> FetchFullAsync(
+        global::System.Threading.CancellationToken cancellationToken = default);
+
+    global::System.Threading.Tasks.Task<global::Crossdock.Kernel.Result<global::Crossdock.Registry.Contracts.Delta, global::Crossdock.Kernel.Error<global::Crossdock.Registry.Contracts.RegistryErrorCode>>> FetchDeltaAsync(
+        global::System.Threading.CancellationToken cancellationToken = default);
+
+    global::System.Threading.Tasks.Task<global::Crossdock.Registry.Contracts.NodeStatus> NodeStatusAsync(
         global::System.Threading.CancellationToken cancellationToken = default);
 }

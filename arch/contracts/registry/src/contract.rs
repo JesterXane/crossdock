@@ -2,28 +2,93 @@
 // Do not edit: change the .cxi file and run `arch-idlgen generate`.
 #![allow(clippy::too_many_arguments, clippy::type_complexity, clippy::upper_case_acronyms)]
 
-/// An item of the service registry.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Item {
-    pub id: ::std::string::String,
-    pub name: ::std::string::String,
-}
-
-/// Published when an item is created.
-#[derive(Debug, Clone, PartialEq)]
-pub struct RegistryItemCreated {
-    pub item: crate::Item,
-}
-
-/// Why get_item failed.
+/// An instance's status as it reports it, or as an override sets it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u32)]
-pub enum ItemErrorCode {
-    ItemNotFound = 1,
+pub enum InstanceStatus {
+    Starting = 1,
+    Up = 2,
+    Down = 3,
+    OutOfService = 4,
 }
 
-/// Reads items.
-pub trait RegistryApi {
-    /// The item with this id.
-    fn get_item(&self, id: ::std::string::String) -> ::core::result::Result<crate::Item, ::contract_kernel::Error<crate::ItemErrorCode>>;
+/// An admin's override and its stamp. `out_of_service` false is a cleared override.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Override {
+    pub out_of_service: bool,
+    pub revision: u64,
+    pub node: u32,
+}
+
+/// One process of a unit, as it registers itself.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Instance {
+    pub id: ::std::string::String,
+    pub service_name: ::std::string::String,
+    pub address: ::std::string::String,
+    pub zone: ::std::string::String,
+    pub cell: ::std::string::String,
+    pub build: ::std::string::String,
+    pub incarnation: ::crossdb_types::uuid::Uuid,
+    pub revision: u64,
+    pub status: crate::InstanceStatus,
+    pub admin_override: ::core::option::Option<crate::Override>,
+}
+
+/// The whole registry.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Snapshot {
+    pub instances: ::std::vec::Vec<crate::Instance>,
+    pub digest: u64,
+}
+
+/// The changes in a node's retention window, and the digest of the whole registry.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Delta {
+    pub changed: ::std::vec::Vec<crate::Instance>,
+    pub removed: ::std::vec::Vec<::std::string::String>,
+    pub digest: u64,
+}
+
+/// A node's own state, for the admin view.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NodeStatus {
+    pub node: u32,
+    pub self_preservation: bool,
+    pub expected: u32,
+    pub threshold: u32,
+    pub last_window_renewals: u32,
+    pub syncing: bool,
+}
+
+/// Why a registry call failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u32)]
+pub enum RegistryErrorCode {
+    /// The node holds no record of the instance, or an older one: register again.
+    NotFound = 1,
+    /// The node holds a newer version of the instance: the caller is an older process.
+    Superseded = 2,
+    /// The node started with an empty registry and waits `sync-empty-wait` before it answers fetches.
+    Syncing = 3,
+    /// The record breaks a rule of ARCH-Registry-Format, such as an id that is not `service@address`.
+    InvalidInstance = 4,
+}
+
+/// The service registry.
+pub trait Registry {
+    fn register(&self, instance: crate::Instance, replicated: bool) -> ::core::result::Result<bool, ::contract_kernel::Error<crate::RegistryErrorCode>>;
+
+    fn renew(&self, id: ::std::string::String, incarnation: ::crossdb_types::uuid::Uuid, revision: u64, replicated: bool) -> ::core::result::Result<bool, ::contract_kernel::Error<crate::RegistryErrorCode>>;
+
+    fn cancel(&self, id: ::std::string::String, incarnation: ::crossdb_types::uuid::Uuid, replicated: bool) -> ::core::result::Result<bool, ::contract_kernel::Error<crate::RegistryErrorCode>>;
+
+    /// `stamp` is empty from an admin; a forwarding node sends the stamp it assigned.
+    fn set_override(&self, id: ::std::string::String, out_of_service: bool, stamp: ::core::option::Option<crate::Override>, replicated: bool) -> ::core::result::Result<bool, ::contract_kernel::Error<crate::RegistryErrorCode>>;
+
+    fn fetch_full(&self) -> ::core::result::Result<crate::Snapshot, ::contract_kernel::Error<crate::RegistryErrorCode>>;
+
+    fn fetch_delta(&self) -> ::core::result::Result<crate::Delta, ::contract_kernel::Error<crate::RegistryErrorCode>>;
+
+    fn node_status(&self) -> crate::NodeStatus;
 }

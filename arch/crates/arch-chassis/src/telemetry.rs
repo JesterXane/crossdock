@@ -77,10 +77,15 @@ impl Telemetry {
     }
 
     pub fn gauge(&mut self, name: &str) -> Result<Gauge, String> {
-        metric_key(name, &[])?;
-        self.check(name)?;
+        self.gauge_with(name, &[])
+    }
+
+    /// Registers a gauge with tags, as [`Telemetry::counter_with`] does a counter (JAM-678 decision 44).
+    pub fn gauge_with(&mut self, name: &str, tags: &[(&str, &str)]) -> Result<Gauge, String> {
+        let key = metric_key(name, tags)?;
+        self.check(&key)?;
         let g = Gauge::default();
-        self.metrics.insert(name.into(), Metric::Gauge(g.clone()));
+        self.metrics.insert(key, Metric::Gauge(g.clone()));
         Ok(g)
     }
 

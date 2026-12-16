@@ -54,8 +54,29 @@ pub const OUTBOX_PUBLISH: Policy = Policy {
     budget: None,
 };
 
+/// The `registry` policy.
+pub const REGISTRY: Policy = Policy {
+    name: "registry",
+    attempt_timeout_ms: Some(1000),
+    bulkhead: Some(Bulkhead {
+        max_concurrent: 25,
+        max_wait_ms: 0,
+    }),
+    breaker: Some(Breaker {
+        window: Window::Count(100),
+        minimum_calls: 100,
+        failure_rate: 50,
+        slow_call_rate: 100,
+        slow_call_duration_ms: 60000,
+        open_wait_ms: 60000,
+        half_open_calls: 10,
+    }),
+    retry: None,
+    budget: None,
+};
+
 /// Every policy in the catalog, in its order.
-pub const ALL: &[&Policy] = &[&STANDARD, &OUTBOX_PUBLISH];
+pub const ALL: &[&Policy] = &[&STANDARD, &OUTBOX_PUBLISH, &REGISTRY];
 
 /// The policy with this name.
 pub fn by_name(name: &str) -> Option<&'static Policy> {

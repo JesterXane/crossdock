@@ -1,28 +1,83 @@
-// Generated from arch-scaffold template service/1 for registry. Edit freely: `arch-scaffold drift registry` compares it with the current template.
-/// The published contract of the service registry (Service discovery): its items, read over HTTP under /registry/v1.
+/// The service registry's contract (ARCH 11): wiki ARCH-Registry-Format.
 @owner(team: "crossdock-core")
 package registry 1.0.0;
 
 use kernel.{Error};
 
-/// An item of the service registry.
-record Item {
+/// An instance's status as it reports it, or as an override sets it.
+enum InstanceStatus {
+  1: starting;
+  2: up;
+  3: down;
+  4: out_of_service;
+}
+
+/// An admin's override and its stamp. `out_of_service` false is a cleared override.
+record Override {
+  1: out_of_service: boolean;
+  2: revision: uint64;
+  3: node: uint32;
+}
+
+/// One process of a unit, as it registers itself.
+record Instance {
   1: id: text;
-  2: name: text;
+  2: service_name: text;
+  3: address: text;
+  4: zone: text;
+  5: cell: text;
+  6: build: text;
+  7: incarnation: uuid;
+  8: revision: uint64;
+  9: status: InstanceStatus;
+  10: admin_override: Override?;
 }
 
-/// Published when an item is created.
-record RegistryItemCreated {
-  1: item: Item;
+/// The whole registry.
+record Snapshot {
+  1: instances: list<Instance>;
+  2: digest: uint64;
 }
 
-/// Why get_item failed.
-enum ItemErrorCode {
-  1: item_not_found;
+/// The changes in a node's retention window, and the digest of the whole registry.
+record Delta {
+  1: changed: list<Instance>;
+  2: removed: list<text>;
+  3: digest: uint64;
 }
 
-/// Reads items.
-service RegistryApi {
-  /// The item with this id.
-  get_item(1: id: text) -> Item ! Error<ItemErrorCode>;
+/// A node's own state, for the admin view.
+record NodeStatus {
+  1: node: uint32;
+  2: self_preservation: boolean;
+  3: expected: uint32;
+  4: threshold: uint32;
+  5: last_window_renewals: uint32;
+  6: syncing: boolean;
+}
+
+/// Why a registry call failed.
+enum RegistryErrorCode {
+  /// The node holds no record of the instance, or an older one: register again.
+  1: not_found;
+  /// The node holds a newer version of the instance: the caller is an older process.
+  2: superseded;
+  /// The node started with an empty registry and waits `sync-empty-wait` before it answers fetches.
+  3: syncing;
+  /// The record breaks a rule of ARCH-Registry-Format, such as an id that is not `service@address`.
+  4: invalid_instance;
+}
+
+/// The service registry.
+service Registry {
+  register(1: instance: Instance, 2: replicated: boolean) -> boolean ! Error<RegistryErrorCode>;
+  renew(1: id: text, 2: incarnation: uuid, 3: revision: uint64, 4: replicated: boolean)
+    -> boolean ! Error<RegistryErrorCode>;
+  cancel(1: id: text, 2: incarnation: uuid, 3: replicated: boolean) -> boolean ! Error<RegistryErrorCode>;
+  /// `stamp` is empty from an admin; a forwarding node sends the stamp it assigned.
+  set_override(1: id: text, 2: out_of_service: boolean, 3: stamp: Override?, 4: replicated: boolean)
+    -> boolean ! Error<RegistryErrorCode>;
+  fetch_full() -> Snapshot ! Error<RegistryErrorCode>;
+  fetch_delta() -> Delta ! Error<RegistryErrorCode>;
+  node_status() -> NodeStatus;
 }

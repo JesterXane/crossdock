@@ -296,6 +296,14 @@ impl Setup {
         })
     }
 
+    /// A gauge with tags (JAM-678 decision 44): `name{key=value,...}` in the snapshot.
+    pub fn gauge_with(&mut self, name: &str, tags: &[(&str, &str)]) -> Gauge {
+        self.telemetry.gauge_with(name, tags).unwrap_or_else(|e| {
+            self.errors.push(e);
+            Gauge::default()
+        })
+    }
+
     /// The service's clock, for handlers that need time.
     pub fn clock(&self) -> Rc<dyn Clock> {
         Rc::clone(&self.clock)
@@ -759,6 +767,17 @@ fn not_allowed(path: &str, methods: &[String]) -> Response {
 /// runtime has one core: connections are served on the core that accepted them (spreading them over cores is
 /// performance work, JAM-1068).
 pub fn run<M: ServiceModule + Send>(module: M) -> Result<(), String> {
+    run_with(move |_| (module, Options::default()))
+}
+
+/// [`run`], with the module and its options built on the runtime's core from its handle (JAM-678 decision 43): for a
+/// service that spawns its own tasks or opens its own channels, such as a registry node, or that reads its listen
+/// address from somewhere other than the environment.
+pub fn run_with<M, F>(make: F) -> Result<(), String>
+where
+    M: ServiceModule,
+    F: FnOnce(RealRuntime) -> (M, Options) + Send + 'static,
+{
     let stop =
         crossdb_sys::stop::install().map_err(|e| format!("cannot watch for stop signals: {e}"))?;
     let config = RuntimeConfig {
@@ -766,7 +785,8 @@ pub fn run<M: ServiceModule + Send>(module: M) -> Result<(), String> {
         ..RuntimeConfig::default()
     };
     RealRuntime::block_on(config, move |rt| async move {
-        let running = start(&rt, module, Options::default()).map_err(|e| e.to_string())?;
+        let (module, options) = make(rt.clone());
+        let running = start(&rt, module, options).map_err(|e| e.to_string())?;
         eprintln!("listening on {}", running.addr);
         let shutdown = running.shutdown.clone();
         let watcher = rt.spawn({

@@ -40,3 +40,16 @@ policies:
       slow-call-duration: 60s
       open-wait: 60s
       half-open-calls: 10
+  - name: registry
+    attempt-timeout: 1s
+    bulkhead:
+      max-concurrent: 25
+      max-wait: 0ms
+    breaker:
+      window: count 100
+      minimum-calls: 100
+      failure-rate: 50%
+      slow-call-rate: 100%
+      slow-call-duration: 60s
+      open-wait: 60s
+      half-open-calls: 10

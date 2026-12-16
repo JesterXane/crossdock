@@ -1,16 +1,32 @@
-// Generated from arch-scaffold template service/1 for registry. Edit freely: `arch-scaffold drift registry` compares it with the current template.
+// The registry's tables (ARCH 11, JAM-678 decision 41; wiki ARCH-Registry-Format, "Instances"). A node keeps them in
+// memory today (decision 5); JAM-1143 (ARCH 11b) stores them in CrossDB. Leases are each node's own and not stored.
 format 1
 
 /// The store of the service registry (Service discovery). Checked by the rule test kit (tests/rules.rs).
 schema registry
 
-/// An item of the service registry.
-table items {
-  id    text  key
-  name  text
+/// One registered instance: `<service>@<address>`, as it last registered.
+table instances {
+  id           text    key
+  service      text
+  address      text
+  zone         text
+  cell         text
+  build        text
+  incarnation  uuid
+  revision     int64
+  status       text
 
-  path by_name (name)
+  path by_service (service)
 }
 
-/// The item with an id, as the API's get_item returns it.
-query item_by_id(id text) = `SELECT name FROM items WHERE id = $id`
+/// An admin's override of an instance id, set or cleared, with its stamp. It outlives the instance's record.
+table overrides {
+  instance_id     text     key
+  out_of_service  boolean
+  revision        int64
+  node            int32
+}
+
+/// The instances of one service, as a client's pick reads them.
+query instances_of(service text) = `SELECT id, address, status FROM instances WHERE service = $service`
