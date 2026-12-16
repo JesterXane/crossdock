@@ -333,8 +333,8 @@ fn data_change_reads_through_its_access_path() {
 
 const DOCS: &str =
     "CREATE TABLE orders (id BIGINT PRIMARY KEY, status TEXT NOT NULL, doc DOCUMENT);
-CREATE INDEX orders_sku ON orders (doc PATH '$.lines[*].sku' AS TEXT);
-CREATE INDEX orders_total ON orders (doc PATH '$.total' AS DECIMAL(12, 2));
+CREATE INDEX orders_sku ON orders (doc NAVIGATE lines[*].sku AS TEXT);
+CREATE INDEX orders_total ON orders (doc NAVIGATE total AS DECIMAL(12, 2));
 CREATE TABLE notes (id BIGINT PRIMARY KEY, doc JSON);
 CREATE INVERTED INDEX notes_doc ON notes (doc);";
 
@@ -352,65 +352,55 @@ fn doc_access(statement: &str) -> (Option<String>, Vec<String>, Vec<String>) {
     )
 }
 
-/// Decision 280: a path index answers a `JSON_EXISTS` filter on its exact path, and `JSON_VALUE` on it, but only
-/// with a literal of its type's JSON kind and behaviors that keep the rows it leaves out from mattering.
+/// Decisions 280 and 25dl: a path index answers `HAS P[* WHERE @ op lit]` and `NAVIGATE P AS T op v` on its own
+/// path and type, with a literal of its type's JSON kind and a comparison its key order answers.
 #[test]
 fn a_path_index_answers_only_its_own_path_and_kind() {
     let used = |w: &str| {
-        doc_access(&format!("SELECT id FROM orders WHERE {w}"))
+        doc_access(&format!("FROM orders |> WHERE {w} |> SELECT id"))
             .0
             .is_some()
     };
-    assert!(used(r#"JSON_EXISTS(doc, '$.lines[*].sku ? (@ == "A-1")')"#));
-    assert!(used(r#"JSON_EXISTS(doc, '$.lines[*].sku ? ("A-1" == @)')"#));
-    assert!(used("JSON_EXISTS(doc, '$.total ? (@ < 10.5)')"));
-    assert!(used(
-        "JSON_VALUE(doc, '$.total' RETURNING DECIMAL(12, 2)) = 7"
-    ));
+    assert!(used("doc HAS lines[*].sku[* WHERE @ = 'A-1']"));
+    assert!(used("doc HAS lines[*].sku[* WHERE 'A-1' = @]"));
+    assert!(used("doc NAVIGATE total AS DECIMAL(12, 2) = 7"));
     for w in [
         // Another path, another mode, another kind of literal, a comparison no key order answers.
-        r#"JSON_EXISTS(doc, '$.lines.sku ? (@ == "A-1")')"#,
-        r#"JSON_EXISTS(doc, 'strict $.lines[*].sku ? (@ == "A-1")')"#,
-        "JSON_EXISTS(doc, '$.lines[*].sku ? (@ == 1)')",
-        r#"JSON_EXISTS(doc, '$.lines[*].sku ? (@ != "A-1")')"#,
-        // An error or a default for the rows the seek leaves out would change the result.
-        r#"JSON_EXISTS(doc, '$.lines[*].sku ? (@ == "A-1")' ERROR ON ERROR)"#,
-        "JSON_VALUE(doc, '$.total' RETURNING DECIMAL(12, 2) DEFAULT 7 ON EMPTY) = 7",
+        "doc HAS lines.sku[* WHERE @ = 'A-1']",
+        "doc HAS STRICT lines[*].sku[* WHERE @ = 'A-1']",
+        "doc HAS lines[*].sku[* WHERE @ = 1]",
+        "doc HAS lines[*].sku[* WHERE @ <> 'A-1']",
         // Another type.
-        "JSON_VALUE(doc, '$.total' RETURNING BIGINT) = 7",
+        "doc NAVIGATE total AS BIGINT = 7",
+        // The filter's type is its literal's, DECIMAL(3, 1), not the index's DECIMAL(12, 2): casting `@` to it can
+        // fail where the index's cast doesn't, so the index can't answer it (decision 25dl).
+        "doc HAS total[* WHERE @ < 10.5]",
     ] {
         assert!(!used(w), "{w}");
     }
 }
 
-/// Decision 287: a lax path is sought at every stored path lax mode can match, a strict one at itself, and a lax
-/// path past 64 stored paths isn't sought at all.
+/// Decisions 287 and 25dl: a lax path is sought at every stored path lax mode can match, a strict one at itself,
+/// and a lax path past 64 stored paths isn't sought at all.
 #[test]
 fn an_inverted_index_seeks_every_stored_path_a_lax_chain_can_match() {
     let (index, names, seeks) =
-        doc_access(r#"SELECT id FROM notes WHERE JSON_EXISTS(doc, '$.a ? (@ == "x")')"#);
+        doc_access("FROM notes |> WHERE doc HAS a[* WHERE @ = 'x'] |> SELECT id");
     assert_eq!(index.as_deref(), Some("notes_doc"));
     assert_eq!(names, ["doc PATH", "doc VALUE"]);
-    assert_eq!(
-        seeks,
-        [
-            "$.a",
-            "$.a[*]",
-            "$.a[*][*]",
-            "$[*].a",
-            "$[*].a[*]",
-            "$[*].a[*][*]"
-        ]
-    );
+    // The filter's `[*]` is the last step; its `@ = 'x'` doesn't unwrap a nested array again, so `$.a[*][*]` isn't
+    // sought (the executor agrees: crates/crossdb-exec/tests/doc_index.rs reads `{"a":[["x"]]}` both ways).
+    assert_eq!(seeks, ["$.a", "$.a[*]", "$[*].a", "$[*].a[*]"]);
     let (_, _, seeks) =
-        doc_access(r#"SELECT id FROM notes WHERE JSON_EXISTS(doc, 'strict $.a.b ? (@ == "x")')"#);
-    assert_eq!(seeks, ["$.a.b"]);
+        doc_access("FROM notes |> WHERE doc HAS STRICT a.b[* WHERE @ = 'x'] |> SELECT id");
+    // The strict path is the HAS path followed by the filter's `[*]` (decision 25dl).
+    assert_eq!(seeks, ["$.a.b[*]"]);
+    // Seven slots that may each add a `[*]` are 128 stored paths, past the cap of 64.
     let (index, _, _) =
-        doc_access(r#"SELECT id FROM notes WHERE JSON_EXISTS(doc, '$.a.b.c.d.e ? (@ == "x")')"#);
+        doc_access("FROM notes |> WHERE doc HAS a.b.c.d.e.f[* WHERE @ = 'x'] |> SELECT id");
     assert_eq!(index, None);
-    // A boolean is sought by equality only.
-    let (index, _, _) =
-        doc_access("SELECT id FROM notes WHERE JSON_EXISTS(doc, '$.a ? (@ > true)')");
+    // Only text equality is sought (decision 25dl).
+    let (index, _, _) = doc_access("FROM notes |> WHERE doc HAS a[* WHERE @ > 'x'] |> SELECT id");
     assert_eq!(index, None);
 }
 
@@ -419,10 +409,10 @@ fn an_inverted_index_seeks_every_stored_path_a_lax_chain_can_match() {
 fn a_path_index_ranks_before_an_inverted_index() {
     let setup = "CREATE TABLE t (id BIGINT PRIMARY KEY, doc DOCUMENT);
 CREATE INVERTED INDEX t_doc ON t (doc);
-CREATE INDEX t_sku ON t (doc PATH '$.sku' AS TEXT);";
+CREATE INDEX t_sku ON t (doc NAVIGATE sku AS TEXT);";
     let (cat, _, _, ir) = prepare(
         setup,
-        r#"SELECT id FROM t WHERE JSON_EXISTS(doc, '$.sku ? (@ == "A")')"#,
+        "FROM t |> WHERE doc HAS sku[* WHERE @ = 'A'] |> SELECT id",
     );
     let p = plan(&ir, &cat).unwrap();
     assert_eq!(p.accesses()[0].index.as_deref(), Some("t_sku"));
@@ -433,7 +423,7 @@ CREATE INDEX t_sku ON t (doc PATH '$.sku' AS TEXT);";
 fn an_unanswered_document_conjunct_is_a_refused_scan() {
     let r = common::run_with(
         "CREATE TABLE t (id BIGINT PRIMARY KEY, doc DOCUMENT)",
-        r#"SELECT id FROM t WHERE JSON_EXISTS(doc, '$.sku ? (@ == "A")')"#,
+        "FROM t |> WHERE doc HAS sku[* WHERE @ = 'A'] |> SELECT id",
         ScanPolicy::Forbid,
     );
     let e = r.unwrap_err();

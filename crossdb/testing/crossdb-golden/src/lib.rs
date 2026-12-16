@@ -1601,6 +1601,11 @@ pub const GOLDEN: &[Golden] = &[
         check: check_plan,
     },
     Golden {
+        id: "crossdb-plan",
+        version: 4,
+        check: check_plan,
+    },
+    Golden {
         id: "c-abi",
         version: 1,
         check: check_c_abi,
