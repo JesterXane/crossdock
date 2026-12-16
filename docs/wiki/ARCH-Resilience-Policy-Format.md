@@ -95,6 +95,68 @@ policies:
       half-open-calls: 10
 ```
 
+### The repo's catalog
+
+The Example above is the golden file `example.cxr`, frozen by rule 14. The repo's own catalog, `contracts/policies.cxr`, has grown since: ARCH 11 (JAM-678, decision 38) added `registry`. Its current text, which a test keeps equal to the file:
+
+```
+# The repo's resilience policies (resilience-policy/1): wiki ARCH-Resilience-Policy-Format. Every sync consume in a
+# service.cxd names one of them (arch-fitness). arch-policygen generates src/Crossdock.Resilience/Policies.g.cs and
+# arch/crates/arch-resilience/src/policies.rs from this file (decision 13).
+format: 1
+
+policies:
+  - name: standard
+    attempt-timeout: 1s
+    bulkhead:
+      max-concurrent: 25
+      max-wait: 0ms
+    breaker:
+      window: count 100
+      minimum-calls: 100
+      failure-rate: 50%
+      slow-call-rate: 100%
+      slow-call-duration: 60s
+      open-wait: 60s
+      half-open-calls: 10
+    retry:
+      max-attempts: 3
+      initial-backoff: 100ms
+      max-backoff: 1s
+      multiplier: 2
+      jitter: full
+    budget:
+      percent: 10%
+      min-per-second: 10
+      window: 10s
+  - name: outbox-publish
+    attempt-timeout: 1s
+    bulkhead:
+      max-concurrent: 25
+      max-wait: 0ms
+    breaker:
+      window: count 100
+      minimum-calls: 100
+      failure-rate: 50%
+      slow-call-rate: 100%
+      slow-call-duration: 60s
+      open-wait: 60s
+      half-open-calls: 10
+  - name: registry
+    attempt-timeout: 1s
+    bulkhead:
+      max-concurrent: 25
+      max-wait: 0ms
+    breaker:
+      window: count 100
+      minimum-calls: 100
+      failure-rate: 50%
+      slow-call-rate: 100%
+      slow-call-duration: 60s
+      open-wait: 60s
+      half-open-calls: 10
+```
+
 ### Lexical rules and entry forms
 
 The same as the service descriptor's, read by the same lexer (`arch/crates/decl-lex`): wiki [ARCH-Service-Descriptor-Format](ARCH-Service-Descriptor-Format), sections "Lexical rules" and "Entry forms". In short: UTF-8 without a byte-order mark, at most 64 KiB, LF or CRLF line endings, `#` comments, two-space indentation, tabs rejected outside quoted text, `key: value` fields, `key:` blocks and `- ` list items.

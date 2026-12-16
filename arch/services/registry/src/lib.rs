@@ -392,6 +392,7 @@ impl<R: Runtime> Shared<R> {
                 continue;
             };
             let ctx = self.context();
+            // arch-chatty: allow one call per peer node in turn, until one answers (wiki "Startup")
             if let Ok(s) = c.fetch_full(&ctx).await {
                 let snapshot = convert::snapshot_from_wire(s);
                 let now = millis(&self.rt);

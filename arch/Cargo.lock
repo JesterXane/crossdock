@@ -201,6 +201,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "arch-registry-cli"
+version = "0.1.0"
+dependencies = [
+ "arch-chassis",
+ "arch-http",
+ "arch-json",
+ "arch-resilience",
+ "arch-rpc",
+ "arch-topology",
+ "arch-wire",
+ "contract-registry",
+ "contract-registry-wire",
+ "crossdb-rt",
+ "crossdb-types",
+ "registry",
+]
+
+[[package]]
 name = "arch-resilience"
 version = "0.1.0"
 dependencies = [

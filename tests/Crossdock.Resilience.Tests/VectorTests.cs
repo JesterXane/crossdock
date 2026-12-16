@@ -184,7 +184,7 @@ public sealed class VectorTests
     [Fact]
     public void The_generated_policies_are_the_catalogs()
     {
-        Assert.Equal(["standard", "outbox-publish"], Policies.All.Select(p => p.Name));
+        Assert.Equal(["standard", "outbox-publish", "registry"], Policies.All.Select(p => p.Name));
         var s = Policies.Standard;
         Assert.Equal(1_000, s.AttemptTimeoutMs);
         Assert.Equal(new BulkheadStage(25, 0), s.Bulkhead);
@@ -193,6 +193,11 @@ public sealed class VectorTests
         Assert.Null(Policies.OutboxPublish.Retry);
         Assert.Null(Policies.OutboxPublish.Budget);
         Assert.Same(Policies.OutboxPublish, Policies.Find("outbox-publish"));
+        // ARCH 11 (JAM-678, decision 38): registry is standard without retry and budget, as outbox-publish is.
+        Assert.Equal(1_000, Policies.Registry.AttemptTimeoutMs);
+        Assert.Null(Policies.Registry.Retry);
+        Assert.Null(Policies.Registry.Budget);
+        Assert.Same(Policies.Registry, Policies.Find("registry"));
         Assert.Null(Policies.Find("nope"));
     }
 }

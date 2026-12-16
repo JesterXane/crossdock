@@ -94,19 +94,24 @@ fn the_crlf_copy_prints_the_same() {
     assert_eq!(arch_policy::print(&lf), arch_policy::print(&crlf));
 }
 
+const REPO_CATALOG_NOTE: &str = "The Example above is the golden file `example.cxr`, frozen by rule 14. The repo's own catalog, `contracts/policies.cxr`, has grown since: ARCH 11 (JAM-678, decision 38) added `registry`. Its current text, which a test keeps equal to the file:";
+
 #[test]
-fn the_wiki_example_is_the_golden_example_and_the_repo_catalog() {
+fn the_wiki_shows_the_golden_example_and_the_repo_catalog() {
     let page = read_text(&repo().join("docs/wiki/ARCH-Resilience-Policy-Format.md"));
     let example = read_text(&dir().join("example.cxr"));
     assert!(
         page.contains(&format!("### Example\n\n```\n{example}```")),
         "the page's Example differs from example.cxr"
     );
-    let catalog = arch_policy::parse(&fs::read(repo().join(arch_policy::CATALOG_PATH)).unwrap())
-        .expect("contracts/policies.cxr parses");
-    assert_eq!(
-        arch_policy::print(&catalog),
-        arch_policy::print(&arch_policy::parse(example.as_bytes()).unwrap()),
-        "contracts/policies.cxr holds other policies than the wiki's Example; update both"
+    // The Example is frozen (rule 14); the repo's catalog has its own section, which must equal the file (ARCH 11).
+    let catalog = read_text(&repo().join(arch_policy::CATALOG_PATH));
+    arch_policy::parse(catalog.as_bytes()).expect("contracts/policies.cxr parses");
+    assert!(
+        page.contains(&format!(
+            "### The repo's catalog\n\n{}\n\n```\n{catalog}```",
+            REPO_CATALOG_NOTE
+        )),
+        "the page's \"The repo's catalog\" differs from contracts/policies.cxr; update both"
     );
 }

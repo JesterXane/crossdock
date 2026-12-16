@@ -1,0 +1,37 @@
+[package]
+name = "arch-registry-cli"
+description = "arch-registry: the service registry's admin view and overrides from the command line (ARCH 11, JAM-678; wiki ARCH-Registry-Format, \"The admin view\")."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[package.metadata.policy]
+layer = "checks"
+
+[lib]
+doctest = false
+
+[[bin]]
+name = "arch-registry"
+path = "src/main.rs"
+
+[dependencies]
+# The manifest's registry block: the nodes to ask (ARCH 11). Catalog layer.
+arch-topology = { path = "../../crates/arch-topology" }
+# The admin view's GET (HTTP/1.1) and JSON. Foundation layer.
+arch-http = { path = "../../crates/arch-http" }
+arch-json = { path = "../../crates/arch-json" }
+# set_override over rpc/1, through the registry policy (decision 38). Runtime layer.
+arch-rpc = { path = "../../crates/arch-rpc" }
+arch-resilience = { path = "../../crates/arch-resilience" }
+arch-wire = { path = "../../crates/arch-wire" }
+contract-registry-wire = { path = "../../contracts/registry-wire" }
+crossdb-rt = { path = "../../../crossdb/crates/crossdb-rt" }
+
+[dev-dependencies]
+registry = { path = "../../services/registry" }
+arch-chassis = { path = "../../crates/arch-chassis" }
+contract-registry = { path = "../../contracts/registry" }
+crossdb-types = { path = "../../../crossdb/crates/crossdb-types" }
