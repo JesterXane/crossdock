@@ -45,7 +45,11 @@ pub const WITHDRAWN: &[Withdrawn] = &[
         file: "ddl-05.cqc",
         reason: "written with the INSERT statement, which became a pipe change step (decision 24); DB 18's wide-column tables and VERSIONS are unchanged",
         successor: None,
-        ids: &["wc-versions-newest", "wc-versions-after-where", "wc-max-versions"],
+        ids: &[
+            "wc-versions-newest",
+            "wc-versions-after-where",
+            "wc-max-versions",
+        ],
     },
     Withdrawn {
         file: "ddl-06.cqc",

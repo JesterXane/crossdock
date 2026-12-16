@@ -1,10 +1,11 @@
 //! `crossdb-graph-demo [--work <dir>] [--scene <1-4>] | shell`: the DB 18 visual demo of graphs, key-value and
 //! wide-column tables (JAM-745, decision 272). Four scenes, then, for trying it by hand, a CrossQL shell.
 //!
-//! 1. **MATCH and GRAPH_TABLE.** A property graph over two tables, `depot` and `lane` (DB 18 decision 234), queried
-//!    with GQL's `MATCH` and SQL/PGQ's `GRAPH_TABLE`: one hop, bounded quantifiers, and the WALK, TRAIL, ACYCLIC and
-//!    SIMPLE path modes, under the default match mode DIFFERENT EDGES and under REPEATABLE ELEMENTS (decisions 240
-//!    to 249). Each path count is checked against the paths enumerated here, in the demo, from the same edge list.
+//! 1. **MATCH, FOLLOW and REACH.** A property graph over two tables, `depot` and `lane` (DB 18 decision 234), queried
+//!    with CrossQL's graph steps (JAM-1057 decisions 24 and 25 replaced GQL's `MATCH` and SQL/PGQ's path patterns):
+//!    one hop, bounded repetition, the repetition rules REPEATS ALLOWED, NO REPEATED EDGES and NO REPEATED NODES,
+//!    and SHORTEST PATH, run on DB 18's path search (decisions 240 to 249). Each path count is checked against the
+//!    paths enumerated here, in the demo, from the same edge list.
 //! 2. **The CSR adjacency index on disk.** On a real data directory under `<dir>`, a graph over `person` and `knows`
 //!    packs each edge table's adjacency in `CSR` pages, one index per direction (decisions 49 and 237 to 239). A new
 //!    edge is visible at once through the index's delta; the engine is dropped without closing (a crash) and
@@ -170,7 +171,7 @@ fn single(o: &Outcome) -> String {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Scene 1: MATCH and GRAPH_TABLE.
+// Scene 1: MATCH, FOLLOW and REACH.
 
 /// The depots.
 const DEPOTS: [(&str, i64); 6] = [
@@ -213,27 +214,32 @@ fn load_graph(db: &mut Db) -> Result<()> {
         .iter()
         .map(|(c, d)| format!("('{c}', {d})"))
         .collect();
-    db.run(&format!("INSERT INTO depot VALUES {}", depots.join(", ")))?;
+    db.run(&format!(
+        "VALUES {} |> INSERT INTO depot",
+        depots.join(", ")
+    ))?;
     let lanes: Vec<String> = LANES
         .iter()
         .map(|(i, s, d, h)| format!("({i}, '{s}', '{d}', {h})"))
         .collect();
-    db.run(&format!("INSERT INTO lane VALUES {}", lanes.join(", ")))?;
+    db.run(&format!("VALUES {} |> INSERT INTO lane", lanes.join(", ")))?;
     Ok(())
 }
 
-/// The path modes (ISO/IEC 39075, GQL), as this demo enumerates them: a path is its lane ids.
+/// REACH's repetition rules (wiki CrossDB-CrossQL-Reference, "Path patterns"), as this demo enumerates them: a path
+/// is its lane ids.
 #[derive(Clone, Copy)]
 enum Mode2 {
+    /// REPEATS ALLOWED.
     Walk,
+    /// NO REPEATED EDGES.
     Trail,
+    /// NO REPEATED NODES, the start node included.
     Acyclic,
-    Simple,
 }
 
-/// The paths of 1 to `max` lanes that start at `from`, kept by `mode`: WALK keeps all, TRAIL those with no lane
-/// twice, ACYCLIC those with no depot twice, SIMPLE those with no depot twice except that the last may be the
-/// first.
+/// The paths of 1 to `max` lanes that start at `from`, kept by `mode`: REPEATS ALLOWED keeps all, NO REPEATED EDGES
+/// those with no lane twice, NO REPEATED NODES those with no depot twice.
 fn paths(from: &str, max: usize, mode: Mode2) -> usize {
     fn walk(
         at: &str,
@@ -251,11 +257,6 @@ fn paths(from: &str, max: usize, mode: Mode2) -> usize {
                 Mode2::Walk => true,
                 Mode2::Trail => !lanes.contains(&i),
                 Mode2::Acyclic => !nodes.iter().any(|x| x == d),
-                Mode2::Simple => {
-                    // The path can close back onto its first depot, and stops there.
-                    !nodes[1..].iter().any(|x| x == d)
-                        && !(nodes.len() > 1 && nodes[0] == nodes[nodes.len() - 1])
-                }
             };
             if !keep {
                 continue;
@@ -272,7 +273,7 @@ fn paths(from: &str, max: usize, mode: Mode2) -> usize {
 }
 
 fn scene_match(db: &mut Db) -> Result<bool> {
-    heading("1. MATCH and GRAPH_TABLE over a property graph on tables");
+    heading("1. MATCH, FOLLOW and REACH over a property graph on tables");
     load_graph(db)?;
     note(
         "depot(code, docks) and lane(id, src, dst, hours) are the graph freight; lanes are directed.",
@@ -280,9 +281,9 @@ fn scene_match(db: &mut Db) -> Result<bool> {
     let mut ok = true;
     let o = show(
         db,
-        "GQL MATCH: the lanes out of ATL",
-        "USE freight MATCH (a:Depot WHERE a.code = 'ATL')-[l:LANE]->(b) \
-         RETURN b.code AS depot, l.hours AS hours ORDER BY depot",
+        "MATCH and FOLLOW: the lanes out of ATL",
+        "MATCH ON freight NODE a IS Depot WHERE a.code = 'ATL' |> FOLLOW OUT LANE AS l TO b \
+         |> SELECT b.code AS depot, l.hours AS hours |> ORDER BY depot",
         true,
     )?;
     ok &= check(
@@ -295,9 +296,9 @@ fn scene_match(db: &mut Db) -> Result<bool> {
     );
     let o = show(
         db,
-        "SQL/PGQ GRAPH_TABLE with a bounded quantifier: depots ELP can be reached from in 1 to 3 lanes",
-        "SELECT DISTINCT start FROM GRAPH_TABLE (freight MATCH (a)-[]->{1,3}(b WHERE b.code = 'ELP') \
-         COLUMNS (a.code AS start)) ORDER BY start",
+        "REACH with bounds: depots ELP can be reached from in 1 to 3 lanes",
+        "MATCH ON freight NODE a |> REACH OUT LANE 1 TO 3 TIMES TO b WHERE b.code = 'ELP' \
+         |> SELECT a.code AS start |> DISTINCT |> ORDER BY start",
         false,
     )?;
     let want: Vec<Vec<String>> = ["ATL", "BOS", "CHI", "DEN", "FTW"]
@@ -309,32 +310,41 @@ fn scene_match(db: &mut Db) -> Result<bool> {
         "ATL, BOS, CHI, DEN and FTW reach ELP in 3 lanes or fewer",
     );
     println!();
-    println!("{BOLD}Path modes: the paths out of ATL{RESET}");
-    // GQL's default match mode is DIFFERENT EDGES: no edge twice in a match, so a WALK can't take FTW's loop twice
-    // unless the match says REPEATABLE ELEMENTS.
+    println!("{BOLD}Repetition rules: the paths out of ATL{RESET}");
     let modes = [
         (
-            "WALK",
-            "{1,4}",
-            4,
-            Mode2::Trail,
-            "WALK of 1 to 4 lanes (DIFFERENT EDGES)",
-        ),
-        (
-            "REPEATABLE ELEMENTS WALK",
-            "{1,4}",
+            "REPEATS ALLOWED",
+            "1 TO 4",
             4,
             Mode2::Walk,
-            "WALK of 1 to 4 lanes, REPEATABLE ELEMENTS",
+            "REPEATS ALLOWED, 1 to 4 lanes",
         ),
-        ("TRAIL", "+", LANES.len(), Mode2::Trail, "TRAIL"),
-        ("ACYCLIC", "+", LANES.len(), Mode2::Acyclic, "ACYCLIC"),
-        ("SIMPLE", "+", LANES.len(), Mode2::Simple, "SIMPLE"),
+        (
+            "NO REPEATED EDGES",
+            "1 TO 4",
+            4,
+            Mode2::Trail,
+            "NO REPEATED EDGES, 1 to 4 lanes",
+        ),
+        (
+            "NO REPEATED EDGES",
+            "1 OR MORE",
+            LANES.len(),
+            Mode2::Trail,
+            "NO REPEATED EDGES, any length",
+        ),
+        (
+            "NO REPEATED NODES",
+            "1 OR MORE",
+            LANES.len(),
+            Mode2::Acyclic,
+            "NO REPEATED NODES, any length",
+        ),
     ];
-    for (mode, quant, max, m, what) in modes {
+    for (mode, bounds, max, m, what) in modes {
         let sql = format!(
-            "SELECT COUNT(*) AS n FROM GRAPH_TABLE (freight MATCH {mode} \
-             (a WHERE a.code = 'ATL')-[]->{quant}(b) COLUMNS (1 AS x))"
+            "MATCH ON freight NODE a WHERE a.code = 'ATL' \
+             |> REACH {mode} OUT LANE {bounds} TIMES TO b |> AGGREGATE count(*) AS n"
         );
         let n = single(&db.run(&sql)?);
         let want = paths("ATL", max, m);
@@ -346,9 +356,10 @@ fn scene_match(db: &mut Db) -> Result<bool> {
     }
     let o = show(
         db,
-        "ANY SHORTEST: the fewest lanes from ATL to each depot",
-        "USE freight MATCH p = ANY SHORTEST (a WHERE a.code = 'ATL')-[]->+(b) \
-         RETURN b.code AS depot, PATH_LENGTH(p) AS lanes ORDER BY depot",
+        "SHORTEST PATH: the fewest lanes from ATL to each depot",
+        "MATCH ON freight NODE a WHERE a.code = 'ATL' \
+         |> REACH SHORTEST PATH REPEATS ALLOWED OUT LANE 1 OR MORE TIMES TO b AS p \
+         |> SELECT b.code AS depot, PATH_LENGTH(p) AS lanes |> ORDER BY depot",
         false,
     )?;
     let lanes: Vec<(String, String)> = o
@@ -558,7 +569,10 @@ fn load_kv(db: &mut Db) -> Result<()> {
             )
         })
         .collect();
-    db.run(&format!("INSERT INTO sessions VALUES {}", rows.join(", ")))?;
+    db.run(&format!(
+        "VALUES {} |> INSERT INTO sessions",
+        rows.join(", ")
+    ))?;
     Ok(())
 }
 
@@ -579,7 +593,7 @@ fn scene_kv(db: &mut Db) -> Result<bool> {
     let o = show(
         db,
         "A get by key",
-        "SELECT state, hits FROM sessions WHERE id = 's07'",
+        "FROM sessions |> WHERE id = 's07' |> SELECT state, hits",
         true,
     )?;
     ok &= check(
@@ -589,20 +603,20 @@ fn scene_kv(db: &mut Db) -> Result<bool> {
     let o = show(
         db,
         "A put: an UPDATE by key",
-        "UPDATE sessions SET hits = hits + 100, state = 'closed' WHERE id = 's07'",
+        "FROM sessions |> WHERE id = 's07' |> UPDATE SET hits = hits + 100, state = 'closed'",
         true,
     )?;
     ok &= check(o.affected == Some(1), "one row changed, found by its key");
     let o = show(
         db,
         "A delete by key",
-        "DELETE FROM sessions WHERE id = 's08'",
+        "FROM sessions |> WHERE id = 's08' |> DELETE",
         false,
     )?;
     ok &= check(o.affected == Some(1), "one row deleted");
     let o = show(
         db,
-        "A key-range scan, in pipe syntax",
+        "A key-range scan",
         "FROM sessions |> WHERE id >= 's05' AND id < 's10' |> SELECT id, state, hits |> ORDER BY id",
         true,
     )?;
@@ -612,7 +626,7 @@ fn scene_kv(db: &mut Db) -> Result<bool> {
             && access(&o) == "index-range",
         "s05, s06, s07 and s09: s08 is gone and s07 holds the update, read by a primary-key range",
     );
-    let q = "SELECT id FROM sessions WHERE state = 'open'";
+    let q = "FROM sessions |> WHERE state = 'open' |> SELECT id";
     println!("{DIM}{q}{RESET}");
     match db.run(q) {
         Err(e) => {
@@ -646,13 +660,16 @@ fn readings(db: &mut Db, from: i64, to: i64) -> Result<u64> {
         }
     }
     Ok(db
-        .run(&format!("INSERT INTO metrics VALUES {}", values.join(", ")))?
+        .run(&format!(
+            "VALUES {} |> INSERT INTO metrics",
+            values.join(", ")
+        ))?
         .affected
         .unwrap_or(0))
 }
 
 fn count(db: &mut Db) -> Result<String> {
-    Ok(single(&db.run("SELECT COUNT(*) AS n FROM metrics")?))
+    Ok(single(&db.run("FROM metrics |> AGGREGATE count(*) AS n")?))
 }
 
 fn scene_wide(db: &mut Db) -> Result<bool> {
@@ -708,7 +725,7 @@ fn scene_wide(db: &mut Db) -> Result<bool> {
 const SHELL_HELP: &str =
     "Tables: depot and lane, the property graph freight over them; sessions (KEY_VALUE);
 metrics (WIDE_COLUMN, MAX_VERSIONS = 3). The session starts with SCAN POLICY ALLOW.
-Try: USE freight MATCH TRAIL (a WHERE a.code = 'ATL')-[]->+(b) RETURN b.code AS b;
+Try: MATCH ON freight NODE a WHERE a.code = 'ATL' |> REACH NO REPEATED EDGES OUT LANE 1 OR MORE TIMES TO b |> SELECT b.code;
      FROM metrics |> VERSIONS 1;";
 
 fn run_shell(work: &Path) -> Result<bool> {
@@ -735,13 +752,11 @@ mod tests {
 
     #[test]
     fn the_enumerated_path_modes_follow_their_definitions() {
-        // From FTW: the loop 9, then ELP. WALK of up to 2 lanes: 9, 8, 9-9, 9-8.
+        // From FTW: the loop 9, then ELP. REPEATS ALLOWED, up to 2 lanes: 9, 8, 9-9, 9-8.
         assert_eq!(paths("FTW", 2, Mode2::Walk), 4);
-        // TRAIL can't take the loop twice: 9, 8, 9-8.
+        // NO REPEATED EDGES can't take the loop twice: 9, 8, 9-8.
         assert_eq!(paths("FTW", 9, Mode2::Trail), 3);
-        // ACYCLIC can't revisit FTW at all: 8.
+        // NO REPEATED NODES can't revisit FTW at all: 8.
         assert_eq!(paths("FTW", 9, Mode2::Acyclic), 1);
-        // SIMPLE may close back onto FTW once, and stops there: 9, 8.
-        assert_eq!(paths("FTW", 9, Mode2::Simple), 2);
     }
 }

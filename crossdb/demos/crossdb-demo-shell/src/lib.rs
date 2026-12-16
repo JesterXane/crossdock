@@ -476,8 +476,16 @@ impl Shell {
             Ok(o) => {
                 let mut out = String::new();
                 if !o.names.is_empty() {
+                    // A change step's output is the rows it changed.
                     out.push_str(&table(&o.names, &o.rows, self.max_rows));
-                    let _ = writeln!(out, "({} rows)", o.rows.len());
+                    match o.affected {
+                        Some(n) => {
+                            let _ = writeln!(out, "{n} rows changed");
+                        }
+                        None => {
+                            let _ = writeln!(out, "({} rows)", o.rows.len());
+                        }
+                    }
                 } else if let Some(n) = o.affected {
                     let _ = writeln!(out, "{n} rows changed");
                 } else {
@@ -564,33 +572,37 @@ mod tests {
             let mut d = db();
             d.run_all(&[
                 "CREATE TABLE t (id BIGINT PRIMARY KEY, name TEXT NOT NULL)",
-                "INSERT INTO t VALUES (1, 'a'), (2, 'b')",
+                "VALUES (1, 'a'), (2, 'b') |> INSERT INTO t",
             ])
             .unwrap();
             let e = d
-                .run("INSERT INTO t VALUES (3, 'c'), (1, 'd')")
+                .run("VALUES (3, 'c'), (1, 'd') |> INSERT INTO t")
                 .unwrap_err();
             assert_eq!(e.sqlstate.as_deref(), Some("23505"), "{e}");
-            let o = d.run("SELECT name FROM t WHERE id = 2").unwrap();
+            let o = d.run("FROM t |> WHERE id = 2 |> SELECT name").unwrap();
             assert_eq!(o.rows, vec![vec!["b".to_owned()]]);
             let read = o.reads().next().expect("a read");
             assert_eq!(read.access.as_deref(), Some("index-seek"));
             assert_eq!(d.tables(), vec![("t".to_owned(), 2)]);
             assert_eq!(
-                d.run("SELECT nope FROM t").unwrap_err().code,
-                "CQ-NAME-0002"
+                d.run("FROM t |> SELECT nope").unwrap_err().code,
+                "CQ-PIPE-0002"
             );
             // Every session starts with SCAN POLICY FORBID.
             assert_eq!(
-                d.run("SELECT id FROM t WHERE name = 'a'").unwrap_err().code,
+                d.run("FROM t |> WHERE name = 'a' |> SELECT id")
+                    .unwrap_err()
+                    .code,
                 "CQ-PLAN-0001"
             );
             d.run("SET SESSION SCAN POLICY ALLOW").unwrap();
             assert_eq!(
-                d.run("SELECT id FROM t WHERE name = 'a'").unwrap().rows,
+                d.run("FROM t |> WHERE name = 'a' |> SELECT id")
+                    .unwrap()
+                    .rows,
                 vec![vec!["1".to_owned()]]
             );
-            let e = d.run("EXPLAIN SELECT id FROM t").unwrap();
+            let e = d.run("EXPLAIN FROM t |> SELECT id").unwrap();
             assert!(
                 e.rows.is_empty() && e.reads().any(|r| r.access.as_deref() == Some("full-scan"))
             );
@@ -601,14 +613,14 @@ mod tests {
     fn the_shell_reads_multi_line_statements_and_commands() {
         on_big_stack(|| {
             let mut s = Shell::new(db(), "demo");
-            let input = "SET SESSION SCAN POLICY ALLOW;\nCREATE TABLE t (id BIGINT PRIMARY KEY);\n\\plan\nINSERT INTO t\n  VALUES (7);\n\
-                         SELECT id FROM t;\n\\tables\n\\q\nSELECT 1;\n";
+            let input = "SET SESSION SCAN POLICY ALLOW;\nCREATE TABLE t (id BIGINT PRIMARY KEY);\n\\plan\nVALUES (7)\n  |> INSERT INTO t;\n\
+                         FROM t |> SELECT id;\n\\tables\n\\q\nSELECT 1;\n";
             let mut out = Vec::new();
             s.run(input.as_bytes(), &mut out, true).unwrap();
             let out = String::from_utf8(out).unwrap();
             assert!(out.contains("demo> CREATE TABLE"), "{out}");
             assert!(out.contains("plans off"), "{out}");
-            assert!(out.contains("    > VALUES (7);"), "{out}");
+            assert!(out.contains("    > |> INSERT INTO t;"), "{out}");
             assert!(out.contains("1 rows changed"), "{out}");
             assert!(out.contains("(1 rows)"), "{out}");
             assert!(out.contains("t: 1 rows"), "{out}");

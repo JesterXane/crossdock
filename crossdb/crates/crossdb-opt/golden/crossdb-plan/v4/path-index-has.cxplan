@@ -1,0 +1,13 @@
+crossdb-plan 4
+-- setup
+CREATE TABLE orders (id BIGINT PRIMARY KEY, status TEXT NOT NULL, doc DOCUMENT);
+CREATE INDEX orders_sku ON orders (doc NAVIGATE lines[*].sku AS TEXT);
+CREATE INDEX orders_status_total ON orders (status, doc NAVIGATE total AS DECIMAL(12, 2));
+CREATE INVERTED INDEX orders_doc ON orders (doc);
+-- statement
+EXPLAIN FROM orders |> WHERE doc HAS lines[*].sku[* WHERE @ = 'A-1'] |> SELECT id
+-- rows
+node	parent	operator	object	access	index	seek_columns	predicate	scan_check	exemption	estimate_rows	actual_rows	seeks
+1	\N	Project	\N	\N	\N	\N	\N	\N	\N	\N	\N	\N
+2	1	Filter	\N	\N	\N	\N	has(orders.doc, lax, .lines[*].sku[* where eq(cast(@, TEXT), lit(TEXT, 'A-1'))])	\N	\N	\N	\N	\N
+3	2	Scan	orders	index-seek	orders_sku	doc NAVIGATE lines[*].sku	has(orders.doc, lax, .lines[*].sku[* where eq(cast(@, TEXT), lit(TEXT, 'A-1'))])	indexed	\N	\N	\N	\N

@@ -12,8 +12,8 @@ use common::{Db, change, plan_ops, q, sorted, try_change};
 const PLAIN: &str = "CREATE TABLE t (id BIGINT PRIMARY KEY, doc DOCUMENT)";
 
 const INDEXED: &str = "CREATE TABLE t (id BIGINT PRIMARY KEY, doc DOCUMENT);
-CREATE INDEX t_sku ON t (doc PATH '$.lines[*].sku' AS TEXT);
-CREATE INDEX t_total ON t (doc PATH '$.total' AS DECIMAL(12, 2) DESC);
+CREATE INDEX t_sku ON t (doc NAVIGATE lines[*].sku AS TEXT);
+CREATE INDEX t_total ON t (doc NAVIGATE total AS DECIMAL(12, 2) DESC);
 CREATE INVERTED INDEX t_doc ON t (doc);";
 
 /// Documents lax mode reads in every way it can: scalars, arrays, nested arrays, a root array, numbers of
@@ -42,9 +42,15 @@ const DOCS: &[&str] = &[
 
 fn load(db: &Arc<Db>) {
     for (i, d) in DOCS.iter().enumerate() {
-        change(db, &format!("INSERT INTO t VALUES ({i}, JSON('{d}'))"));
+        change(
+            db,
+            &format!("VALUES ({i}, '{d}'::DOCUMENT) |> INSERT INTO t"),
+        );
     }
-    change(db, &format!("INSERT INTO t VALUES ({}, NULL)", DOCS.len()));
+    change(
+        db,
+        &format!("VALUES ({}, NULL) |> INSERT INTO t", DOCS.len()),
+    );
 }
 
 fn both() -> (Arc<Db>, Arc<Db>) {
@@ -55,66 +61,34 @@ fn both() -> (Arc<Db>, Arc<Db>) {
     (plain, indexed)
 }
 
-/// The predicates the indexes answer, with the index each is read through.
+/// The predicates the indexes answer, with the access each is read through (JAM-1057 decisions 25df and 25dl): an
+/// inverted index answers `HAS P[* WHERE @ = 'text']`, seeking the string, the number whose text it is and the
+/// boolean; a path index answers `NAVIGATE P AS T op v` and `HAS P[* WHERE @ op literal]` on its own path and type.
 const CASES: &[(&str, &str)] = &[
-    (r#"JSON_EXISTS(doc, '$.a ? (@ == "x")')"#, "index-seek"),
-    (r#"JSON_EXISTS(doc, '$.a.b ? (@ == "x")')"#, "index-seek"),
-    (r#"JSON_EXISTS(doc, '$.a[*] ? (@ == "x")')"#, "index-seek"),
-    (r#"JSON_EXISTS(doc, '$.a[*].b ? (@ == "x")')"#, "index-seek"),
-    (
-        r#"JSON_EXISTS(doc, 'strict $.a ? (@ == "x")')"#,
-        "index-seek",
-    ),
-    (
-        r#"JSON_EXISTS(doc, 'strict $.a[*] ? (@ == "x")')"#,
-        "index-seek",
-    ),
-    ("JSON_EXISTS(doc, '$.n ? (@ > 5)')", "index-range"),
-    ("JSON_EXISTS(doc, '$.n ? (@ >= 10.5)')", "index-range"),
-    ("JSON_EXISTS(doc, '$.n ? (@ < 0)')", "index-range"),
-    ("JSON_EXISTS(doc, '$.n ? (10 < @)')", "index-range"),
-    ("JSON_EXISTS(doc, '$.n ? (@ == 10)')", "index-seek"),
-    ("JSON_EXISTS(doc, '$.n ? (@ == 10.0)')", "index-seek"),
-    (
-        "JSON_EXISTS(doc, '$.n ? (@ == 12345678901234567890123456789012345678901)')",
-        "index-seek",
-    ),
-    (
-        "JSON_EXISTS(doc, '$.n ? (@ > 12345678901234567890123456789012345678900)')",
-        "index-range",
-    ),
-    ("JSON_EXISTS(doc, '$.t ? (@ == true)')", "index-seek"),
-    (r#"JSON_EXISTS(doc, '$.n ? (@ == "10")')"#, "index-seek"),
-    (
-        r#"JSON_EXISTS(doc, '$.lines[*].sku ? (@ == "A-1")')"#,
-        "index-seek",
-    ),
-    (
-        r#"JSON_EXISTS(doc, '$.lines.sku ? (@ == "C-3")')"#,
-        "index-seek",
-    ),
-    ("JSON_EXISTS(doc, '$.lines.qty ? (@ > 10)')", "index-range"),
-    ("JSON_EXISTS(doc, '$.total ? (@ > 100)')", "index-range"),
-    ("JSON_EXISTS(doc, '$.total ? (@ <= 99)')", "index-range"),
-    (
-        "JSON_VALUE(doc, '$.total' RETURNING DECIMAL(12, 2)) >= 99",
-        "index-range",
-    ),
-    (
-        "JSON_VALUE(doc, '$.total' RETURNING DECIMAL(12, 2)) = 120.5",
-        "index-seek",
-    ),
+    ("doc HAS a[* WHERE @ = 'x']", "index-seek"),
+    ("doc HAS a.b[* WHERE @ = 'x']", "index-seek"),
+    ("doc HAS a[*][* WHERE @ = 'x']", "index-seek"),
+    ("doc HAS a[*].b[* WHERE @ = 'x']", "index-seek"),
+    ("doc HAS n[* WHERE @ = '10']", "index-seek"),
+    ("doc HAS n[* WHERE '-3' = @]", "index-seek"),
+    ("doc HAS t[* WHERE @ = 'true']", "index-seek"),
+    ("doc HAS lines[*].sku[* WHERE @ = 'A-1']", "index-seek"),
+    ("doc HAS lines.sku[* WHERE @ = 'C-3']", "index-seek"),
+    ("doc NAVIGATE total AS DECIMAL(12, 2) > 100", "index-range"),
+    ("doc NAVIGATE total AS DECIMAL(12, 2) <= 99", "index-range"),
+    ("99 <= doc NAVIGATE total AS DECIMAL(12, 2)", "index-range"),
+    ("doc NAVIGATE total AS DECIMAL(12, 2) = 120.5", "index-seek"),
 ];
 
 fn ids(db: &Arc<Db>, pred: &str) -> Vec<common::Row> {
-    sorted(q(db, &format!("SELECT id FROM t WHERE {pred}")))
+    sorted(q(db, &format!("FROM t |> WHERE {pred} |> SELECT id")))
 }
 
 #[test]
 fn every_indexed_read_gives_the_rows_a_full_scan_gives() {
     let (plain, indexed) = both();
     for (pred, access) in CASES {
-        let sql = format!("SELECT id FROM t WHERE {pred}");
+        let sql = format!("FROM t |> WHERE {pred} |> SELECT id");
         let ops = plan_ops(&indexed, &sql);
         assert!(
             ops.iter().any(|o| o == &format!("Scan {access}")),
@@ -136,12 +110,12 @@ fn the_indexes_follow_updates_and_deletes() {
     for db in [&plain, &indexed] {
         change(
             db,
-            r#"UPDATE t SET doc = JSON('{"a":"z","lines":[{"sku":"A-1"}],"total":7}') WHERE id = 0"#,
+            r#"FROM t |> WHERE id = 0 |> UPDATE SET doc = '{"a":"z","lines":[{"sku":"A-1"}],"total":7}'::DOCUMENT"#,
         );
-        change(db, "DELETE FROM t WHERE id = 15");
+        change(db, "FROM t |> WHERE id = 15 |> DELETE");
         change(
             db,
-            r#"INSERT INTO t VALUES (100, JSON('{"a":[["x"]],"n":11}'))"#,
+            r#"VALUES (100, '{"a":[["x"]],"n":11}'::DOCUMENT) |> INSERT INTO t"#,
         );
     }
     for (pred, _) in CASES {
@@ -153,13 +127,13 @@ fn the_indexes_follow_updates_and_deletes() {
 #[test]
 fn an_unconvertible_value_fails_the_write_and_changes_nothing() {
     let (_, indexed) = both();
-    let before = sorted(q(&indexed, "SELECT id FROM t"));
+    let before = sorted(q(&indexed, "FROM t |> SELECT id"));
     let e = try_change(
         &indexed,
-        r#"INSERT INTO t VALUES (200, JSON('{"total":1}')), (201, JSON('{"total":"many"}'))"#,
+        r#"VALUES (200, '{"total":1}'::DOCUMENT), (201, '{"total":"many"}'::DOCUMENT) |> INSERT INTO t"#,
     )
     .unwrap_err();
     assert_eq!(e.sqlstate, "2203G", "{e}");
-    assert_eq!(sorted(q(&indexed, "SELECT id FROM t")), before);
-    assert!(ids(&indexed, "JSON_EXISTS(doc, '$.total ? (@ == 1)')").is_empty());
+    assert_eq!(sorted(q(&indexed, "FROM t |> SELECT id")), before);
+    assert!(ids(&indexed, "doc NAVIGATE total AS DECIMAL(12, 2) = 1").is_empty());
 }

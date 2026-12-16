@@ -1,5 +1,6 @@
-//! Graph MATCH execution (DB 18 decisions 240 to 249): patterns over property graphs on tables, searched through
-//! the edge tables' adjacency.
+//! Graph step execution (DB 18 decisions 240 to 249, on pipe CrossQL's MATCH, FOLLOW and REACH since JAM-1057
+//! decisions 24 and 25): property graphs on tables, searched through the edge tables' adjacency by DB 18's path
+//! search. GQL's path unions, match modes, property maps and group variables are gone (decision 24r).
 #![forbid(unsafe_code)]
 
 mod common;
@@ -63,10 +64,13 @@ fn texts(rows: &[Row]) -> Vec<String> {
     out
 }
 
-fn count(db: &Arc<Db>, pattern: &str) -> i64 {
+/// How many paths `REACH {reach} TO b` finds from city A.
+fn count(db: &Arc<Db>, reach: &str) -> i64 {
     let rows = q(
         db,
-        &format!("SELECT count(*) AS n FROM GRAPH_TABLE (roads MATCH {pattern} COLUMNS (1 AS x))"),
+        &format!(
+            "MATCH ON roads NODE a WHERE a.id = 'A' |> REACH {reach} TO b |> AGGREGATE count(*) AS n"
+        ),
     );
     match &rows[0][0] {
         Some(crossdb_types::value::Value::Int64(n)) => *n,
@@ -79,22 +83,20 @@ fn one_hop_in_each_direction() {
     let db = roads();
     let out = q(
         &db,
-        "USE roads MATCH (a:City)-[r:ROAD]->(b:City) WHERE a.id = 'A' RETURN b.id AS b",
+        "MATCH ON roads NODE a IS City WHERE a.id = 'A' |> FOLLOW OUT ROAD AS r TO b IS City |> SELECT b.id AS b",
     );
     assert_eq!(texts(&out), ["B", "C"]);
     let into = q(
         &db,
-        "USE roads MATCH (a)<-[r]-(b) WHERE a.id = 'C' RETURN b.id AS b",
+        "MATCH ON roads NODE a WHERE a.id = 'C' |> FOLLOW IN ROAD AS r TO b |> SELECT b.id AS b",
     );
     assert_eq!(texts(&into), ["A", "B"]);
     // Either direction: road 3 into D and the loop 6, which matches once.
     let any = q(
         &db,
-        "USE roads MATCH (d)-[r]-(x) WHERE d.id = 'D' RETURN r.id AS r, x.id AS x",
+        "MATCH ON roads NODE d WHERE d.id = 'D' |> FOLLOW EITHER ROAD AS r TO x |> SELECT r.id AS r, x.id AS x",
     );
     assert_eq!(texts(&any), ["Int64(3) C", "Int64(6) D"]);
-    // Graphs over tables are directed: an undirected edge pattern matches nothing.
-    assert_eq!(count(&db, "(a)~[r]~(b)"), 0);
 }
 
 #[test]
@@ -102,49 +104,58 @@ fn properties_and_element_filters() {
     let db = roads();
     let out = q(
         &db,
-        "USE roads MATCH (a WHERE a.pop < 25)-[r WHERE r.km > 6]->(b) RETURN a.id AS a, b.id AS b",
+        "MATCH ON roads NODE a WHERE a.pop < 25 |> FOLLOW OUT ROAD AS r WHERE r.km > 6 TO b \
+         |> SELECT a.id AS a, b.id AS b",
     );
     assert_eq!(texts(&out), ["A C", "B C"]);
     let gt = q(
         &db,
-        "SELECT a, b FROM GRAPH_TABLE (roads MATCH (x)-[e]->(y) WHERE e.km = 2 COLUMNS (x.id AS a, y.id AS b))",
+        "FROM GRAPH_TABLE (roads MATCH NODE x |> FOLLOW OUT ROAD AS e WHERE e.km = 2 TO y \
+         COLUMNS (x.id AS a, y.id AS b)) |> SELECT a, b",
     );
     assert_eq!(texts(&gt), ["C D"]);
 }
 
 #[test]
-fn bounded_quantifiers_under_different_edges() {
+fn bounds_under_no_repeated_edges() {
     let db = roads();
     let out = q(
         &db,
-        "USE roads MATCH (a WHERE a.id = 'A')-[r]->{1,2}(b) RETURN b.id AS b",
+        "MATCH ON roads NODE a WHERE a.id = 'A' |> REACH NO REPEATED EDGES OUT ROAD 1 TO 2 TIMES TO b \
+         |> SELECT b.id AS b",
     );
     // A->B, A->C, A->B->C, A->C->D, A->C->A.
     assert_eq!(texts(&out), ["A", "B", "C", "C", "D"]);
     let lens = q(
         &db,
-        "USE roads MATCH p = (a WHERE a.id = 'A')-[r]->{2}(b) RETURN PATH_LENGTH(p) AS n",
+        "MATCH ON roads NODE a WHERE a.id = 'A' |> REACH NO REPEATED EDGES OUT ROAD 2 TIMES TO b AS p \
+         |> SELECT PATH_LENGTH(p) AS n",
     );
     assert_eq!(lens.len(), 3);
     assert!(lens.iter().all(|r| r[0] == l(2)));
 }
 
 #[test]
-fn path_modes_prune_the_search() {
+fn repetition_rules_prune_the_search() {
     let db = roads();
-    assert_eq!(count(&db, "TRAIL (a WHERE a.id = 'A')-[]->+(b)"), 16);
-    assert_eq!(count(&db, "ACYCLIC (a WHERE a.id = 'A')-[]->+(b)"), 5);
-    assert_eq!(count(&db, "SIMPLE (a WHERE a.id = 'A')-[]->+(b)"), 7);
-    // A restrictive parenthesized path bounds what is inside it.
-    assert_eq!(count(&db, "(a WHERE a.id = 'A')(ACYCLIC ()-[]->+())(b)"), 5);
+    assert_eq!(count(&db, "NO REPEATED EDGES OUT ROAD 1 OR MORE TIMES"), 16);
+    // NO REPEATED NODES is the default, and the start node counts: C->A doesn't return to A.
+    assert_eq!(count(&db, "NO REPEATED NODES OUT ROAD 1 OR MORE TIMES"), 5);
+    assert_eq!(count(&db, "OUT ROAD 1 OR MORE TIMES"), 5);
+    // A FOLLOW sequence as the repeat unit, under the same rule.
+    assert_eq!(count(&db, "(FOLLOW OUT ROAD TO y) 1 OR MORE TIMES"), 5);
+    // REPEATS ALLOWED with an upper bound: every walk of 1 to 3 roads (2, 3 and 5 of each length).
+    assert_eq!(count(&db, "REPEATS ALLOWED OUT ROAD 1 TO 3 TIMES"), 10);
 }
 
 #[test]
-fn selective_prefixes() {
+fn path_selections() {
     let db = roads();
     let any = q(
         &db,
-        "USE roads MATCH p = ANY SHORTEST (a WHERE a.id = 'A')-[]->+(b) RETURN b.id AS b, PATH_LENGTH(p) AS n",
+        "MATCH ON roads NODE a WHERE a.id = 'A' \
+         |> REACH SHORTEST PATH REPEATS ALLOWED OUT ROAD 1 OR MORE TIMES TO b AS p \
+         |> SELECT b.id AS b, PATH_LENGTH(p) AS n",
     );
     assert_eq!(
         texts(&any),
@@ -152,177 +163,147 @@ fn selective_prefixes() {
     );
     let all = q(
         &db,
-        "USE roads MATCH p = ALL SHORTEST (a WHERE a.id = 'B')-[]->+(b WHERE b.id = 'A') RETURN PATH_LENGTH(p) AS n",
+        "MATCH ON roads NODE a WHERE a.id = 'B' \
+         |> REACH ALL SHORTEST PATHS REPEATS ALLOWED OUT ROAD 1 OR MORE TIMES TO b AS p WHERE b.id = 'A' \
+         |> SELECT PATH_LENGTH(p) AS n",
     );
     assert_eq!(all, vec![vec![l(2)]]);
-    // Walks may repeat elements: the walk limit keeps the search finite.
+    // Walks may repeat elements: the selection keeps the search finite.
     assert_eq!(
         count(
             &db,
-            "REPEATABLE ELEMENTS SHORTEST 2 (a WHERE a.id = 'A')-[]->+(b)"
+            "SHORTEST 2 PATHS REPEATS ALLOWED OUT ROAD 1 OR MORE TIMES"
         ),
         8
     );
-    assert_eq!(
-        count(
+    let to_d = |sel: &str| {
+        q(
             &db,
-            "REPEATABLE ELEMENTS SHORTEST 2 GROUPS (a WHERE a.id = 'A')-[]->+(b WHERE b.id = 'D')"
-        ),
-        3
-    );
-    assert_eq!(
-        count(&db, "ANY 2 (a WHERE a.id = 'A')-[]->+(b WHERE b.id = 'D')"),
-        2
-    );
-    assert_eq!(
-        count(
-            &db,
-            "(a WHERE a.id = 'A')-[]->+(b WHERE b.id = 'D') KEEP ANY"
-        ),
-        1
-    );
+            &format!(
+                "MATCH ON roads NODE a WHERE a.id = 'A' |> REACH {sel} OUT ROAD 1 OR MORE TIMES TO b WHERE b.id = 'D'"
+            ),
+        )
+        .len()
+    };
+    assert_eq!(to_d("ANY 2 PATHS"), 2);
+    assert_eq!(to_d("ANY PATH"), 1);
 }
 
 #[test]
-fn union_and_multiset_alternation() {
-    let db = roads();
-    assert_eq!(
-        count(
-            &db,
-            "(a WHERE a.id = 'A')-[]->(b) | (a WHERE a.id = 'A')-[]->(b)"
-        ),
-        2
-    );
-    assert_eq!(
-        count(
-            &db,
-            "(a WHERE a.id = 'A')-[]->(b) |+| (a WHERE a.id = 'A')-[]->(b)"
-        ),
-        4
-    );
-}
-
-#[test]
-fn path_patterns_join_on_shared_variables() {
+fn follow_steps_join_on_the_current_node() {
     let db = roads();
     let out = q(
         &db,
-        "USE roads MATCH (a WHERE a.id = 'A')-[r1]->(b), (b)-[r2]->(c) RETURN b.id AS b, c.id AS c",
+        "MATCH ON roads NODE a WHERE a.id = 'A' |> FOLLOW OUT ROAD AS r1 TO b |> FOLLOW OUT ROAD AS r2 TO c \
+         |> SELECT b.id AS b, c.id AS c",
     );
     assert_eq!(texts(&out), ["B C", "C A", "C D"]);
-    // DIFFERENT EDGES across path patterns: the loop can't be both r1 and r2.
-    assert_eq!(
-        count(&db, "(a WHERE a.id = 'D')-[r1]->(b), (b)-[r2]->(c)"),
-        0
-    );
-    assert_eq!(
-        count(
+    // Each FOLLOW is its own join step (decision 24o): two hops may take the same edge, here the loop at D, unless
+    // a WHERE excludes it.
+    let loops = |filter: &str| {
+        q(
             &db,
-            "REPEATABLE ELEMENTS (a WHERE a.id = 'D')-[r1]->(b), (b)-[r2]->(c)"
-        ),
-        1
-    );
+            &format!(
+                "MATCH ON roads NODE a WHERE a.id = 'D' |> FOLLOW OUT ROAD AS r1 TO b \
+                 |> FOLLOW OUT ROAD AS r2 TO c {filter}|> SELECT c.id AS c"
+            ),
+        )
+        .len()
+    };
+    assert_eq!(loops(""), 1);
+    assert_eq!(loops("|> WHERE r2 <> r1 "), 0);
 }
 
 #[test]
-fn optional_match_keeps_rows_without_a_match() {
+fn optional_follow_keeps_rows_without_a_match() {
     let db = roads();
     let out = q(
         &db,
-        "USE roads MATCH (a:City) OPTIONAL MATCH (a)-[r]->(b WHERE b.id = 'D') RETURN a.id AS a, b.id AS b",
+        "MATCH ON roads NODE a IS City |> OPTIONAL FOLLOW OUT ROAD AS r TO b WHERE b.id = 'D' \
+         |> SELECT a.id AS a, b.id AS b",
     );
     assert_eq!(texts(&out), ["A NULL", "B NULL", "C D", "D D"]);
 }
 
 #[test]
-fn parenthesized_filters_and_group_variables() {
+fn filters_hold_for_each_repetition() {
     let db = roads();
-    // Each iteration's road is longer than 6 km.
-    let out = q(
-        &db,
-        "USE roads MATCH (a WHERE a.id = 'A')((x)-[r]->(y) WHERE r.km > 6){1,2}(b) RETURN b.id AS b",
-    );
-    // A->C (9), A->C->A (9, 9).
-    assert_eq!(texts(&out), ["A", "C"]);
+    // Each repetition's road is longer than 6 km: A->C (9), A->C->A (9, 9).
+    for reach in [
+        "NO REPEATED EDGES (FOLLOW OUT ROAD AS r WHERE r.km > 6 TO y) 1 TO 2 TIMES",
+        "NO REPEATED EDGES OUT ROAD 1 TO 2 TIMES EACH EDGE r WHERE r.km > 6",
+    ] {
+        let out = q(
+            &db,
+            &format!(
+                "MATCH ON roads NODE a WHERE a.id = 'A' |> REACH {reach} TO b |> SELECT b.id AS b"
+            ),
+        );
+        assert_eq!(texts(&out), ["A", "C"], "{reach}");
+    }
 }
 
 #[test]
-fn a_negative_path_count_is_an_error() {
+fn a_negative_or_null_count_or_bound_is_an_error() {
     let db = roads();
-    let text = ir_text(
-        &db,
-        "USE roads MATCH SHORTEST 2 (a WHERE a.id = 'A')-[]->+(b) RETURN b.id AS b",
-    );
-    let bad = text
-        .replace("shortest lit(INT64, 2)", "shortest $1")
-        .replacen("\ncol ", "\nparam $1 INT64 null\ncol ", 1);
-    assert_ne!(bad, text, "{text}");
-    let ok = try_ir_params(&db, &bad, vec![l(1)]).unwrap();
-    assert_eq!(ok.len(), 4);
-    for v in [l(-1), None] {
-        let e = try_ir_params(&db, &bad, vec![v]).unwrap_err();
-        assert_eq!((e.code, e.sqlstate), ("CQ-RUN-0022", "22023"), "{e}");
+    let run = |sql: &str, params: Vec<Option<crossdb_types::value::Value>>| {
+        let text = ir_text(&db, sql);
+        try_ir_params(&db, &text, params)
+    };
+    let shortest = "MATCH ON roads NODE a WHERE a.id = 'A' \
+                    |> REACH SHORTEST $1 PATHS REPEATS ALLOWED OUT ROAD 1 OR MORE TIMES TO b |> SELECT b.id AS b";
+    assert_eq!(run(shortest, vec![l(1)]).unwrap().len(), 4);
+    // Decisions 25di and 25dj: a negative or NULL count or bound, or a lower bound above the upper one.
+    let bounds = "MATCH ON roads NODE a WHERE a.id = 'A' \
+                  |> REACH NO REPEATED EDGES OUT ROAD $1 TO $2 TIMES TO b |> SELECT b.id AS b";
+    assert_eq!(run(bounds, vec![l(1), l(2)]).unwrap().len(), 5);
+    for (sql, params) in [
+        (shortest, vec![l(-1)]),
+        (shortest, vec![None]),
+        (bounds, vec![l(-1), l(2)]),
+        (bounds, vec![l(1), None]),
+        (bounds, vec![l(3), l(1)]),
+    ] {
+        let e = run(sql, params.clone()).unwrap_err();
+        assert_eq!(
+            (e.code, e.sqlstate),
+            ("CQ-RUN-0022", "22023"),
+            "{params:?}: {e}"
+        );
     }
 }
 
 #[test]
 fn a_path_read_from_its_last_node() {
     let db = roads();
-    // Only the last node has a seek, so the planner reads the path from it and the search runs reversed.
-    let ops = plan_ops(
-        &db,
-        "USE roads MATCH (a)-[r]->(b WHERE b.id = 'D') RETURN a.id AS a",
-    );
-    assert!(
-        ops.contains(&"ElementScan index-seek".to_string()),
-        "{ops:?}"
-    );
-    let out = q(
-        &db,
-        "USE roads MATCH (a)-[r]->(b WHERE b.id = 'D') RETURN a.id AS a, r.id AS r",
-    );
-    assert_eq!(texts(&out), ["C Int64(3)", "D Int64(6)"]);
+    // The search starts at the node the MATCH seeks and runs against the edges' direction.
+    let sql = "MATCH ON roads NODE b WHERE b.id = 'D' |> FOLLOW IN ROAD AS r TO a |> SELECT a.id AS a, r.id AS r";
+    let ops = plan_ops(&db, sql);
+    // NodeScan reads its node through an ElementScan, here a seek on city's key.
+    assert_eq!(ops[2..4], ["NodeScan", "ElementScan index-seek"], "{ops:?}");
+    assert_eq!(texts(&q(&db, sql)), ["C Int64(3)", "D Int64(6)"]);
     let two = q(
         &db,
-        "USE roads MATCH (a)-[r]->{2}(b WHERE b.id = 'D') RETURN a.id AS a",
+        "MATCH ON roads NODE b WHERE b.id = 'D' |> REACH NO REPEATED EDGES IN ROAD 2 TIMES TO a |> SELECT a.id AS a",
     );
     // B->C->D, A->C->D, C->D->D (D->D->D repeats the loop).
     assert_eq!(texts(&two), ["A", "B", "C"]);
 }
 
 #[test]
-fn group_variables_are_lists() {
+fn a_path_holds_its_nodes_and_edges() {
     let db = roads();
     let out = q(
         &db,
-        "USE roads MATCH p = (a WHERE a.id = 'A')-[e]->{2}(b) RETURN e AS e, p AS p",
+        "MATCH ON roads NODE a WHERE a.id = 'A' |> REACH NO REPEATED EDGES OUT ROAD 2 TIMES TO b AS p |> SELECT p",
     );
     assert_eq!(out.len(), 3);
     for r in &out {
-        let Some(crossdb_types::value::Value::Array(es)) = &r[0] else {
-            panic!("{r:?}");
-        };
-        assert_eq!(es.len(), 2);
-        assert!(
-            es.iter()
-                .all(|e| matches!(e, Some(crossdb_types::value::Value::Edge(_))))
-        );
-        let Some(crossdb_types::value::Value::Path(p)) = &r[1] else {
+        let Some(crossdb_types::value::Value::Path(p)) = &r[0] else {
             panic!("{r:?}");
         };
         assert_eq!(p.len(), 5);
     }
-    // An element's filter inside a quantifier holds for each iteration; so does a property map.
-    let km = q(
-        &db,
-        "USE roads MATCH (a WHERE a.id = 'A')-[r WHERE r.km > 6]->{1,2}(b) RETURN b.id AS b",
-    );
-    assert_eq!(texts(&km), ["A", "C"]);
-    let map = q(
-        &db,
-        "USE roads MATCH (a WHERE a.id = 'A')-[r {km: 9}]->{1,2}(b) RETURN b.id AS b",
-    );
-    assert_eq!(texts(&map), ["A", "C"]);
 }
 
 #[test]
@@ -333,9 +314,10 @@ fn the_search_reads_endpoint_columns_without_an_adjacency_index() {
         without.insert(t, rows);
     }
     for sql in [
-        "USE roads MATCH (a WHERE a.id = 'A')-[r]->{1,3}(b) RETURN b.id AS b",
-        "USE roads MATCH (a)<-[r]-(b WHERE b.id = 'C') RETURN a.id AS a",
-        "USE roads MATCH ANY SHORTEST (a WHERE a.id = 'B')-[]-+(b) RETURN b.id AS b",
+        "MATCH ON roads NODE a WHERE a.id = 'A' |> REACH NO REPEATED EDGES OUT ROAD 1 TO 3 TIMES TO b |> SELECT b.id AS b",
+        "MATCH ON roads NODE b WHERE b.id = 'C' |> FOLLOW IN ROAD AS r TO a |> SELECT a.id AS a",
+        "MATCH ON roads NODE a WHERE a.id = 'B' |> REACH SHORTEST PATH REPEATS ALLOWED EITHER ROAD 1 OR MORE TIMES TO b \
+         |> SELECT b.id AS b",
     ] {
         assert_eq!(texts(&q(&with, sql)), texts(&q(&without, sql)), "{sql}");
         assert!(!q(&with, sql).is_empty(), "{sql}");

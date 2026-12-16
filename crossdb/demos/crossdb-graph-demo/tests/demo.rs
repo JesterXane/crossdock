@@ -60,12 +60,11 @@ fn the_demo_shows_all_four_scenes_and_every_check_passes() {
     assert_has(
         &out,
         &[
-            "1. MATCH and GRAPH_TABLE over a property graph on tables",
-            " 11 paths: WALK of 1 to 4 lanes (DIFFERENT EDGES)",
-            " 15 paths: WALK of 1 to 4 lanes, REPEATABLE ELEMENTS",
-            " 19 paths: TRAIL",
-            "  6 paths: ACYCLIC",
-            "  7 paths: SIMPLE",
+            "1. MATCH, FOLLOW and REACH over a property graph on tables",
+            " 15 paths: REPEATS ALLOWED, 1 to 4 lanes",
+            " 11 paths: NO REPEATED EDGES, 1 to 4 lanes",
+            " 19 paths: NO REPEATED EDGES, any length",
+            "  6 paths: NO REPEATED NODES, any length",
             "2. The CSR adjacency index on disk: delta, crash, rebuild",
             "after the rebuild the deltas are empty and the CSR pages hold all 401 edges",
             "3. Key-value tables",
@@ -74,7 +73,7 @@ fn the_demo_shows_all_four_scenes_and_every_check_passes() {
             "All four scenes behaved as they should.",
         ],
     );
-    assert_eq!(out.matches("   OK   ").count(), 20, "{out}");
+    assert_eq!(out.matches("   OK   ").count(), 19, "{out}");
     assert!(!work.exists(), "the demo removes its work directory");
 }
 
@@ -88,7 +87,7 @@ fn one_scene_runs_alone() {
     let out = stdout(&output);
     assert!(output.status.success(), "{out}");
     assert!(out.contains("2. The CSR adjacency index on disk"), "{out}");
-    assert!(!out.contains("1. MATCH and GRAPH_TABLE"), "{out}");
+    assert!(!out.contains("1. MATCH, FOLLOW and REACH"), "{out}");
     assert!(out.contains("The scene behaved as it should."), "{out}");
 }
 
@@ -107,9 +106,9 @@ fn the_shell_runs_statements_and_commands() {
         .take()
         .unwrap()
         .write_all(
-            b"USE freight MATCH TRAIL (a WHERE a.code = 'ATL')\n  -[]->+(b) RETURN b.code AS b;\n\
+            b"MATCH ON freight NODE a WHERE a.code = 'ATL'\n  |> REACH NO REPEATED EDGES OUT LANE 1 OR MORE TIMES TO b |> SELECT b.code;\n\
               \\tables\n\
-              SELECT id FROM sessions WHERE state = 'x';\n\
+              FROM sessions |> WHERE state = 'x' |> SELECT id;\n\
               \\q\n\
               SELECT 1;\n",
         )
@@ -124,7 +123,7 @@ fn the_shell_runs_statements_and_commands() {
     assert_has(
         &out,
         &[
-            "graph> USE freight MATCH TRAIL (a WHERE a.code = 'ATL')",
+            "graph> MATCH ON freight NODE a WHERE a.code = 'ATL'",
             "(19 rows)",
             "ElementScan lane index-seek via lane_src on src",
             "lane: 9 rows",

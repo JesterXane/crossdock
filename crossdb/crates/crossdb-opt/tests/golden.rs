@@ -312,7 +312,7 @@ fn every_golden_file_gives_its_rows() {
                 .iter()
                 .find(|t| t.0 == setup)
                 .map_or(*case_setup, |t| t.1);
-            let planned = common::explain(twin_setup, twin);
+            let planned = common::explain_version(twin_setup, twin, version);
             let differs = TWIN_DIFFERS.iter().any(|d| d.0 == stem);
             assert_eq!(planned == rows, !differs, "{name}: {twin}\n{planned}");
         }

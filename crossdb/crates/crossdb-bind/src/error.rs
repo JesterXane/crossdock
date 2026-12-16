@@ -40,7 +40,7 @@ codes! {
     Ddl0009 "CQ-DDL-0009" "42804" "document" "JSON SCHEMA is only for a DOCUMENT or JSON column";
     Ddl0010 "CQ-DDL-0010" "42P16" "relational" "a KEY_VALUE table has only its primary key and values: it needs a PRIMARY KEY, and takes no index, no UNIQUE constraint or business key beyond its key, and no part in a property graph";
     Ddl0011 "CQ-DDL-0011" "22023" "relational" "an unknown or repeated table option, or an unknown MODEL: WITH takes MODEL = RELATIONAL or KEY_VALUE";
-    Ddl0012 "CQ-DDL-0012" "42P16" "document" "a path or inverted index needs a DOCUMENT or JSON column, at most one PATH part and a key-able type";
+    Ddl0012 "CQ-DDL-0012" "42P16" "document" "a path or inverted index needs a DOCUMENT or JSON column, at most one NAVIGATE part, a key-able type and a path of member steps, .*, [*] and integer literal subscripts";
     Dml0001 "CQ-DML-0001" "42601" "relational" "INSERT has a different number of values than target columns";
     Dml0010 "CQ-DML-0010" "42P10" "relational" "UPSERT's key isn't the table's primary key or a unique key";
     Dml0011 "CQ-DML-0011" "42601" "relational" "UPDATE and DELETE need a pipe that starts FROM a table";
@@ -59,7 +59,6 @@ codes! {
     Graph0010 "CQ-GRAPH-0010" "42P09" "graph" "the label is mapped by more than one table: name one with IN TABLE";
     Graph0011 "CQ-GRAPH-0011" "42601" "graph" "FOLLOW and REACH start at the node the last graph step bound: there is none, or a step dropped it";
     Hier0001 "CQ-HIER-0001" "42804" "hierarchy" "the operand isn't a HIERARCHY value";
-    Json0003 "CQ-JSON-0003" "42601" "document" "the SQL/JSON path text isn't valid";
     Name0001 "CQ-NAME-0001" "42P01" "relational" "no table has this name";
     Name0002 "CQ-NAME-0002" "42703" "-" "no column has this name";
     Name0003 "CQ-NAME-0003" "42702" "-" "the column name matches more than one column";

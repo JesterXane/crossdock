@@ -6,13 +6,14 @@
 //!    (decisions 44, 188 and 189). The engine is dropped without closing (a crash) and reopened: recovery replays the
 //!    log and both documents read back equal. A member is then found in the stored `doc-binary/1` image by binary
 //!    search on its name, without decoding the members before it (decision 190).
-//! 2. **SQL/JSON in CrossQL.** `JSON_VALUE`, `JSON_QUERY`, a `JSON_EXISTS` filter, `JSON_OBJECT` and `JSON_ARRAYAGG`
-//!    over 300 generated orders, run end to end on the in-memory executor.
+//! 2. **Documents in pipe CrossQL.** `NAVIGATE` with and without a type, a `HAS` filter, and a document built from
+//!    rows with `array_agg` and a record literal, over 300 generated orders, run end to end on the in-memory executor
+//!    (JAM-1057 decision 25b replaced DB 18's SQL/JSON functions).
 //! 3. **Path and inverted indexes.** Under `SCAN POLICY FORBID`, a document predicate with no index is refused
-//!    (`CQ-PLAN-0001`). A path index on `$.lines[*].sku`, one on `$.total` and an inverted index on the whole
-//!    document then answer it: the plans show `index-seek` and `index-range` through each index, and the inverted
-//!    index's seeks, one per stored path a lax path can match (decisions 278 to 282, 287 and 288). Each query gives
-//!    the same rows as a full scan of an unindexed copy.
+//!    (`CQ-PLAN-0001`). A path index on `lines[*].sku`, one on `total` and an inverted index on the whole document
+//!    then answer it: the plans show `index-seek` and `index-range` through each index, and the inverted index's
+//!    seeks, one per stored path a lax path can match (DB 18 decisions 278 to 282, 287 and 288; JAM-1057 decisions
+//!    25df, 25dh and 25dl). Each query gives the same rows as a full scan of an unindexed copy.
 //! 4. **JSON Schema.** A registered schema checks a column: a valid order is inserted, an invalid one is refused with
 //!    `CQ-DML-0009` and changes nothing, `JSON_SCHEMA_VALID` counts the generated orders that match, and the schema
 //!    can't be dropped while a column declares it (decisions 210 to 217 and 226 to 229).
@@ -140,7 +141,7 @@ fn demo(work: &Path, scene: Option<u32>) -> Result<bool> {
         load(&mut db)?;
     }
     if wanted(2) {
-        ok &= scene_sqljson(&mut db)?;
+        ok &= scene_documents(&mut db)?;
     }
     if wanted(3) {
         ok &= scene_indexes(&mut db)?;
@@ -338,29 +339,29 @@ fn load(db: &mut Db) -> Result<()> {
             .iter()
             .map(|&k| {
                 format!(
-                    "({k}, JSON('{}'))",
+                    "({k}, '{}'::DOCUMENT)",
                     order_json(k, (k as usize % 3) + 1).replace('\'', "''")
                 )
             })
             .collect();
         for t in ["orders", "orders_plain"] {
-            db.run(&format!("INSERT INTO {t} VALUES {}", rows.join(", ")))?;
+            db.run(&format!("VALUES {} |> INSERT INTO {t}", rows.join(", ")))?;
         }
     }
     Ok(())
 }
 
-fn scene_sqljson(db: &mut Db) -> Result<bool> {
-    heading("2. SQL/JSON queries through CrossQL");
+fn scene_documents(db: &mut Db) -> Result<bool> {
+    heading("2. Documents in pipe CrossQL: NAVIGATE, HAS and building documents");
     note(&format!(
         "orders(id BIGINT PRIMARY KEY, doc DOCUMENT NOT NULL) holds {ORDERS} generated orders."
     ));
     let mut ok = true;
     let o = show(
         db,
-        "JSON_VALUE: scalars out of each document, typed with RETURNING",
-        "SELECT id, JSON_VALUE(doc, '$.customer') AS customer, \
-         JSON_VALUE(doc, '$.total' RETURNING DECIMAL(12, 2)) AS total FROM orders WHERE id <= 4 ORDER BY id",
+        "NAVIGATE ... AS type: scalars out of each document",
+        "FROM orders |> WHERE id <= 4 |> ORDER BY id \
+         |> SELECT id, doc NAVIGATE customer AS TEXT AS customer, doc NAVIGATE total AS DECIMAL(12, 2) AS total",
     )?;
     ok &= check(
         o.rows.len() == 4 && o.rows[0][1] == "globex",
@@ -368,19 +369,22 @@ fn scene_sqljson(db: &mut Db) -> Result<bool> {
     );
     let o = show(
         db,
-        "JSON_QUERY with a wrapper: every line's SKU as one array",
-        "SELECT id, JSON_QUERY(doc, '$.lines[*].sku' WITH ARRAY WRAPPER) AS skus FROM orders \
-         WHERE id BETWEEN 1 AND 3 ORDER BY id",
+        "NAVIGATE without a type: one item as it is, several as an array",
+        "FROM orders |> WHERE id BETWEEN 1 AND 3 |> ORDER BY id |> SELECT id, doc NAVIGATE lines[*].sku AS skus",
     )?;
+    // Order k has k mod 3 + 1 lines: orders 1 and 2 have several SKUs, order 3 one.
     ok &= check(
-        o.rows.len() == 3 && o.rows[2][1].starts_with('['),
-        "each order's SKUs, wrapped in an array",
+        o.rows.len() == 3
+            && o.rows[0][1].starts_with('[')
+            && o.rows[1][1].starts_with('[')
+            && !o.rows[2][1].starts_with('['),
+        "orders 1 and 2's SKUs as an array, order 3's one SKU as it is",
     );
     let o = show(
         db,
-        "JSON_EXISTS with a filter: the first 30 orders with a line of 9 units",
-        "SELECT id, JSON_QUERY(doc, '$.lines[*] ? (@.qty == 9)' WITH ARRAY WRAPPER) AS big FROM orders \
-         WHERE id <= 30 AND JSON_EXISTS(doc, '$.lines[*] ? (@.qty == 9)') ORDER BY id",
+        "HAS with a filter: the first 30 orders with a line of 9 units",
+        "FROM orders |> WHERE id <= 30 AND doc HAS lines[* WHERE qty = 9] |> ORDER BY id \
+         |> SELECT id, doc NAVIGATE lines[* WHERE qty = 9] AS big",
     )?;
     // The generator gives line i of order k a quantity of (k + 3i) mod 9 + 1, with k mod 3 + 1 lines.
     let want: Vec<String> = (1..=30usize)
@@ -397,10 +401,10 @@ fn scene_sqljson(db: &mut Db) -> Result<bool> {
     );
     let o = show(
         db,
-        "JSON_OBJECT and JSON_ARRAYAGG: a document built from rows",
-        "SELECT JSON_OBJECT('customer' VALUE c, 'orders' VALUE JSON_ARRAYAGG(id ORDER BY id)) AS summary \
-         FROM (SELECT id, JSON_VALUE(doc, '$.customer') AS c FROM orders WHERE id <= 10) x \
-         GROUP BY c ORDER BY c",
+        "array_agg and a record literal: a document built from rows",
+        "FROM orders |> WHERE id <= 10 |> EXTEND doc NAVIGATE customer AS TEXT AS c \
+         |> AGGREGATE array_agg(id ORDER BY id)::DOCUMENT AS ids GROUP BY c |> ORDER BY c \
+         |> SELECT {customer: c, orders: ids}::DOCUMENT AS summary",
     )?;
     ok &= check(
         o.rows.len() == CUSTOMERS.len() && o.rows.iter().all(|r| r[0].contains("\"orders\"")),
@@ -412,34 +416,38 @@ fn scene_sqljson(db: &mut Db) -> Result<bool> {
 /// The predicates scene 3 runs, with the index and access each must use.
 const INDEXED: &[(&str, &str, &str, &str)] = &[
     (
-        "orders holding SKU-07 (a path index on $.lines[*].sku)",
-        r#"JSON_EXISTS(doc, '$.lines[*].sku ? (@ == "SKU-07")')"#,
+        "orders holding SKU-07 (a path index on lines[*].sku)",
+        "doc HAS lines[*].sku[* WHERE @ = 'SKU-07']",
         "orders_sku",
         "index-seek",
     ),
     (
-        "orders of 900.00 or more (a path index on $.total)",
-        "JSON_VALUE(doc, '$.total' RETURNING DECIMAL(12, 2)) >= 900",
+        "orders of 900.00 or more (a path index on total)",
+        "doc NAVIGATE total AS DECIMAL(12, 2) >= 900",
         "orders_total",
         "index-range",
     ),
     (
-        "rush orders (the inverted index, a lax path)",
-        r#"JSON_EXISTS(doc, '$.tags ? (@ == "rush")')"#,
+        "acme's orders (the inverted index, a lax path)",
+        "doc HAS customer[* WHERE @ = 'acme']",
         "orders_doc",
         "index-seek",
     ),
     (
-        "acme's orders (the inverted index, a strict path)",
-        r#"JSON_EXISTS(doc, 'strict $.customer ? (@ == "acme")')"#,
+        "rush orders (the inverted index, a strict path)",
+        "doc HAS STRICT tags[* WHERE @ = 'rush']",
         "orders_doc",
         "index-seek",
     ),
 ];
 
+/// The stored paths the lax `customer[*]` can match: `customer` and `customer[*]`, each also under a root array
+/// element (lax mode unwraps an array at each member step).
+const LAX_SEEKS: usize = 4;
+
 const INDEXES: &[&str] = &[
-    "CREATE INDEX orders_sku ON orders (doc PATH '$.lines[*].sku' AS TEXT)",
-    "CREATE INDEX orders_total ON orders (doc PATH '$.total' AS DECIMAL(12, 2))",
+    "CREATE INDEX orders_sku ON orders (doc NAVIGATE lines[*].sku AS TEXT)",
+    "CREATE INDEX orders_total ON orders (doc NAVIGATE total AS DECIMAL(12, 2))",
     "CREATE INVERTED INDEX orders_doc ON orders (doc)",
 ];
 
@@ -453,7 +461,7 @@ fn scene_indexes(db: &mut Db) -> Result<bool> {
     let mut ok = true;
     db.run("SET SESSION SCAN POLICY FORBID")?;
     note("SET SESSION SCAN POLICY FORBID: a query that would read a whole table is refused.");
-    let q = format!("SELECT id FROM orders WHERE {}", INDEXED[0].1);
+    let q = format!("FROM orders |> WHERE {} |> SELECT id", INDEXED[0].1);
     println!("{DIM}{q}{RESET}");
     match db.run(&q) {
         Err(e) => {
@@ -472,7 +480,7 @@ fn scene_indexes(db: &mut Db) -> Result<bool> {
     for (title, pred, index, access) in INDEXED {
         println!();
         println!("{BOLD}{title}{RESET}");
-        let q = format!("SELECT id FROM orders WHERE {pred} ORDER BY id");
+        let q = format!("FROM orders |> WHERE {pred} |> ORDER BY id |> SELECT id");
         println!("{DIM}{q}{RESET}");
         let o = db.run(&q)?;
         for l in plan_lines(&o.plan) {
@@ -487,7 +495,7 @@ fn scene_indexes(db: &mut Db) -> Result<bool> {
         );
         db.run("SET SESSION SCAN POLICY ALLOW")?;
         let full = db.run(&format!(
-            "SELECT id FROM orders_plain WHERE {pred} ORDER BY id"
+            "FROM orders_plain |> WHERE {pred} |> ORDER BY id |> SELECT id"
         ))?;
         db.run("SET SESSION SCAN POLICY FORBID")?;
         let ids: Vec<&str> = o.rows.iter().map(|r| r[0].as_str()).collect();
@@ -502,17 +510,17 @@ fn scene_indexes(db: &mut Db) -> Result<bool> {
             "the same rows as a full scan of the unindexed copy",
         );
     }
-    let seeks = db.run(&format!(
-        "EXPLAIN SELECT id FROM orders WHERE {}",
-        INDEXED[2].1
-    ))?;
-    let n = seeks
-        .reads()
-        .find_map(|r| r.seeks.as_ref())
-        .map_or(0, |s| s.split(", ").count());
+    let mut seeks = |pred: &str| -> Result<usize> {
+        let o = db.run(&format!("EXPLAIN FROM orders |> WHERE {pred} |> SELECT id"))?;
+        Ok(o.reads()
+            .find_map(|r| r.seeks.as_ref())
+            .map_or(0, |s| s.split(", ").count()))
+    };
+    let (lax, strict) = (seeks(INDEXED[2].1)?, seeks(INDEXED[3].1)?);
+    println!("seeks: {lax} for the lax path customer[*], {strict} for the strict path tags[*]");
     ok &= check(
-        n == 6,
-        "the lax path $.tags seeks the 6 stored paths it can match; strict $.customer seeks 1",
+        lax == LAX_SEEKS && strict == 1,
+        "the lax path seeks every stored path it can match; the strict one seeks one",
     );
     db.run("SET SESSION SCAN POLICY ALLOW")?;
     Ok(ok)
@@ -530,13 +538,13 @@ fn scene_schema(db: &mut Db) -> Result<bool> {
     println!("{DIM}{ddl}{RESET}");
     db.run(&ddl)?;
     let good = format!(
-        "INSERT INTO checked_orders VALUES (1, JSON('{}'))",
+        "VALUES (1, '{}'::DOCUMENT) |> INSERT INTO checked_orders",
         order_json(1, 2)
     );
     println!("{DIM}{good}{RESET}");
     let o = db.run(&good)?;
     ok &= check(o.affected == Some(1), "a valid order is inserted");
-    let bad = r#"INSERT INTO checked_orders VALUES (2, JSON('{"customer": "acme", "status": "open", "total": 5, "lines": [{"sku": "SKU-01", "qty": 0}]}'))"#;
+    let bad = r#"VALUES (2, '{"customer": "acme", "status": "open", "total": 5, "lines": [{"sku": "SKU-01", "qty": 0}]}'::DOCUMENT) |> INSERT INTO checked_orders"#;
     println!("{DIM}{bad}{RESET}");
     match db.run(bad) {
         Err(e) => {
@@ -548,7 +556,7 @@ fn scene_schema(db: &mut Db) -> Result<bool> {
         }
         Ok(_) => ok &= check(false, "the invalid order is refused"),
     }
-    let n = db.run("SELECT COUNT(*) AS n FROM checked_orders")?;
+    let n = db.run("FROM checked_orders |> AGGREGATE count(*) AS n")?;
     ok &= check(
         n.rows == vec![vec!["1".to_owned()]],
         "the refused statement changed nothing: one row",
@@ -557,8 +565,8 @@ fn scene_schema(db: &mut Db) -> Result<bool> {
         db,
         "JSON_SCHEMA_VALID over the generated orders",
         &format!(
-            "SELECT JSON_SCHEMA_VALID('{SCHEMA_ID}', doc) AS valid, COUNT(*) AS n FROM orders \
-             GROUP BY JSON_SCHEMA_VALID('{SCHEMA_ID}', doc) ORDER BY valid"
+            "FROM orders |> EXTEND JSON_SCHEMA_VALID('{SCHEMA_ID}', doc) AS valid \
+             |> AGGREGATE count(*) AS n GROUP BY valid |> ORDER BY valid |> SELECT valid, n"
         ),
     )?;
     ok &= check(
@@ -586,7 +594,7 @@ fn scene_schema(db: &mut Db) -> Result<bool> {
 const SHELL_HELP: &str = "Tables: orders (with path indexes orders_sku and orders_total and the inverted index
 orders_doc) and orders_plain (no indexes), 300 orders each; checked_orders, checked against the JSON Schema
 'urn:crossdock:order'. The session starts with SCAN POLICY ALLOW.
-Try: SELECT id FROM orders WHERE JSON_EXISTS(doc, '$.lines.sku ? (@ == \"SKU-03\")');";
+Try: FROM orders |> WHERE doc HAS lines[*].sku[* WHERE @ = 'SKU-03'] |> SELECT id;";
 
 fn run_shell(work: &Path) -> Result<bool> {
     std::fs::create_dir_all(work)?;

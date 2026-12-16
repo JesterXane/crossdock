@@ -23,7 +23,7 @@ fn cells(db: &std::sync::Arc<Db>, table: &str) {
             ));
         }
     }
-    let sql = format!("INSERT INTO {table} VALUES {}", values.join(", "));
+    let sql = format!("VALUES {} |> INSERT INTO {table}", values.join(", "));
     assert_eq!(change(db, &sql), 15);
 }
 
@@ -126,11 +126,11 @@ fn max_versions_deletes_the_oldest_cells_on_insert() {
     // A cell older than the two kept is inserted and at once trimmed; a newer one pushes out the oldest.
     change(
         &db,
-        "INSERT INTO metrics VALUES ('h1', 'cpu', TIMESTAMP '2026-12-14 09:00:00', -1)",
+        "VALUES ('h1', 'cpu', TIMESTAMP '2026-12-14 09:00:00', -1) |> INSERT INTO metrics",
     );
     change(
         &db,
-        "INSERT INTO metrics VALUES ('h2', 'cpu', TIMESTAMP '2026-12-14 11:00:00', 99)",
+        "VALUES ('h2', 'cpu', TIMESTAMP '2026-12-14 11:00:00', 99) |> INSERT INTO metrics",
     );
     assert_eq!(
         q(

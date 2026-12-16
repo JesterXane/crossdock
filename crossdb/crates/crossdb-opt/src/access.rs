@@ -322,6 +322,10 @@ impl Usable {
     ) -> Usable {
         let mut u = Usable::default();
         for &c in conjs {
+            // A `HAS` conjunct is not a call, so it is classified first.
+            if let Some(d) = doc_use(ir, c, col_of, known_cols, lookup) {
+                u.doc.push(d);
+            }
             let Expr::Call { func, args, .. } = ir.expr(c) else {
                 continue;
             };
@@ -359,9 +363,6 @@ impl Usable {
                     }
                 }
                 _ => {}
-            }
-            if let Some(d) = doc_use(ir, c, col_of, known_cols, lookup) {
-                u.doc.push(d);
             }
         }
         u

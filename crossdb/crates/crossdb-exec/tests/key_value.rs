@@ -1,7 +1,7 @@
 //! Key-value tables through CrossQL (DB 18 decisions 236 and 253 to 256): `CREATE TABLE ... WITH (MODEL =
 //! KEY_VALUE)` bound into the catalog, lowered with the IR's `model(key-value)`, and queried with the ordinary forms.
-//! A key equality plans as a primary-key seek and a key range as a primary-key range read; `INSERT`, `UPDATE` and
-//! `DELETE` run on the executor's in-memory tables as on any table.
+//! A key equality plans as a primary-key seek and a key range as a primary-key range read; the pipe change steps
+//! run on the executor's in-memory tables as on any table.
 #![cfg(not(miri))]
 #![forbid(unsafe_code)]
 
@@ -42,7 +42,7 @@ fn gets_and_key_ranges_read_the_primary_key() {
             .map(|n| vec![t(&format!("s{n:02}")), t("open"), l(n)])
             .collect(),
     );
-    let get = "SELECT state, hits FROM sessions WHERE id = 's07'";
+    let get = "FROM sessions |> WHERE id = 's07' |> SELECT state, hits";
     let plan = plan_ops(&db, get);
     assert!(
         plan.iter().any(|o| o.starts_with("Scan index-seek")),
@@ -64,18 +64,21 @@ fn inserts_updates_and_deletes_run_as_on_any_table() {
     assert_eq!(
         change(
             &db,
-            "INSERT INTO sessions VALUES ('a', 'open', 1), ('b', 'open', 2)"
+            "VALUES ('a', 'open', 1), ('b', 'open', 2) |> INSERT INTO sessions"
         ),
         2
     );
-    assert!(try_change(&db, "INSERT INTO sessions VALUES ('a', 'dup', 9)").is_err());
+    assert!(try_change(&db, "VALUES ('a', 'dup', 9) |> INSERT INTO sessions").is_err());
     assert_eq!(
-        change(&db, "UPDATE sessions SET state = 'closed' WHERE id = 'a'"),
+        change(
+            &db,
+            "FROM sessions |> WHERE id = 'a' |> UPDATE SET state = 'closed'"
+        ),
         1
     );
-    assert_eq!(change(&db, "DELETE FROM sessions WHERE id = 'b'"), 1);
+    assert_eq!(change(&db, "FROM sessions |> WHERE id = 'b' |> DELETE"), 1);
     assert_eq!(
-        q(&db, "SELECT id, state, hits FROM sessions"),
+        q(&db, "FROM sessions |> SELECT id, state, hits"),
         vec![vec![t("a"), t("closed"), l(1)]]
     );
 }

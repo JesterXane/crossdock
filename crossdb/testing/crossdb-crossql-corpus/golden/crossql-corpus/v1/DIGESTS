@@ -22,11 +22,10 @@ gql-02.cqc len=283 xxh64=2fed099f2d55801c
 match-02.cqc len=2301 xxh64=4fd46bc3d4505e22
 lexical-02.cqc len=920 xxh64=536afb7b32a45e73
 plan-01.cqc len=1735 xxh64=229b1583782112cb
+match-03.cqc len=1723 xxh64=91b5c06ccdd2d8f7
 ddl-04.cqc len=2387 xxh64=90777237d74a664b
 ddl-05.cqc len=3968 xxh64=225158cd10814784
 ddl-06.cqc len=2189 xxh64=e55662df17b9ed40
-match-03.cqc len=1723 xxh64=91b5c06ccdd2d8f7
-ddl-07.cqc len=1607 xxh64=ad87915f71e41576
 dialect-02.cqc len=1584 xxh64=8be0e1a8b54ecfc2
 dml-02.cqc len=3068 xxh64=ebab4a1fb1f9ca41
 document-02.cqc len=7324 xxh64=47ceedeed3f45d85
@@ -37,7 +36,6 @@ fixture-03.cqc len=790 xxh64=b4d566b2b8d8e31f
 gql-03.cqc len=4687 xxh64=72956bf7e8f28188
 hierarchy-02.cqc len=709 xxh64=04fbbfc41c03a4b2
 lexical-03.cqc len=5446 xxh64=f75fda7f5aebdb94
-match-04.cqc len=5409 xxh64=3282e0d7bc173914
 pgq-02.cqc len=1530 xxh64=1fbc6df3c68a5edd
 pipe-02.cqc len=2539 xxh64=21835cd6c17e9cfc
 plan-02.cqc len=507 xxh64=a8b26acd2eb355e9
@@ -45,3 +43,5 @@ plan-03.cqc len=1136 xxh64=efb74f1d9d45ee56
 query-03.cqc len=7435 xxh64=174c270409391aae
 result-02.cqc len=1789 xxh64=94452635d492b610
 txn-02.cqc len=978 xxh64=c4ca89b4ae9358bb
+ddl-07.cqc len=6335 xxh64=f9eab491208cf674
+match-04.cqc len=7514 xxh64=35d2282b7dc53121

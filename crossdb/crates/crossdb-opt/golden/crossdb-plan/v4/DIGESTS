@@ -1,0 +1,12 @@
+analyze-index-nested-loop-join.cxplan len=975 xxh64=d1fc37fd173921bf
+analyze-never-executed.cxplan len=880 xxh64=b7adf02741f08708
+follow-either.cxplan len=1583 xxh64=8b3f08aa6f1f8be4
+follow-in.cxplan len=1433 xxh64=277fbe7a65f0e674
+follow-out.cxplan len=1432 xxh64=d370d08a6b661eb1
+inverted-has-text.cxplan len=1073 xxh64=7b14467e4049d2d2
+inverted-range-refused.cxplan len=761 xxh64=7f9362a053af9ec4
+node-scan-refused.cxplan len=1135 xxh64=9e239709c060ea29
+node-scan-seek.cxplan len=1181 xxh64=d31c943cdcb7edc7
+path-index-has.cxplan len=864 xxh64=a08d8f3fa5deb64c
+path-index-navigate-range.cxplan len=1008 xxh64=34c19676f1611f86
+reach.cxplan len=1430 xxh64=42b7e95d0748b958

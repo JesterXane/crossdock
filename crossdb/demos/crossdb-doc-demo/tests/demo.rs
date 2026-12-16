@@ -63,14 +63,14 @@ fn the_demo_shows_all_four_scenes_and_every_check_passes() {
             "1. doc-binary storage",
             "the small order stays inline in its row's record: no DOC page",
             "reopened: recovery replayed the log, and both orders read back equal",
-            "2. SQL/JSON queries through CrossQL",
+            "2. Documents in pipe CrossQL: NAVIGATE, HAS and building documents",
             "{\"customer\":\"acme\",\"orders\":[5,10]}",
             "3. Path and inverted indexes",
             "CQ-PLAN-0001 (42Z01)",
-            "Scan orders index-seek via orders_sku on doc PATH '$.lines[*].sku'",
-            "Scan orders index-range via orders_total on doc PATH '$.total'",
-            "seeks ['$.tags', '$.tags[*]', '$.tags[*][*]', '$[*].tags', '$[*].tags[*]', '$[*].tags[*][*]']",
-            "seeks ['$.customer']",
+            "Scan orders index-seek via orders_sku on doc NAVIGATE lines[*].sku",
+            "Scan orders index-range via orders_total on doc NAVIGATE total",
+            "seeks ['$.customer', '$.customer[*]', '$[*].customer', '$[*].customer[*]']",
+            "seeks ['$.tags[*]']",
             "4. JSON Schema",
             "CQ-DML-0009 (23514)",
             "a schema a column declares can't be dropped: CQ-DDL-0008",
@@ -110,9 +110,9 @@ fn the_shell_runs_statements_and_commands() {
         .take()
         .unwrap()
         .write_all(
-            b"SELECT id FROM orders WHERE JSON_EXISTS(doc,\n  'strict $.customer ? (@ == \"acme\")')\n  AND JSON_VALUE(doc, '$.status') = 'paid';\n\
+            b"FROM orders |> WHERE doc HAS customer[* WHERE @ = 'acme']\n  AND doc NAVIGATE status AS TEXT = 'paid' |> SELECT id;\n\
               \\tables\n\
-              INSERT INTO checked_orders VALUES (9, JSON('{\"customer\": \"x\"}'));\n\
+              VALUES (9, '{\"customer\": \"x\"}'::DOCUMENT) |> INSERT INTO checked_orders;\n\
               \\q\n\
               SELECT 1;\n",
         )
@@ -127,7 +127,7 @@ fn the_shell_runs_statements_and_commands() {
     assert_has(
         &out,
         &[
-            "doc> SELECT id FROM orders WHERE JSON_EXISTS(doc,",
+            "doc> FROM orders |> WHERE doc HAS customer[* WHERE @ = 'acme']",
             "(20 rows)",
             "Scan orders index-seek via orders_doc",
             "orders: 300 rows",
