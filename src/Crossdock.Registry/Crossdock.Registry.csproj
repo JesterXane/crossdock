@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- ARCH 11 (JAM-678): the C# twin of arch-registry's client (wiki ARCH-Registry-Format, "A client"): the cache, the
+       registry digest, round robin over UP instances, the node choice and staleness. The shared vectors
+       (registry-vectors/1) keep it identical to the Rust core (decision 8); tests/Crossdock.Registry.Tests replays
+       them. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Crossdock.Registry.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- XXH3-64 for the digest and the node choice (rule 12's allowed Microsoft packages). -->
+    <PackageReference Include="System.IO.Hashing" Version="10.0.15" />
+  </ItemGroup>
+
+</Project>

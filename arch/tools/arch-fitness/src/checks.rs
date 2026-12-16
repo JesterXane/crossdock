@@ -44,6 +44,19 @@ pub fn may_use(user: Kind) -> &'static [Kind] {
     }
 }
 
+/// The packages every Chassis library may use besides [`may_use`]'s kinds: the service registry's contract and wire
+/// packages, since discovery is part of the platform (CLAUDE.md rule 1; JAM-678 decision 49).
+pub const DISCOVERY_PACKAGES: [&str; 2] = ["registry-contracts", "registry-wire"];
+
+/// Whether a descriptor of kind `user` may use `target` under rule 1: [`may_use`], plus [`DISCOVERY_PACKAGES`] for a
+/// Chassis library.
+pub fn allowed(user: Kind, target: &ServiceDescriptor) -> bool {
+    may_use(user).contains(&target.kind())
+        || (user == Kind::Library
+            && matches!(target.kind(), Kind::Contracts | Kind::Wire)
+            && DISCOVERY_PACKAGES.contains(&target.name.name.as_str()))
+}
+
 /// `may_use(user)` in words, for messages.
 fn may_use_text(user: Kind) -> String {
     let words: Vec<&str> = may_use(user)
@@ -58,10 +71,15 @@ fn may_use_text(user: Kind) -> String {
             Kind::Host => "hosts",
         })
         .collect();
-    match words.as_slice() {
+    let text = match words.as_slice() {
         [] => "nothing".to_string(),
         [one] => format!("only {one}"),
         [rest @ .., last] => format!("only {} and {last}", rest.join(", ")),
+    };
+    if user == Kind::Library {
+        format!("{text}, and the registry's contract and wire packages (JAM-678 decision 49)")
+    } else {
+        text
     }
 }
 
@@ -380,7 +398,7 @@ fn declared_equals_actual(repo: &Repo, names: &BTreeMap<&str, &Described>, out: 
             }
             // A reference rule 1 forbids is a rule 1 finding, not an undeclared one.
             let kind = d.desc.kind();
-            if !may_use(kind).contains(&t.desc.kind()) {
+            if !allowed(kind, &t.desc) {
                 out.push(Finding::new(
                     &r.file,
                     r.pos,
@@ -442,7 +460,7 @@ fn rule_1(repo: &Repo, names: &BTreeMap<&str, &Described>, out: &mut Vec<Finding
             let Some(t) = names.get(l.name.as_str()) else {
                 continue;
             };
-            if !may_use(kind).contains(&t.desc.kind()) {
+            if !allowed(kind, &t.desc) {
                 out.push(Finding::new(
                     &d.file,
                     Some(l.pos),
