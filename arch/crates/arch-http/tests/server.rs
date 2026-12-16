@@ -404,6 +404,28 @@ fn shutdown_drains_both_protocols() {
     });
 }
 
+/// An HTTP/2 stream still open when shutdown starts is served to its end. The connection loop waits for it without
+/// spinning: before JAM-678 fixed it, the loop awaited the already-triggered shutdown again and never yielded, so the
+/// handler and the drain timer never ran.
+#[test]
+fn shutdown_lets_an_open_h2_stream_finish() {
+    sim(|rt| {
+        with_server(rt, Limits::default(), |rt, addr, shutdown| async move {
+            let mut c = H2Client::connect(&rt, addr).await.unwrap();
+            let trigger = {
+                let rt2 = rt.clone();
+                rt.spawn(async move {
+                    rt2.sleep(Duration::from_millis(100)).await;
+                    shutdown.trigger();
+                })
+            };
+            let r = c.send(&ClientRequest::get("/slow", "t")).await.unwrap();
+            assert_eq!((r.status, r.body.as_slice()), (200, &b"slow"[..]));
+            trigger.await.unwrap();
+        })
+    });
+}
+
 #[test]
 fn idle_connections_close_after_the_limit() {
     sim(|rt| {

@@ -1037,7 +1037,15 @@ pub(crate) async fn serve<R: Runtime>(
         }
         let wait = notify.notified();
         if inbox.borrow().is_empty() {
-            if open == 0 {
+            // Once GOAWAY is sent, the shutdown has been seen: waiting on it again would complete at once, and the
+            // loop would spin without yielding, starving the core and the server's drain timer.
+            if ctx.goaway_sent {
+                if open == 0 {
+                    let _ = race(wait, rt.sleep(idle_left)).await;
+                } else {
+                    wait.await;
+                }
+            } else if open == 0 {
                 let _ = race(wait, race(shutdown.wait(), rt.sleep(idle_left))).await;
             } else {
                 let _ = race(wait, shutdown.wait()).await;
