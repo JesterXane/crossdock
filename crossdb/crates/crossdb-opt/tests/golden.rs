@@ -2,7 +2,7 @@
 //! version-checked, version 1's files (DB 46) as well as version 2's (DB 42). The files are frozen (rule 14), and the
 //! older ones hold SQL statements, which CrossQL no longer parses (JAM-1057 decision 24), so each case keeps a pipe
 //! CrossQL twin of its statement that must give exactly the file's rows (decision 25br). `CROSSDB_WRITE_GOLDEN=1` writes
-//! the files of [`CASES`] and [`CASES_V2`] that are missing, for review; it never rewrites a file that exists.
+//! the files of the cases that are missing, for review; it never rewrites a file that exists.
 //!
 //! An `EXPLAIN ANALYZE` file (DB 46b) needs its statement run, which crossdb-exec's `analyze_golden` test does; here
 //! its rows must equal plain `EXPLAIN`'s apart from `actual_rows`.
@@ -92,8 +92,9 @@ const CASES: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// Version 3's cases (JAM-1057, decision 25bs): the graph steps and their element reads.
-const CASES_V3: &[(&str, &str, &str)] = &[
+/// Version 4's cases (JAM-1057, decision 25bs): the graph steps and their element reads, and the document index
+/// reads of `NAVIGATE` and `HAS` (decisions 25df, 25dh and 25dl).
+const CASES_V4: &[(&str, &str, &str)] = &[
     (
         "node-scan-seek",
         SUPPLY,
@@ -124,6 +125,26 @@ const CASES_V3: &[(&str, &str, &str)] = &[
         SUPPLY,
         "EXPLAIN MATCH ON supply NODE w IS Warehouse WHERE w.city = 'Leeds' |> SELECT w.id",
     ),
+    (
+        "path-index-has",
+        ORDERS_V4,
+        "EXPLAIN FROM orders |> WHERE doc HAS lines[*].sku[* WHERE @ = 'A-1'] |> SELECT id",
+    ),
+    (
+        "path-index-navigate-range",
+        ORDERS_V4,
+        "EXPLAIN FROM orders |> WHERE status = 'open' AND doc NAVIGATE total AS DECIMAL(12, 2) > 100 |> SELECT id",
+    ),
+    (
+        "inverted-has-text",
+        ORDERS_V4,
+        "EXPLAIN FROM orders |> WHERE doc HAS customer.region[* WHERE @ = 'north'] |> SELECT id",
+    ),
+    (
+        "inverted-range-refused",
+        ORDERS_V4,
+        "EXPLAIN FROM orders |> WHERE doc HAS STRICT lines[*].qty[* WHERE @ >= 10] |> SELECT id",
+    ),
 ];
 
 /// Version 2's cases (DB 42, JAM-769): the merge join, the sorted aggregation and the index scan.
@@ -146,34 +167,32 @@ const CASES_V2: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// DB 18's setup, as version 3's frozen files hold it: its path key parts are SQL/JSON paths, which CrossQL no longer
+/// parses (decisions 250 and 25dh), so their twins run on [`ORDERS_V4`] (see [`SETUP_TWINS`]).
 const ORDERS: &str =
     "CREATE TABLE orders (id BIGINT PRIMARY KEY, status TEXT NOT NULL, doc DOCUMENT);
 CREATE INDEX orders_sku ON orders (doc PATH '$.lines[*].sku' AS TEXT);
 CREATE INDEX orders_status_total ON orders (status, doc PATH '$.total' AS DECIMAL(12, 2));
 CREATE INVERTED INDEX orders_doc ON orders (doc);";
 
+/// [`ORDERS`] with `NAVIGATE` key parts (decision 25dh).
+const ORDERS_V4: &str =
+    "CREATE TABLE orders (id BIGINT PRIMARY KEY, status TEXT NOT NULL, doc DOCUMENT);
+CREATE INDEX orders_sku ON orders (doc NAVIGATE lines[*].sku AS TEXT);
+CREATE INDEX orders_status_total ON orders (status, doc NAVIGATE total AS DECIMAL(12, 2));
+CREATE INVERTED INDEX orders_doc ON orders (doc);";
+
+/// A frozen file's setup that CrossQL no longer parses, and the setup its twin runs on.
+const SETUP_TWINS: &[(&str, &str)] = &[(ORDERS, ORDERS_V4)];
+
 /// Version 3's cases (DB 18, JAM-745): path and inverted index seeks and ranges (decisions 280 to 282, 287, 288).
+/// Their statements are SQL/JSON, removed by decision 25b; each twin is the `NAVIGATE` or `HAS` form of version 4's
+/// cases (decision 25df), and every one is in [`TWIN_DIFFERS`].
 const CASES_V3: &[(&str, &str, &str)] = &[
-    (
-        "path-index-exists",
-        ORDERS,
-        "EXPLAIN SELECT id FROM orders WHERE JSON_EXISTS(doc, '$.lines[*].sku ? (@ == \"A-1\")')",
-    ),
-    (
-        "path-index-value-range",
-        ORDERS,
-        "EXPLAIN SELECT id FROM orders WHERE status = 'open' AND JSON_VALUE(doc, '$.total' RETURNING DECIMAL(12, 2)) > 100",
-    ),
-    (
-        "inverted-lax",
-        ORDERS,
-        "EXPLAIN SELECT id FROM orders WHERE JSON_EXISTS(doc, '$.customer.region ? (@ == \"north\")')",
-    ),
-    (
-        "inverted-strict-range",
-        ORDERS,
-        "EXPLAIN SELECT id FROM orders WHERE JSON_EXISTS(doc, 'strict $.lines[*].qty ? (@ >= 10)')",
-    ),
+    ("path-index-exists", ORDERS, CASES_V4[6].2),
+    ("path-index-value-range", ORDERS, CASES_V4[7].2),
+    ("inverted-lax", ORDERS, CASES_V4[8].2),
+    ("inverted-strict-range", ORDERS, CASES_V4[9].2),
 ];
 
 fn dir(version: u32) -> PathBuf {
@@ -208,7 +227,7 @@ fn split(version: u32, name: &str, text: &str) -> (String, String, String) {
 #[test]
 fn every_case_has_a_golden_file() {
     let write = std::env::var_os("CROSSDB_WRITE_GOLDEN").is_some();
-    for (version, cases) in [(1, CASES), (2, CASES_V2), (3, CASES_V3)] {
+    for (version, cases) in [(1, CASES), (2, CASES_V2), (3, CASES_V3), (4, CASES_V4)] {
         for (stem, setup, statement) in cases {
             let path = dir(version).join(format!("{stem}.cxplan"));
             if !path.exists() && write {
@@ -229,17 +248,33 @@ fn every_case_has_a_golden_file() {
 const TWIN_DIFFERS: &[(&str, &str)] = &[
     (
         "match-edge",
-        "a graph step plans as NodeScan and Expand with their element reads (crossdb-plan 3, decision 25bs), not one Match; v3/follow-out.cxplan is its plan",
+        "a graph step plans as NodeScan and Expand with their element reads (crossdb-plan 4, decision 25bs), not one Match; v4/follow-out.cxplan is its plan",
     ),
     (
         "match-backwards",
-        "the pipe twin starts at the warehouse, so it reads the same tables in the same order as NodeScan and Expand rows (crossdb-plan 3); v3/follow-in.cxplan is its plan",
+        "the pipe twin starts at the warehouse, so it reads the same tables in the same order as NodeScan and Expand rows (crossdb-plan 4); v4/follow-in.cxplan is its plan",
+    ),
+    (
+        "path-index-exists",
+        "the twin's filter is `doc HAS lines[*].sku[* WHERE @ = 'A-1']` and its seek column `doc NAVIGATE lines[*].sku` (decisions 25df and 25dh); v4/path-index-has.cxplan is its plan",
+    ),
+    (
+        "path-index-value-range",
+        "the twin's filter is `doc NAVIGATE total AS DECIMAL(12, 2) > 100` and its seek columns `status, doc NAVIGATE total` (decisions 25df and 25dh); v4/path-index-navigate-range.cxplan is its plan",
+    ),
+    (
+        "inverted-lax",
+        "the twin's filter is `doc HAS customer.region[* WHERE @ = 'north']`, whose stored paths have no trailing `[*][*]` (decision 25dl); v4/inverted-has-text.cxplan is its plan",
+    ),
+    (
+        "inverted-strict-range",
+        "a range on a number reads no inverted index (decision 25dl), so the twin is a refused scan; v4/inverted-range-refused.cxplan is its plan",
     ),
 ];
 
 #[test]
 fn every_golden_file_gives_its_rows() {
-    for (version, cases) in [(1, CASES), (2, CASES_V2), (3, CASES_V3)] {
+    for (version, cases) in [(1, CASES), (2, CASES_V2), (3, CASES_V3), (4, CASES_V4)] {
         let mut n = 0;
         for e in std::fs::read_dir(dir(version)).unwrap() {
             let path = e.unwrap().path();
@@ -273,7 +308,11 @@ fn every_golden_file_gives_its_rows() {
                 .find(|c| c.0 == stem)
                 .unwrap_or_else(|| panic!("{name} has no case"));
             assert_eq!(setup, *case_setup, "{name}: the setup");
-            let planned = common::explain(case_setup, twin);
+            let twin_setup = SETUP_TWINS
+                .iter()
+                .find(|t| t.0 == setup)
+                .map_or(*case_setup, |t| t.1);
+            let planned = common::explain(twin_setup, twin);
             let differs = TWIN_DIFFERS.iter().any(|d| d.0 == stem);
             assert_eq!(planned == rows, !differs, "{name}: {twin}\n{planned}");
         }
@@ -293,14 +332,14 @@ fn version_1_refuses_version_2_values() {
     assert!(e.contains("SortedAggregate"), "{e}");
 }
 
-/// Version 3's graph operators are refused in a version 1 or 2 file (decision 25bs).
+/// Version 4's graph operators are refused in a version 1, 2 or 3 file (decision 25bs).
 #[test]
-fn versions_1_and_2_refuse_version_3_operators() {
-    let rows = read_rows(&common::explain(SUPPLY, CASES_V3[1].2)).unwrap();
-    assert!(check_version(&rows, 3).is_ok());
-    for v in [1, 2] {
+fn versions_1_to_3_refuse_version_4_operators() {
+    let rows = read_rows(&common::explain(SUPPLY, CASES_V4[1].2)).unwrap();
+    assert!(check_version(&rows, 4).is_ok());
+    for v in [1, 2, 3] {
         let e = check_version(&rows, v).unwrap_err();
-        assert!(e.contains("is a version 3 operator"), "{e}");
+        assert!(e.contains("is a version 4 operator"), "{e}");
     }
-    assert!(check_version(&rows, 4).is_err());
+    assert!(check_version(&rows, 5).is_err());
 }

@@ -62,6 +62,7 @@ lz4-block 1 crossdb-compress CrossDB-Storage-Format#lz4-blocks-lz4-block1 crates
 crossdb-plan 1 crossdb-opt CrossDB-Plan-Format crates/crossdb-opt/golden/crossdb-plan/v1 crates/crossdb-opt/src/rows.rs,crates/crossdb-opt/src/plan.rs pending:JAM-1058
 crossdb-plan 2 crossdb-opt CrossDB-Plan-Format#version-2 crates/crossdb-opt/golden/crossdb-plan/v2 crates/crossdb-opt/src/rows.rs,crates/crossdb-opt/src/plan.rs pending:JAM-1058
 crossdb-plan 3 crossdb-opt CrossDB-Plan-Format#version-3 crates/crossdb-opt/golden/crossdb-plan/v3 crates/crossdb-opt/src/rows.rs,crates/crossdb-opt/src/plan.rs pending:JAM-1058
+crossdb-plan 4 crossdb-opt CrossDB-Plan-Format#version-4 crates/crossdb-opt/golden/crossdb-plan/v4 crates/crossdb-opt/src/rows.rs,crates/crossdb-opt/src/plan.rs pending:JAM-1057
 crossql-corpus 2 crossdb-crossql-corpus CrossDB-CrossQL-Corpus-Format#version-2 testing/crossdb-crossql-corpus/golden/crossql-corpus/v2 testing/crossdb-crossql-corpus/src/corpus.rs,testing/crossdb-crossql-corpus/src/value.rs pending:JAM-1011
 c-abi 1 crossdb-ffi CrossDB-C-ABI#golden-files-and-the-format-gate crates/crossdb-ffi/golden/c-abi/v1 crates/crossdb-ffi/abi/crossdb.abi pending:JAM-1011
 exec-spill 1 crossdb-exec CrossDB-Storage-Format#executor-spill-file-exec-spill1 crates/crossdb-exec/golden/exec-spill/v1 crates/crossdb-exec/src/spill.rs pending:JAM-1069

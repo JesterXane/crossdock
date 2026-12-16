@@ -1,5 +1,5 @@
 //! Path indexes (DB 18 decisions 45 and 199 to 204) on a real data directory: one entry per distinct value a
-//! SQL/JSON path finds, kept by inserts, updates and deletes, with unconvertible items failing the write.
+//! `NAVIGATE` path finds (JAM-1057 decision 25dh), kept by inserts, updates and deletes, with unconvertible items failing the write.
 #![cfg(not(miri))]
 #![forbid(unsafe_code)]
 
@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use crossdb_catalog::IndexStep;
 use crossdb_diag::Code;
 use crossdb_exec::pathkey::PathValues;
 use crossdb_io::{Mode, Storage, StorageOptions};
@@ -66,8 +67,25 @@ fn orders() -> TableDef {
     }
 }
 
+/// The steps of a canonical index path such as `lines[*].sku`: member names, `*` and `[*]`.
+fn steps(text: &str) -> Vec<IndexStep> {
+    let mut out = Vec::new();
+    for part in text.split('.') {
+        let (name, rest) = part.split_once('[').map_or((part, ""), |(n, r)| (n, r));
+        match name {
+            "" => {}
+            "*" => out.push(IndexStep::AnyMember),
+            n => out.push(IndexStep::Member(n.to_string())),
+        }
+        for _ in rest.split('[').filter(|r| *r == "*]") {
+            out.push(IndexStep::Elements(None));
+        }
+    }
+    out
+}
+
 fn path(text: &str, ty: Type) -> Arc<PathValues> {
-    Arc::new(PathValues::new(2, &Type::Document, text, ty).unwrap())
+    Arc::new(PathValues::new(2, &Type::Document, text, steps(text), ty).unwrap())
 }
 
 /// An index on `text AS ty` alone, or after the `customer` column when `with_customer`.
@@ -134,7 +152,7 @@ fn a_path_index_holds_one_entry_per_distinct_value() {
     let dir = scratch("distinct");
     let engine = open(&dir);
     let mut w = engine.begin_write().unwrap();
-    let skus = path_index("$.lines[*].sku", Type::Text, false, false);
+    let skus = path_index("lines[*].sku", Type::Text, false, false);
     let t = Table::create(&mut w, orders(), vec![skus]).unwrap();
     // Two lines with the same SKU give the row one entry for it (decision 203).
     t.insert(
@@ -189,7 +207,7 @@ fn an_item_the_type_cant_hold_fails_the_write() {
     let dir = scratch("convert");
     let engine = open(&dir);
     let mut w = engine.begin_write().unwrap();
-    let qty = path_index("$.lines[*].qty", Type::Int64, false, false);
+    let qty = path_index("lines[*].qty", Type::Int64, false, false);
     let t = Table::create(&mut w, orders(), vec![qty]).unwrap();
     t.insert(
         &mut w,
@@ -236,7 +254,7 @@ fn a_unique_path_index_compares_values_across_rows() {
     let dir = scratch("unique");
     let engine = open(&dir);
     let mut w = engine.begin_write().unwrap();
-    let ext = path_index("$.ext[*]", Type::Int64, true, false);
+    let ext = path_index("ext[*]", Type::Int64, true, false);
     let t = Table::create(&mut w, orders(), vec![ext]).unwrap();
     // The same value twice in one row is one entry, not a repeat (decisions 203 and 204).
     t.insert(&mut w, &row(1, "acme", Some(r#"{"ext":[10,11,10]}"#)))
@@ -279,12 +297,9 @@ fn a_path_part_sits_among_column_parts_and_add_index_fills_it() {
         &row(2, "beta", Some(r#"{"lines":[{"sku":"A"},{"sku":"B"}]}"#)),
     )
     .unwrap();
-    // (customer, PATH '$.lines[*].sku'), built over the rows already there.
+    // (customer, doc NAVIGATE lines[*].sku AS TEXT), built over the rows already there.
     let n = t
-        .add_index(
-            &mut w,
-            path_index("$.lines[*].sku", Type::Text, false, true),
-        )
+        .add_index(&mut w, path_index("lines[*].sku", Type::Text, false, true))
         .unwrap();
     t.insert(&mut w, &row(3, "acme", Some(r#"{"lines":[{"sku":"B"}]}"#)))
         .unwrap();
@@ -310,7 +325,7 @@ fn an_online_build_of_a_path_index_follows_writes_made_during_it() {
         t.insert(&mut w, &row(id, "acme", Some(&doc))).unwrap();
     }
     w.commit().unwrap();
-    let def = path_index("$.lines[*].sku", Type::Text, false, false);
+    let def = path_index("lines[*].sku", Type::Text, false, false);
     let mut b = OnlineBuild::start(&engine, &t, def, OnlineOptions::default()).unwrap();
     while !b.load_chunk().unwrap() {}
     // A row added and a row deleted while the build runs reach the index through a catch-up round.
@@ -346,19 +361,19 @@ fn an_online_build_of_a_path_index_follows_writes_made_during_it() {
 fn a_path_part_is_checked_when_the_index_is_made() {
     let def = orders();
     // Its position must be inside the key.
-    let mut bad = path_index("$.a", Type::Text, false, false);
+    let mut bad = path_index("a", Type::Text, false, false);
     bad.path.as_mut().unwrap().at = 1;
     assert!(def.check_index(&bad).is_err());
     // A collation needs a TEXT part.
-    let mut bad = path_index("$.a", Type::Int64, false, false);
+    let mut bad = path_index("a", Type::Int64, false, false);
     bad.path.as_mut().unwrap().order[0].collation =
         Some(crossdb_unicode::collation::Collation::resolve("und-u-ks-level2").unwrap());
     assert!(def.check_index(&bad).is_err());
-    // The column must hold documents, and the path must parse.
-    assert!(PathValues::new(1, &Type::Text, "$.a", Type::Text).is_err());
-    assert!(PathValues::new(2, &Type::Document, "$.[", Type::Text).is_err());
+    // The column must hold documents, and the type must have a key (the binder checks the path, decision 25dh).
+    assert!(PathValues::new(1, &Type::Text, "a", steps("a"), Type::Text).is_err());
+    assert!(PathValues::new(2, &Type::Document, "a", steps("a"), Type::Document).is_err());
     // A good one describes itself by its path text.
-    let p = path("lax $.lines[*].sku", Type::Text);
-    assert_eq!(p.describe(), "lax $.lines[*].sku");
+    let p = path("lines[*].sku", Type::Text);
+    assert_eq!(p.describe(), "lines[*].sku");
     assert_eq!(p.types(), vec![Type::Text]);
 }

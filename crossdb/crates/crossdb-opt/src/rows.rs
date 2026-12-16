@@ -1,4 +1,4 @@
-//! The plan as `crossdb-plan/3` rows (wiki CrossDB-Plan-Format), and their text form: PostgreSQL's COPY text
+//! The plan as `crossdb-plan/4` rows (wiki CrossDB-Plan-Format), and their text form: PostgreSQL's COPY text
 //! format, restricted as the wiki page says (decision 27). Versions 1 and 2 have the first twelve columns; version 3
 //! (DB 18 decision 282) adds `seeks`, and version 4 (JAM-1057 decision 25bs) the graph step operators.
 
@@ -19,9 +19,9 @@ pub const HEADER_V2: &str = "crossdb-plan 2";
 pub const HEADER_V1: &str = "crossdb-plan 1";
 
 /// The format version epoch 1 writes.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
-/// The thirteen columns of version 3, in order; versions 1 and 2 have the first twelve.
+/// The thirteen columns of versions 3 and 4, in order; versions 1 and 2 have the first twelve.
 pub const COLUMNS: [&str; 13] = [
     "node",
     "parent",
@@ -53,7 +53,7 @@ const V4_OPERATORS: [&str; 3] = ["NodeScan", "Expand", "PathSearch"];
 /// The `scan_check` column's domain.
 const SCAN_CHECK: [&str; 4] = ["indexed", "not-checked", "exempt", "refused"];
 
-/// One row of `crossdb-plan/3`: one plan node.
+/// One row of `crossdb-plan/4`: one plan node.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct PlanRow {
     pub node: i32,
@@ -251,7 +251,7 @@ pub fn write_rows(rows: &[PlanRow]) -> String {
     write_rows_version(rows, VERSION)
 }
 
-/// The rows in the text form of format version `version` (1 to 3): versions 1 and 2 leave out `seeks`.
+/// The rows in the text form of format version `version` (1 to 4): versions 1 and 2 leave out `seeks`.
 pub fn write_rows_version(rows: &[PlanRow], version: u32) -> String {
     let n = column_count(version);
     let mut out = COLUMNS[..n].join("\t");
@@ -399,7 +399,7 @@ pub fn read_rows(text: &str) -> Result<Vec<PlanRow>, RowsError> {
     read_rows_version(text, VERSION)
 }
 
-/// Reads rows text of format version `version` (1 to 3); a version 1 or 2 row's `seeks` is `None`.
+/// Reads rows text of format version `version` (1 to 4); a version 1 or 2 row's `seeks` is `None`.
 pub fn read_rows_version(text: &str, version: u32) -> Result<Vec<PlanRow>, RowsError> {
     let columns = &COLUMNS[..column_count(version)];
     let at = |line: usize, col: usize, m: String| RowsError {

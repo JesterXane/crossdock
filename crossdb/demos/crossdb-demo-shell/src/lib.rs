@@ -23,7 +23,6 @@ use crossdb_bind::auth::AllowAll;
 use crossdb_bind::bound::Kind;
 use crossdb_bind::script::{ScriptError, bind_script};
 use crossdb_catalog::{Catalog, MemoryCatalog};
-use crossdb_crossql::lex::Dialect;
 use crossdb_exec::cancel::CancelToken;
 use crossdb_exec::eval::expr::Env;
 use crossdb_exec::exec::{Options, execute};
@@ -162,19 +161,12 @@ impl Db {
         let text = sql.trim().trim_end_matches(';').trim_end();
         let mut cat = self.cat.clone();
         let mut session = self.session.clone();
-        let mut sts = bind_script(
-            text,
-            Dialect::CrossQl1,
-            &mut cat,
-            &mut session,
-            &[],
-            &AllowAll,
-        )
-        .map_err(|e| Failure {
-            code: e.code().to_owned(),
-            sqlstate: None,
-            message: render(text, &e),
-        })?;
+        let mut sts =
+            bind_script(text, &mut cat, &mut session, &[], &AllowAll).map_err(|e| Failure {
+                code: e.code().to_owned(),
+                sqlstate: None,
+                message: render(text, &e),
+            })?;
         if sts.len() != 1 {
             return Err(demo(format!(
                 "one statement at a time: the text holds {}",
@@ -197,7 +189,7 @@ impl Db {
                 Ok(Outcome::default())
             }
             Kind::Query | Kind::Change => {
-                let ir = crossdb_lower::lower(&st, Dialect::CrossQl1).map_err(|e| Failure {
+                let ir = crossdb_lower::lower(&st).map_err(|e| Failure {
                     code: e.code.to_owned(),
                     sqlstate: Some(e.sqlstate.to_owned()),
                     message: e.message.clone(),
@@ -268,6 +260,7 @@ impl Db {
             progress: Progress::new(),
             stats: Arc::clone(stats),
             forbid_scans: false,
+            analyze: None,
         }
     }
 

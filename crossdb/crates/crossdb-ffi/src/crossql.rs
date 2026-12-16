@@ -596,7 +596,7 @@ mod tests {
         );
     }
 
-    /// Decision 289: the batch has `crossdb-plan` version 3's thirteen columns, `seeks` last.
+    /// Decision 289: the batch has `crossdb-plan`'s thirteen columns (versions 3 and 4), `seeks` last.
     #[test]
     fn the_plan_batch_ends_with_the_seeks_column() {
         let mut cat = MemoryCatalog::new();
@@ -616,9 +616,10 @@ mod tests {
         assert_eq!(cols.len(), 13);
         assert_eq!(cols[12], ColumnSpec::new("seeks", Type::Text));
         let rows = explain(
-            "SELECT id FROM d WHERE JSON_EXISTS(doc, 'strict $.a ? (@ == \"x\")')",
+            "FROM d |> WHERE doc HAS a[* WHERE @ = 'x'] |> SELECT id",
             &cat,
             &session,
+            &Metrics::new(&MetricsRegistry::new(1, 0)),
         )
         .expect("plans");
         let batch = plan_rows(&rows);
@@ -626,7 +627,7 @@ mod tests {
         assert!(
             batch
                 .iter()
-                .any(|r| r[12] == Some(Value::Text("'$.a'".to_string()))),
+                .any(|r| matches!(&r[12], Some(Value::Text(t)) if t.starts_with("'$.a'"))),
             "{rows:?}"
         );
     }

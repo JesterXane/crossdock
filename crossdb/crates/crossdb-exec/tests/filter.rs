@@ -328,6 +328,7 @@ fn every_sqlstate_a_row_can_raise_has_its_own_engine_code() {
             code,
             sqlstate: state,
             message: String::new(),
+            at: None,
         });
         assert_eq!(e.code().sqlstate(), *state, "{code}");
     }

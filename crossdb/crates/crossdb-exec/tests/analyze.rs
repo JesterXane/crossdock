@@ -98,7 +98,7 @@ fn the_scan_policy_refuses_it_as_it_would_the_statement() {
     assert_eq!(rows[0].1, Some(1), "{rows:?}");
 }
 
-/// The `EXPLAIN ANALYZE` golden files of `crossdb-plan/3` (wiki CrossDB-Plan-Format, "Golden files"): (file stem,
+/// The `EXPLAIN ANALYZE` golden files of `crossdb-plan/4` (wiki CrossDB-Plan-Format, "Golden files"): (file stem,
 /// setup, statement). The setup's `VALUES ... |> INSERT INTO` statements run before the statement; crossdb-opt's golden test checks the rest of
 /// each row against plain `EXPLAIN`.
 const GOLDEN: &[(&str, &str, &str)] = &[
@@ -123,7 +123,7 @@ VALUES (1, 'a') |> INSERT INTO item;",
 
 fn golden_dir() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../crossdb-opt/golden/crossdb-plan/v3")
+        .join("../crossdb-opt/golden/crossdb-plan/v4")
 }
 
 fn golden_rows(setup: &str, statement: &str) -> String {
@@ -152,7 +152,7 @@ fn analyze_golden_files_give_their_actual_rows() {
             std::fs::write(
                 &path,
                 format!(
-                    "crossdb-plan 3\n-- setup\n{setup}\n-- statement\n{statement}\n-- rows\n{rows}"
+                    "crossdb-plan 4\n-- setup\n{setup}\n-- statement\n{statement}\n-- rows\n{rows}"
                 ),
             )
             .unwrap();
